@@ -80,7 +80,15 @@ const nimbusConfig = defineNimbusConfig({
       { label: "Fleet", autogenerate: { directory: "fleet" } },
       { label: "Fastcart", autogenerate: { directory: "fastcart" } },
       { label: "MiniGateway", autogenerate: { directory: "minigateway" } },
-      { label: "luozhouyang's log", autogenerate: { directory: "logs" } },
+      {
+        label: "luozhouyang's log",
+        items: [
+          { label: "Cloudflare", autogenerate: { directory: "logs/cloudflare" } },
+          { label: "E Commerce", autogenerate: { directory: "logs/e-commerce" } },
+          { label: "Kong", autogenerate: { directory: "logs/kong" } },
+          { label: "中文", autogenerate: { directory: "logs/zh" } },
+        ],
+      },
       { label: "EdgeCart", autogenerate: { directory: "edgecart" } },
       { label: "EdgeCart API", link: "/api" },
     ],
