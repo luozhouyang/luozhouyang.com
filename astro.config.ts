@@ -36,7 +36,6 @@ const nimbusConfig = defineNimbusConfig({
 export default defineConfig({
   output: "static",
   redirects: {
-    "/fastcart/storefront-ssr": "/en/fastcart/how-it-works/storefront-ssr",
     "/blog": "/logs/",
     "/blog/kong-gateway": "/logs/kong/kong-gateway/",
     "/blog/lost-in-orbit": "/logs/lost-in-orbit/",
