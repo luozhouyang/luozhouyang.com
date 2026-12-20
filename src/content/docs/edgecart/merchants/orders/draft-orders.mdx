@@ -1,0 +1,66 @@
+---
+title: Draft orders
+description: Create a draft order in the admin, edit its cart, and convert it to an order.
+sidebar:
+  order: 40
+---
+
+The **Drafts** section on **Orders** creates admin-only draft orders. A draft
+stores its contents in a hidden cart and is not exposed by the storefront,
+payment collection, or buyer endpoints. When it is ready, converting it
+materializes a real order.
+
+## Create a draft
+
+1. Open **Orders** and select **New draft**.
+2. Optionally choose a **Customer email**, **Customer record**, **Region**,
+   **Sales channel**, and **Currency**.
+3. Select create. The draft opens at `/admin/orders/drafts/<id>`.
+
+## Edit the draft
+
+The draft editor uses the cart pricing engine, so totals, taxes, promotions,
+and shipping prices match checkout:
+
+- Add items with the variant picker and set quantities.
+- Set or remove the customer/email and region.
+- Add or remove shipping methods (configured shipping option or custom
+  shipping).
+- Apply or remove promotion codes.
+- Edit the shipping and billing addresses.
+
+A draft can be deleted only while it has no payment collection (and only when
+it is empty in the admin editor).
+
+## Convert the draft
+
+Select **Convert** and choose the payment mode:
+
+- **Manual payment** — records the full total as captured offline and completes
+  the order.
+- **Payment pending** — leaves the order unpaid and creates a payment
+  collection for a later payment.
+
+Conversion requires at least one item, a shipping method when any line requires
+shipping, and a shipping address for shippable items. It accepts an optional
+idempotency key; retrying the same conversion returns the same order instead of
+creating a duplicate. Draft conversion shares the recoverable cart-claim
+machinery with checkout: a live claim conflicts, and stale claims can be
+recovered after their TTL.
+
+Converting emits `order.created` (honoring `noNotification`) and
+`draft_order.converted`, so webhooks and the confirmation email treat
+draft-origin orders like checkout orders.
+
+## Limits
+
+- Drafts and order edits are admin-only; their hidden carts are never served by
+  storefront cart routes.
+- Cart mutations carry open-cart guards, so a write racing conversion is
+  rejected with `conflict` instead of leaving orphan rows.
+
+## Related
+
+- [Orders overview](/edgecart/merchants/orders/)
+- [Edit an order](/edgecart/merchants/orders/order-editing)
+- [Understand the Orders module](/edgecart/modules/orders)

@@ -1,0 +1,82 @@
+---
+title: Customer segments
+description: Build dynamic customer segments, preview matching customers, and review members.
+sidebar:
+  order: 92
+---
+
+**Customers → Segments** (`/admin/customers/segments`) manages dynamic customer
+segments. A segment stores rules; membership is evaluated from live customer,
+address, stats, group, and metafield data whenever it is needed.
+
+## Create a segment
+
+<Steps>
+  <Step title="Open Segments">
+    In the admin sidebar, choose **Customers → Segments**.
+  </Step>
+
+  <Step title="Name the segment">
+    Enter a **Name** and optional **Description**. Active segment names are
+    unique per store; a deleted name can be reused.
+  </Step>
+
+  <Step title="Build the rules">
+    Add root conditions or nested groups, and choose **Match ALL (AND)** or
+    **Match ANY (OR)** per group. Each condition chooses a field, operator, and
+    value. Groups must be non-empty.
+  </Step>
+
+  <Step title="Preview">
+    Select **Preview matching count** to evaluate the rules on the server. The
+    editor shows the matching count and a sample of the first 10 matching
+    customers (newest first), alongside a JSON preview of the rule tree.
+  </Step>
+
+  <Step title="Save changes">
+    Select **Save changes**. The segment appears in the list and its
+    **Members** view shows paginated matching customers (20 per page).
+  </Step>
+</Steps>
+
+## Available fields
+
+| Field | Matches against |
+|---|---|
+| Email, email domain, first name, last name | Customer text fields (trimmed, case-insensitive). |
+| Country (default address) | The default shipping address country, falling back to the default billing address. Non-default addresses are ignored. |
+| Created at, first order at, last order at | Customer and stats timestamps. |
+| Orders count, total spent | Materialized customer stats (customers without stats count as 0). |
+| Customer group ids | Active customer group membership. |
+| Metafield | A `customer.metafield.<namespace>.<key>` value, evaluated by its active definition type. |
+
+Supported operators include `eq`, `ne`, `in`, `nin`, text `contains` /
+`starts_with` / `ends_with`, numeric/date comparisons, `before` / `after` /
+`within_last_days`, and `exists`. Unsupported field/operator/type
+combinations fail closed.
+
+## Stats and limits
+
+- `total_spent` is net spend in the store's default currency; `orders_count`
+  counts countable orders across currencies. Guest orders are not attributed to a
+  customer.
+- Operators can run `POST /api/customer-stats/rebuild` (or the Admin API
+  `customerStats.rebuild()`) to recompute stats for the whole store after
+  importing data or changing historical refunds.
+- Rule limits: at most 5 nested groups beyond the root, 90 conditions in total,
+  and `in`/`nin` lists of up to 100 values. Evaluation is synchronous against
+  live data; there is no materialized membership cache.
+
+## Use a segment in a promotion
+
+Promotions can add a `customer.segment_id` rule with `eq`, `ne`, `in`, or
+`nin`. Guests never match segment rules. If a referenced segment is deleted,
+the rule fails closed for every operator.
+
+## Related
+
+- [Customers](/edgecart/merchants/customers)
+- [Promotions](/edgecart/merchants/promotions)
+- [Custom data](/edgecart/merchants/custom-data)
+- [Understand the Sales module](/edgecart/modules/sales)
+- [Check current limitations](/edgecart/reference/limitations)

@@ -1,0 +1,87 @@
+---
+title: Merchant rules DSL
+description: Reference for the deterministic merchant rule document, conditions, actions, and evaluation.
+sidebar:
+  order: 110
+---
+
+Merchant rules are a strict, versioned JSON DSL. The host evaluates them against
+a cart; there is no merchant-authored JavaScript.
+
+## Document shape
+
+```json
+{
+  "rules": [
+    {
+      "id": "welcome-10",
+      "name": "Welcome 10%",
+      "enabled": true,
+      "when": { "currencyCode": "usd", "subtotalMin": 5000 },
+      "then": {
+        "type": "order_discount_percent",
+        "percent": 10,
+        "code": "WELCOME10"
+      }
+    }
+  ]
+}
+```
+
+Rule ids match `^[a-z][a-z0-9_-]{0,63}$`. Rule `enabled` defaults to true when
+omitted. Unknown fields are rejected, so a typo cannot silently change pricing.
+
+## Conditions (`when`)
+
+| Field | Meaning |
+|---|---|
+| `currencyCode` | Cart currency must match (lowercase ISO code). |
+| `subtotalMin` / `subtotalMax` | Subtotal bounds in minor units. |
+| `itemCountMin` / `itemCountMax` | Item quantity bounds. |
+| `productIds` | Cart must contain one of these products. |
+| `variantIds` | Cart must contain one of these variants. |
+
+All declared conditions must match.
+
+## Actions (`then`)
+
+| Type | Fields |
+|---|---|
+| `order_discount_percent` | `percent`, optional `code` |
+| `order_discount_amount` | `amountMinor`, optional `code` |
+| `line_discount_percent` | `percent`, optional `code`, `productIds`, `variantIds` |
+| `block_checkout` | `reason` |
+
+## Evaluation
+
+- Rules run in document order.
+- Each discount sees the remaining base after previous adjustments.
+- Merchant discounts apply before plugin adjustments.
+- The host validates targets, currency, discountable lines, and amount bounds,
+  then recomputes totals.
+- Rules that cannot apply are reported in `dropped`, not thrown during a cart
+  read.
+- A malformed stored rule set fails checkout closed and is skipped on cart
+  reads.
+
+## Versioning and limits
+
+- One active rule set per store; saving creates a draft version.
+- Activating a version archives the previous one.
+- At most 50 rules and 100 adjustments.
+- The serialized document is limited to 32 KiB.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` / `POST` | `/api/merchant-rules` | List versions / create a draft |
+| `POST` | `/api/merchant-rules/:id/activate` | Activate a version |
+| `DELETE` | `/api/merchant-rules/:id` | Delete/archive a rule set |
+| `POST` | `/api/merchant-rules/simulate` | Evaluate against a cart or passed rules |
+
+## Related
+
+- [Merchant rules in the admin](/edgecart/merchants/merchant-rules)
+- [Understand the Cart module](/edgecart/modules/cart)
+- [Understand the Sales module](/edgecart/modules/sales)

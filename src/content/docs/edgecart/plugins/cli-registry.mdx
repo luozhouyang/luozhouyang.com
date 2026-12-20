@@ -1,0 +1,85 @@
+---
+title: CLI and registry publishing
+description: Generate keys, validate manifests, publish signed releases, and manage the registry.
+sidebar:
+  order: 80
+---
+
+The plugin CLI signs and publishes releases. The registry reviews them; only
+approved releases that are not historically yanked or marketplace-revoked can
+be installed.
+
+## CLI commands
+
+Run the CLI with Node's type stripping:
+
+```sh
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs \
+  <command>
+```
+
+| Command | Purpose |
+|---|---|
+| `keygen [--out key.json]` | Generate an Ed25519 keypair with `publicKey` (base64 SPKI) and `privateKey` (base64 PKCS8). The private key is written with `0600` permissions when `--out` is used. |
+| `validate <manifest.json>` | Parse the manifest and print the plugin id, version, and trust hash. |
+| `publish <manifest.json> <bundle.js> --endpoint <url> --api-key <key> --private-key <base64>` | Sign the bundle and POST it to `/v1/releases`. |
+
+The bundle must be one self-contained JavaScript module, at most 10 MiB. The
+endpoint must be HTTPS except loopback local development.
+
+## Publishers
+
+1. In **Admin → Plugin registry**, create a publisher.
+2. Paste the base64 SPKI public key from `keygen`.
+3. Create a publisher API key. It is shown once; the registry stores only its
+   SHA-256 hash and can revoke it.
+4. Keep the private key local.
+
+Registry operations (publishers and review) require the operator's email in
+`PLATFORM_ADMIN_EMAILS`. An unset allow-list fails closed, and store admin
+membership alone is not enough. Store-scoped routes (install, settings,
+upgrade, usage) stay with the store admin.
+
+## Signing and trust
+
+Releases are signed over:
+
+```text
+pluginId@version + trustHash + bundleHash
+```
+
+The kernel verifies the signature, stores the bundle, and creates a `pending`
+review release. Publishing verifies the R2 object's size and SHA-256 before the
+release becomes installable. The trust hash shown at install covers the
+canonical manifest contract: capabilities, allowed hosts, storage, hooks,
+routes, admin/storefront declarations, and limits.
+
+A plugin id is bound to the first publisher that released it; a manifest
+`publisher.name` must match the authenticated publisher. Bundle keys are
+content-addressed and an upload is deleted only when the request created it, so
+a retried publish never removes a bundle stores still run.
+
+## Review and lifecycle
+
+- New releases start as `pending`.
+- An operator can **approve** or **reject** a release.
+- **There is no in-app yank or reinstate control.** Historically yanked or
+  marketplace-revoked releases stay blocked: new installs/upgrades are rejected,
+  active installations stop receiving hooks, and host calls made with tokens
+  signed before the yank/revocation are rejected. The kernel re-checks that the
+  R2 bundle exists before install/upgrade.
+- Upgrades and rollbacks are consented full-release transitions.
+- Uninstalling hard-deletes the installation and frees the store/plugin slot;
+  historical usage is kept because `plugin_usage` is not foreign-keyed to the
+  installation.
+- Store/plugin control-plane lock rows serialize install/upgrade/enable/
+  uninstall per store; the lease is renewed while a slow operation runs.
+- The public `/v1` publisher API authenticates the API key before charging a
+  per-publisher fixed-window rate-limit bucket.
+
+## Related
+
+- [Build your first plugin](/edgecart/plugins/quickstart)
+- [Plugin manifest](/edgecart/plugins/manifest)
+- [Capabilities and hooks](/edgecart/plugins/capabilities-hooks)
+- [Current limitations](/edgecart/reference/limitations)

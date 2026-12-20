@@ -1,0 +1,101 @@
+---
+title: Payments
+description: Payment sessions, authorization, capture, refunds, gift cards, and provider webhooks in EdgeCart.
+sidebar:
+  order: 70
+---
+
+The Payments module handles the money side of checkout: it creates a payment
+session, authorizes the shopper's payment method, and later captures or refunds
+the money. EdgeCart supports Stripe, a manual provider, and built-in gift-card
+tenders.
+
+## Features
+
+- **Payment collections and sessions** — one collection per cart/order, with
+  sessions for the selected provider resized to the remaining unauthorized
+  amount.
+- **Authorization** — confirm that the shopper's payment method can cover the
+  order.
+- **Capture** — move authorized money into the merchant account; cumulative for
+  manual, single-capture for Stripe.
+- **Manual payments** — record offline payments against an order's remaining
+  balance (capped, idempotent, concurrency-safe).
+- **Refunds** — full or partial refunds with provider status tracking,
+  idempotency keys, and reversal reconciliation.
+- **Gift cards** — issue cards, encrypt and optionally reveal codes, redeem as
+  cart tenders, refund back to the card, issue cards for gift-card products, and
+  reconcile cards after refunds/cancellations/order edits.
+- **Provider webhooks** — receive asynchronous payment and refund updates from
+  the provider, idempotent on `(provider_id, event_id)`.
+
+## Key concepts
+
+| Concept | What it means |
+|---|---|
+| Payment collection | The payment container for a cart or order. |
+| Payment session | A provider-specific attempt inside the collection. |
+| Authorization | A hold that reserves the amount before capture. |
+| Capture | The action that transfers authorized money. |
+| Refund | Returning captured money to the shopper. |
+| Gift card | A stored-value card with a hashed code and optional encrypted copy. |
+| Gift-card tender | A payment row that spends a card balance against a cart or order. |
+| Provider webhook | An asynchronous event from Stripe or another provider that updates the payment state. |
+| Manual provider | A provider that records payments without an external gateway. |
+
+## How it fits
+
+- **Cart and checkout** — checkout creates a payment collection and session for
+  the cart. The collection is resized to the cart total, never below the
+  authorized/captured floor; changing the amount cancels stale provider sessions
+  before updating the collection.
+- **Orders** — the order is created after payment authorization. The order page
+  owns capture, refund, cancel, and manual payment controls, and records
+  purchased gift cards and gift-card tenders.
+- **Order changes** — return refunds can be recorded as bookkeeping or as an
+  atomic provider refund when given `paymentId`; moving money without a
+  `paymentId` still happens through the payment panel.
+- **Observability** — payment events (`payment.authorized`,
+  `payment.captured`, `payment.refunded`, `payment.refund_failed`,
+  `payment.refund_reversed`, and gift-card events) are delivered through the
+  outbox.
+
+<Aside type="caution" title="Payment keys are deployment secrets">
+  Stripe keys are configured by the deployment operator as Worker secrets, not
+  in the merchant admin. The storefront needs both `STRIPE_SECRET_KEY` and
+  `STRIPE_PUBLISHABLE_KEY` from the same Stripe account; without them, paid
+  checkout is blocked. Selling gift-card products also requires
+  `GIFT_CARD_ENCRYPTION_KEY`.
+</Aside>
+
+## Common tasks
+
+- **Merchant** — capture or refund a payment from the order detail page, or
+  manage cards in [Gift cards](/edgecart/merchants/gift-cards).
+- **Developer** — browse the Storefront and Admin operations in the
+  [API reference](/api), and read the [Admin API guide](/edgecart/developers/admin-api).
+  Webhook signatures and retry behavior are described in
+  [Webhooks & events](/edgecart/developers/webhooks).
+
+## Current boundaries
+
+- Stripe supports one capture per PaymentIntent; a partial capture releases the
+  remainder. The manual provider supports cumulative captures.
+- Only `pending` and `requires_action` provider refunds wait for a later webhook;
+  `failed` and `canceled` attempts are stored as audit rows and do not consume
+  the refundable balance.
+- A late refund success that would exceed the captured amount is rejected and
+  acknowledged instead of retried forever.
+- Gift-card purchase reconciliation never reissues or restores a balance that
+  was already spent.
+- Webhook URL validation is lexical; DNS rebinding cannot be detected inside the
+  Workers runtime, so only subscribe endpoints you control.
+
+See [current limitations](/edgecart/reference/limitations) for the full list.
+
+## Related modules
+
+- [Orders](/edgecart/modules/orders) — the order that owns the payment state.
+- [Cart](/edgecart/modules/cart) — the cart that creates the payment collection.
+- [Order changes](/edgecart/modules/order-changes) — returns and claims.
+- [Observability](/edgecart/modules/observability) — payment events and webhook delivery.

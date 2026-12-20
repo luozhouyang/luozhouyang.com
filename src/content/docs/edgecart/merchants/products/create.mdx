@@ -1,0 +1,91 @@
+---
+title: Create a product
+description: Add a product, variants, prices, and images in the EdgeCart admin.
+sidebar:
+  order: 50
+---
+
+This guide takes a new product from an empty draft to something a shopper can
+buy in the storefront.
+
+## Before you start
+
+- You are signed in with an `owner` or `admin` role.
+- You have a product image ready (optional).
+- You know the price. Prices are entered in integer minor units: `2050` means
+  `$20.50`.
+
+## Steps
+
+<Steps>
+  <Step title="Create the product shell">
+    Open **Products**, enter a **Title**, optionally set a **Handle**, and
+    choose a starting **Status**. Select **Create product**. The editor opens
+    for the new product.
+  </Step>
+
+  <Step title="Fill in the product details">
+    In the editor, update the **Title**, **Subtitle**, **Handle**, **Status**,
+    and **Description**, then select **Save product**. For a gift card product,
+    enable **Gift card product**.
+  </Step>
+
+  <Step title="Add a variant">
+    In the **Variants** section, add a **Title** and an optional **SKU**.
+    Select **Add variant**.
+
+    A product needs at least one variant before it can be sold.
+  </Step>
+
+  <Step title="Add prices">
+    Use **Add price** on a variant to enter an **Amount (minor units)** and
+    **Currency**. Add more prices to support other currencies or price lists.
+  </Step>
+
+  <Step title="Upload images">
+    In the **Images** section, choose an image file. The upload happens
+    immediately; select **Save product** to keep the image on the product.
+    See [product images](/edgecart/merchants/products/images) for formats, thumbnails,
+    and removal.
+  </Step>
+
+  <Step title="Link inventory (optional)">
+    In the variant, choose **Link inventory item** and pick an existing
+    inventory item. Create stock locations and inventory items first under
+    [Inventory](/edgecart/merchants/inventory).
+  </Step>
+
+  <Step title="Add metafields (optional)">
+    Define fields in **Custom data**, then fill their values in the product and
+    variant editor sections. Fields marked public appear in storefront
+    responses. See [Custom data](/edgecart/merchants/custom-data).
+  </Step>
+
+  <Step title="Publish and verify">
+    Set **Status** to **Published** and select **Save product**. Open the
+    storefront at `/` and find the product. If it is missing, confirm that it
+    has a variant with a price and that the store status is **Active**.
+  </Step>
+</Steps>
+
+## Verify
+
+- The product appears in **Products** with the expected status and variant
+  count.
+- The storefront product page shows the title, price, and image.
+- Adding the product to the cart shows the expected line total.
+
+<Aside type="note" title="Replacing images is eventually cleaned up">
+  Uploaded images are served from R2 with immutable caching. Replacing an image
+  does not delete the old object immediately; unreferenced uploads become
+  eligible for cleanup after 24 hours. See
+  [Storage and uploads](/edgecart/merchants/storage).
+</Aside>
+
+## Related
+
+- [Products overview](/edgecart/merchants/products/)
+- [Product images](/edgecart/merchants/products/images)
+- [Custom data](/edgecart/merchants/custom-data)
+- [Understand the Catalog module](/edgecart/modules/catalog)
+- [Check current limitations](/edgecart/reference/limitations)

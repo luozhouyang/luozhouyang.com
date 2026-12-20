@@ -1,0 +1,82 @@
+---
+title: Order changes
+description: Returns, claims, and exchanges in EdgeCart, and how staged order changes are confirmed.
+sidebar:
+  order: 80
+---
+
+The Order changes module handles what happens after an order is placed: a
+customer returns an item, reports a problem, or exchanges a product. EdgeCart
+models these as versioned order changes so the original order remains intact.
+
+## Features
+
+- **Returns** — send items back and record the refundable amount.
+- **Claims** — report a problem with an order, such as a damaged or missing item.
+- **Exchanges** — return an item and send a replacement; replacement items
+  resolve current prices and create new order line/version rows with inventory
+  reservations.
+- **Staged changes** — prepare a change before confirming it, so the order is not
+  mutated until the change is approved.
+- **Versioned order history** — each confirmed change produces a new version of
+  the order and bumps `order.version`.
+- **Receiving and restocking** — receiving items restocks inventory from the
+  order's fulfillment allocations in component units and refuses over-receipt.
+- **Refund bookkeeping and atomic payment refunds** — record manual refunds, or
+  pass `paymentId` to write the refund row, collection counter, order payment
+  status, and change refund amount in one atomic batch.
+
+## Key concepts
+
+| Concept | What it means |
+|---|---|
+| Return | Items coming back to the store. |
+| Claim | A reported problem that may require a refund or replacement. |
+| Exchange | A return paired with a replacement item. |
+| Order change | The versioned record of a return, claim, or exchange. |
+| Staged change | A prepared change that has not been confirmed yet. |
+| Manual refund | A refund recorded without a provider payment, tracked separately from payment refunds. |
+
+## How it fits
+
+- **Orders** — start a return, claim, or exchange from the order detail page.
+  The change is staged before it is confirmed.
+- **Payments** — a confirmed change may record a manual refund, or atomically
+  move money when `paymentId` is supplied. Moving money without a payment link
+  is still an explicit capture or refund in the payment panel.
+- **Catalog** — received items are restocked from fulfillment allocations;
+  exchange replacements reserve inventory.
+- **Observability** — confirmed changes and return events are delivered through
+  the outbox (`order_change.confirmed`, `return.*`, `claim.received`,
+  `exchange.received`).
+
+<Aside type="note" title="Bookkeeping vs. money movement">
+  A return refund recorded from the order-change panel is bookkeeping. The
+  payment panel is where an actual provider refund is issued. The API can link
+  both in one atomic batch with `paymentId`.
+</Aside>
+
+## Common tasks
+
+- **Merchant** — open an order in **Orders** and use the returns/claims area to
+  stage and confirm a change. Exchanges created through the API are shown there.
+- **Developer** — see the [Admin API guide](/edgecart/developers/admin-api) and
+  [API conventions](/edgecart/reference/api-conventions) for idempotency and error
+  handling.
+
+## Current boundaries
+
+- Manual return/claim/exchange refunds (no `paymentId`) are kept in a separate
+  manual refund amount, so a later payment refund reversal preserves them.
+- Gift-card lines cannot be returned or claimed (`gift_card_return_not_supported`).
+- A late provider refund success that would exceed the captured amount is
+  rejected by a database constraint and acknowledged instead of retried.
+- The admin UI creates returns and claims; exchange creation is API-only.
+
+See [current limitations](/edgecart/reference/limitations) for the full list.
+
+## Related modules
+
+- [Orders](/edgecart/modules/orders) — the order being changed.
+- [Payments](/edgecart/modules/payments) — provider refunds, capture state, and gift cards.
+- [Catalog](/edgecart/modules/catalog) — product and variant details on the change.

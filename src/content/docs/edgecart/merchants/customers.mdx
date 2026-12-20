@@ -1,0 +1,63 @@
+---
+title: Customers
+description: Manage buyer records, addresses, customer groups, and customer history.
+sidebar:
+  order: 90
+---
+
+**Customers** holds buyer records and the groups used by pricing and
+promotion rules.
+
+## Add a customer
+
+1. Open **Customers**.
+2. In the **Customers** form, enter an **Email** (required) and optionally a
+   **First name** and **Last name**.
+3. Select **Add**.
+
+The customer appears in the table with an **Account** column showing whether
+they have a storefront account.
+
+## Find and edit a customer
+
+Use **Search email or name** above the table. The list shows 20 customers per
+page and loads more in 20-row pages.
+
+Select a customer to open the drawer, where you can:
+
+- Edit the customer's name, email, phone, company, and account status.
+- Add, edit, and delete addresses, including default shipping and billing
+  flags.
+- Edit customer metafields defined for the `customer` owner type.
+- Review **Recent orders**, **Segments** (dynamic segments currently matching
+  the customer), and **Gift cards** associated with the customer.
+- Delete the customer.
+
+Unsaved drawer edits are guarded across closing and navigation.
+
+## Manage customer groups
+
+Customer groups are used for group-specific prices and promotions.
+
+1. In **Customer groups**, enter a **Name** and select **Add**.
+2. Use the delete action to remove a group.
+3. Open **Members** to manage membership with a searchable, paginated customer
+   picker. Add or remove customers and save.
+
+Group membership changes are idempotent; pricing and promotion rules use active
+group membership only.
+
+## Verify
+
+- The new customer appears in the table and opens in the drawer.
+- Address, metafield, and membership changes persist after a reload.
+- The group appears in **Customer groups** and is available to pricing rules.
+
+## Related
+
+- [Customer segments](/edgecart/merchants/segments)
+- [Custom data](/edgecart/merchants/custom-data)
+- [Gift cards](/edgecart/merchants/gift-cards)
+- [Understand the Sales module](/edgecart/modules/sales)
+- [Discounts and campaigns](/edgecart/merchants/promotions)
+- [Check current limitations](/edgecart/reference/limitations)

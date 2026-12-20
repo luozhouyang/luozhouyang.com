@@ -1,0 +1,166 @@
+---
+title: Deploy to Cloudflare
+description: Create the D1, R2, and Queue resources, set secrets, and deploy the EdgeCart Workers.
+sidebar:
+  order: 40
+---
+
+This guide deploys EdgeCart to your own Cloudflare account. A static docs site
+does not need this; this is for a self-hosted store.
+
+## Before you start
+
+- A Cloudflare account with Wrangler authenticated:
+  `pnpm --filter edgecart exec wrangler login`.
+- A Workers Paid plan if you want plugin Dynamic Workers.
+- A domain you can attach to the main Worker.
+
+## 1. Create the D1 database
+
+```sh
+pnpm --filter edgecart exec wrangler d1 create edgecart
+```
+
+Copy the returned `database_id` into:
+- `apps/edgecart/wrangler.jsonc`
+- `apps/edgecart-plugins/wrangler.jsonc`
+- `apps/edgecart/workers/outbox/wrangler.jsonc`
+
+`pnpm bootstrap` can create the database and patch the main config for you. The
+plugin and outbox configs still need the same ID.
+
+Apply the schema to the remote database:
+
+```sh
+pnpm db:migrate:remote
+```
+
+## 2. Create R2 buckets
+
+```sh
+pnpm --filter edgecart exec wrangler r2 bucket create edgecart-uploads
+pnpm --filter edgecart exec wrangler r2 bucket create edgecart-themes
+pnpm --filter edgecart exec wrangler r2 bucket create edgecart-plugin-bundles
+pnpm --filter edgecart exec wrangler r2 bucket create edgecart-plugin-assets
+```
+
+The main app uses `edgecart-uploads` and `edgecart-themes`; the plugin kernel
+uses `edgecart-plugin-bundles`; the assets Worker uses
+`edgecart-plugin-assets`.
+
+## 3. Create the queues
+
+```sh
+pnpm --filter edgecart exec wrangler queues create edgecart-outbox
+pnpm --filter edgecart exec wrangler queues create edgecart-outbox-dlq
+```
+
+The outbox consumer retries malformed messages up to five times before sending
+them to the DLQ. Webhook deliveries retry with exponential backoff up to five
+attempts.
+
+## 4. Set secrets and vars
+
+Set the main app's secrets from `apps/edgecart`:
+
+```sh
+cd apps/edgecart
+pnpm exec wrangler secret put BETTER_AUTH_SECRET
+pnpm exec wrangler secret put TRUSTED_ORIGINS
+pnpm exec wrangler secret put STRIPE_SECRET_KEY
+pnpm exec wrangler secret put STRIPE_PUBLISHABLE_KEY
+pnpm exec wrangler secret put STRIPE_WEBHOOK_SECRET
+pnpm exec wrangler secret put PAYMENT_WEBHOOK_SECRET
+pnpm exec wrangler secret put GIFT_CARD_ENCRYPTION_KEY
+pnpm exec wrangler secret put THEME_PREVIEW_SECRET
+pnpm exec wrangler secret put PLATFORM_ADMIN_EMAILS
+pnpm exec wrangler secret put PLUGIN_ASSETS_ORIGIN
+```
+
+Set the plugin kernel's secrets from `apps/edgecart-plugins`:
+
+```sh
+pnpm exec wrangler secret put TOKEN_SECRET
+pnpm exec wrangler secret put PLUGIN_ENCRYPTION_KEY
+pnpm exec wrangler secret put PLUGIN_ENCRYPTION_KEY_PREVIOUS
+```
+
+Set `PLUGIN_ENCRYPTION_KEY` on the kernel, not the main app; during rotation
+also set `PLUGIN_ENCRYPTION_KEY_PREVIOUS` until stored settings are
+re-encrypted. Set marketplace variables/secrets (`MARKETPLACE_ORIGIN`,
+`MARKETPLACE_TRUSTED_KEYS`, `EDGECART_VERSION`, `MARKETPLACE_TOKEN_KEY`) on
+the app and outbox Worker where needed. Set `STOREFRONT_ORIGINS` on the assets
+Worker. Add SMTP values / `EMAIL_FROM` (or the `send_email` binding with an
+onboarded sender domain) for the outbox Worker. See
+[Configuration & secrets](/edgecart/developers/configuration) for the full list.
+
+## 5. Deploy the Workers
+
+Deploy in this order when using marketplace support (the receipt fence lives
+in the EdgeCart app, so old apps must not call a new kernel without it):
+
+```sh
+# Main app and outbox first
+pnpm deploy
+pnpm --filter edgecart outbox:deploy
+
+# Plugin kernel and assets
+pnpm --filter @edgecart/plugin-kernel deploy
+pnpm --filter @edgecart/plugin-assets deploy
+
+# Then the external marketplace server
+```
+
+Or use a maintenance window that blocks installs/update applications while the
+kernel rolls out. The outbox Worker can otherwise be deployed after the main
+app, but webhooks, email, gift-card follow-up, and cleanup stay pending until it
+runs.
+
+## 6. Attach the domain and verify
+
+1. Attach your domain to the `edgecart` Worker in the Cloudflare dashboard.
+2. Update `TRUSTED_ORIGINS` to include the storefront and admin origins.
+3. Set the store's `domain` in **Store settings** for host-based store
+   resolution (when multiple active stores exist, unknown hosts return
+   `store_not_configured`).
+4. Open `/` and `/admin`; create the first account and claim the store.
+5. Add a product, a shipping option, and a tax rate.
+6. Set `GIFT_CARD_ENCRYPTION_KEY` before selling gift cards or revealing codes.
+7. Set `THEME_PREVIEW_SECRET` before using theme previews in production.
+8. Send a test webhook and confirm a delivery attempt appears.
+
+## Marketplace origin changes
+
+Changing `MARKETPLACE_ORIGIN` after a store imported releases from the previous
+marketplace is refused with `marketplace_origin_changed`. There is no in-app
+reset. Back up D1, pause the outbox worker and any in-flight installs, then
+delete old-origin installations, consents, releases, revocation receipts,
+pending update rows, and connections as described in the EdgeCart README's
+manual marketplace-origin cleanup procedure before reconnecting from
+`/admin/marketplace`.
+
+## Production checklist
+
+- [ ] D1 `database_id` matches in all three Worker configs.
+- [ ] Remote migrations applied.
+- [ ] R2 buckets `edgecart-uploads`, `edgecart-themes`, `edgecart-plugin-bundles`, `edgecart-plugin-assets` exist.
+- [ ] Both queues exist.
+- [ ] `BETTER_AUTH_SECRET` is a strong random value.
+- [ ] `TRUSTED_ORIGINS` lists only your origins.
+- [ ] Stripe keys are from the same account; webhook secret is set.
+- [ ] `GIFT_CARD_ENCRYPTION_KEY` is set if selling/revealing gift cards.
+- [ ] `THEME_PREVIEW_SECRET` is set.
+- [ ] `PLATFORM_ADMIN_EMAILS` is set for the plugin registry.
+- [ ] `TOKEN_SECRET` and plugin encryption keys are set on the kernel.
+- [ ] Marketplace keys/secrets are set on app and outbox if marketplace is used.
+- [ ] Outbox Worker is deployed with its own email configuration.
+- [ ] Plugin kernel and assets Workers are deployed if plugins are used.
+- [ ] Workers Paid plan is active for Dynamic Workers.
+- [ ] Custom domain is attached and serving.
+
+## Related
+
+- [Configuration & secrets](/edgecart/developers/configuration)
+- [Architecture](/edgecart/developers/architecture)
+- [Authoring themes](/edgecart/developers/themes)
+- [Current limitations](/edgecart/reference/limitations)

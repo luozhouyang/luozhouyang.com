@@ -1,0 +1,123 @@
+---
+title: Merchant guide
+description: Run your EdgeCart store from the admin console — setup, products, orders, and day-to-day operations.
+sidebar:
+  order: 0
+  label: Overview
+  group:
+    label: Merchant guide
+---
+
+This guide is for the people who run an EdgeCart store. You do not need to
+write code or manage Cloudflare resources; everything here happens in the
+storefront and the admin console.
+
+<Aside type="note" title="One deployment, one store">
+  EdgeCart's admin is single-store. The first signed-in user to open `/admin`
+  becomes the owner of the deployment's store, created as **My Store** with USD,
+  en-US, and UTC defaults. `/admin/stores` redirects to **Store settings**;
+  there is no store switcher in the admin.
+</Aside>
+
+## Start here
+
+<CardGrid>
+  <Card title="Set up your store" icon="ph:rocket-launch" href="/edgecart/merchants/getting-started">
+    From your first sign-in to a product that is visible in the storefront.
+  </Card>
+  <Card title="Current limitations" icon="ph:warning-circle" href="/edgecart/reference/limitations">
+    What the admin can and cannot do yet, and where to use the API instead.
+  </Card>
+</CardGrid>
+
+## The admin at a glance
+
+The admin sidebar is organized around the work you do:
+
+| Area | What you do there |
+|---|---|
+| **Dashboard** | Review revenue by currency, order counts, and 30-day comparisons. |
+| **Orders** | Find orders and draft orders, capture payments, refund, cancel, fulfill, edit orders, and manage returns and claims. |
+| **Products** | Create products, variants and prices, upload images, mark gift-card products, and edit product and variant metafields. |
+| **Catalog** | Create, edit, and delete categories and collections. |
+| **Inventory** | Manage stock locations, inventory items, linked variants, and per-location stock levels. |
+| **Customers / Segments** | Edit customers and addresses, manage groups, view customer history and gift cards, and build dynamic customer segments. |
+| **Promotions** | Create and edit discount codes, automatic promotions, and campaigns. |
+| **Gift cards** | Issue, inspect, reveal, disable, re-enable, extend, and regenerate gift cards. |
+| **Shipping & tax** | Configure fulfillment sets, service zones, shipping options, tax regions, and rates. |
+| **Plugins / Marketplace** | Install and configure plugins, or connect to a plugin marketplace. |
+| **Plugin registry** | Review and approve plugin releases (operator-facing). |
+| **Themes** | Upload, preview, install, activate, customize, upgrade, roll back, and uninstall storefront themes. |
+| **Merchant rules** | Write, activate, and simulate the deterministic rule DSL. |
+| **Store settings** | Edit store identity, domain, locales, logo, and store metafields. |
+| **Storage** | Inspect recent uploads and run orphan cleanup for the store. |
+| **Custom data** | Define typed custom metafields for products, variants, collections, categories, customers, orders, and the store. |
+
+<Aside type="tip" title="Deployment settings are not merchant settings">
+  Stripe keys, email (SMTP), custom domains, and Cloudflare resources are
+  configured by whoever deploys EdgeCart. If checkout or email is not working,
+  contact your deployment operator. The developer guide covers those settings.
+</Aside>
+
+
+## Explore the guide
+
+<CardGrid>
+  <Card title="Store settings" icon="ph:gear" href="/edgecart/merchants/store-settings">
+    Name, handle, domain, logo, timezone, locales, status, and store metafields.
+  </Card>
+  <Card title="Products" icon="ph:package" href="/edgecart/merchants/products/">
+    Create products, variants, prices, and images.
+  </Card>
+  <Card title="Categories & collections" icon="ph:tree-structure" href="/edgecart/merchants/categories-collections">
+    Organize products for browsing and merchandising.
+  </Card>
+  <Card title="Inventory" icon="ph:warehouse" href="/edgecart/merchants/inventory">
+    Stock items, locations, and variant availability.
+  </Card>
+  <Card title="Orders" icon="ph:receipt" href="/edgecart/merchants/orders/">
+    Find, edit, fulfill, refund, and draft orders.
+  </Card>
+  <Card title="Draft orders" icon="ph:note-pencil" href="/edgecart/merchants/orders/draft-orders">
+    Build an order in the admin and convert it when it is ready.
+  </Card>
+  <Card title="Order editing" icon="ph:article-ny-times" href="/edgecart/merchants/orders/order-editing">
+    Stage changes to an existing order and confirm them as a new version.
+  </Card>
+  <Card title="Shipping & tax" icon="ph:truck" href="/edgecart/merchants/shipping-tax">
+    Fulfillment sets, service zones, shipping options, and tax rates.
+  </Card>
+  <Card title="Customers" icon="ph:users" href="/edgecart/merchants/customers">
+    Buyer records, addresses, groups, and customer history.
+  </Card>
+  <Card title="Customer segments" icon="ph:funnel" href="/edgecart/merchants/segments">
+    Dynamic customer groups evaluated from rules.
+  </Card>
+  <Card title="Promotions" icon="ph:percent" href="/edgecart/merchants/promotions">
+    Discount codes and campaigns.
+  </Card>
+  <Card title="Gift cards" icon="ph:gift" href="/edgecart/merchants/gift-cards">
+    Issue and manage gift cards, and sell gift-card products.
+  </Card>
+  <Card title="Custom data" icon="ph:database" href="/edgecart/merchants/custom-data">
+    Typed metafield definitions and values on commerce records.
+  </Card>
+  <Card title="Themes" icon="ph:palette" href="/edgecart/merchants/themes">
+    Upload, preview, activate, and customize storefront themes.
+  </Card>
+  <Card title="Storefront appearance" icon="ph:storefront" href="/edgecart/merchants/storefront">
+    What the storefront renders and what stays host-controlled.
+  </Card>
+  <Card title="Merchant rules" icon="ph:sliders-horizontal" href="/edgecart/merchants/merchant-rules">
+    Versioned cart discounts and checkout blocks.
+  </Card>
+  <Card title="Plugins" icon="ph:puzzle-piece" href="/edgecart/merchants/plugins">
+    Install, configure, and remove plugins.
+  </Card>
+  <Card title="FAQ" icon="ph:question" href="/edgecart/merchants/faq">
+    Answers to the most common merchant questions.
+  </Card>
+  <Card title="Troubleshooting" icon="ph:wrench" href="/edgecart/merchants/troubleshooting">
+    Fix common admin, storefront, checkout, and email problems.
+  </Card>
+</CardGrid>

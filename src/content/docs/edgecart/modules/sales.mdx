@@ -1,0 +1,102 @@
+---
+title: Sales
+description: Stores, customers, segments, metafields, regions, tax, promotions, and sales channels in EdgeCart.
+sidebar:
+  order: 20
+---
+
+The Sales module owns the commercial context around a purchase: who is selling,
+who is buying, where they are, what tax applies, and which discounts apply.
+It is the module behind **Store settings**, **Customers**, **Segments**,
+**Custom data**, **Promotions**, and the region and tax configuration in
+**Shipping & tax**.
+
+## Features
+
+- **Store identity and team** — the store record, its handle, domain, logo,
+  timezone, status, currencies, and locales, plus store members and their roles.
+- **Customers, addresses, and groups** — customer accounts, addresses, groups,
+  and group membership used for pricing and promotions.
+- **Customer stats and segments** — materialized per-customer order counts and
+  net spend, plus dynamic rule-based customer segments.
+- **Metafields** — store-scoped typed custom fields and values on products,
+  variants, collections, categories, customers, orders, and the store, with
+  optional storefront exposure.
+- **Regions** — a currency and country set that determines the storefront's
+  market context, with ISO 3166 country data.
+- **Tax** — tax regions, rates, and rules, with ISO country validation and
+  combinable/non-combinable rate selection.
+- **Promotions and campaigns** — discount codes and automatic promotions with
+  percentage or fixed amounts, order/line/shipping targets, buy-get rules,
+  budgets, and usage limits.
+- **Sales channels and API keys** — channels that scope where products are sold,
+  plus publishable and secret API keys for storefront and server access.
+- **Optimistic concurrency** — customer, category, collection, promotion, and
+  campaign updates accept an optional `updatedAt` token and return `conflict`
+  when the row changed.
+
+## Key concepts
+
+| Concept | What it means |
+|---|---|
+| Store | The deployment's selling entity. EdgeCart creates one store per deployment by default. |
+| Member and role | A person with access to the admin. Roles are `owner`, `admin`, `member`, and `viewer`. |
+| Customer | A shopper with an account, addresses, order history, and stats. |
+| Customer group | A group used to apply group-specific prices and promotions. |
+| Customer segment | A dynamic rule tree evaluated against live customer data. |
+| Customer stats | Materialized `orders_count`, `total_spent`, and order timestamps per customer. |
+| Metafield | A typed custom value attached to an owner record via a store-scoped definition. |
+| Region | A market defined by currency and countries. It supplies the storefront's pricing and tax context. |
+| Tax region and rate | The rules that calculate tax for a region and its countries. |
+| Promotion | A discount rule, either a code the shopper enters or an automatic promotion. |
+| Campaign | A budgeted grouping for promotions and their usage limits. |
+| Sales channel | A scope that controls where products are available. |
+| Publishable key | A public storefront key (`pk_...`) used in `x-publishable-api-key`. |
+| Secret key | A server-side API key. Only its hash is stored. |
+
+## How it fits
+
+- **Admin** — **Store settings** edits store identity, locales, and store
+  metafields; **Customers** manages accounts, addresses, groups, and customer
+  history; **Segments** builds dynamic segments; **Custom data** defines
+  metafields; **Promotions** manages discounts and campaigns; **Shipping & tax**
+  configures regions, tax regions, rates, and rules.
+- **Storefront** — the storefront resolves the active store by host or handle,
+  then uses the region's currency, locales, and tax context for browsing and
+  checkout. Public metafields appear on product, variant, collection, and
+  category responses.
+- **Cart** — applies promotion adjustments and tax lines using Sales data.
+- **Catalog** — customer groups, segments, and price lists change which price a
+  shopper sees.
+- **Orders** — the order keeps the region, customer, promotion, and tax context
+  used at checkout.
+
+## Common tasks
+
+- **Merchant** — [set up your store](/edgecart/merchants/getting-started), then use
+  [Customers](/edgecart/merchants/customers), [Segments](/edgecart/merchants/segments),
+  [Custom data](/edgecart/merchants/custom-data), and
+  [Promotions](/edgecart/merchants/promotions).
+- **Developer** — see the [Admin API guide](/edgecart/developers/admin-api) and
+  [API conventions](/edgecart/reference/api-conventions).
+
+## Current boundaries
+
+- Guest storefront reads fail customer-, group-, and segment-specific pricing
+  rules closed; a signed-in customer session is required for those rules.
+- Region rows created before the ISO country dictionary was added keep their
+  original blank ISO fields.
+- Segment evaluation is synchronous over live data with a target scale of
+  ~100k customers and ~500k orders per store; there is no materialized
+  membership cache.
+- Metaobjects and metafield translations are not implemented; plugins cannot
+  read or write metafields.
+
+See [current limitations](/edgecart/reference/limitations) for the full list.
+
+## Related modules
+
+- [Catalog](/edgecart/modules/catalog) — products, prices, and inventory.
+- [Cart](/edgecart/modules/cart) — applies tax and promotions.
+- [Orders](/edgecart/modules/orders) — records the commercial context.
+- [Storefront](/edgecart/modules/storefront) — exposes the store profile and region.

@@ -1,0 +1,85 @@
+---
+title: Edit an order
+description: Stage changes to an existing order and confirm them as a new order version.
+sidebar:
+  order: 50
+---
+
+Order editing lets admins change items, shipping, addresses, email, and
+promotions on an existing order. Changes are staged on a hidden working cart;
+the order is untouched until you confirm the edit.
+
+## Before you start
+
+- The order is not a draft, canceled, or archived order.
+- You know which items, shipping method, address, email, or promotion changes
+  are needed.
+- If the edit increases the amount due, you are ready to collect it with a
+  manual payment or a future capture.
+
+## Stage an edit
+
+<Steps>
+  <Step title="Open the order">
+    Go to **Orders**, open the order, and use **Order editing**.
+  </Step>
+
+  <Step title="Start editing">
+    Select **Start edit**. EdgeCart creates a staged edit backed by a hidden
+    working cart.
+  </Step>
+
+  <Step title="Make staged changes">
+    Add items, change quantities, or remove items; set or remove the shipping
+    method; set shipping/billing addresses; change the email; or apply/remove a
+    promotion code. The panel shows staged totals and the difference due.
+  </Step>
+
+  <Step title="Confirm">
+    Select **Confirm edit**. EdgeCart writes a new order version in one D1
+    batch, updates inventory reservations, and grows the payment collection to
+    the new order total without reducing captured money. Any amount still due
+    is returned as `differenceDue`.
+  </Step>
+
+  <Step title="Cancel instead (optional)">
+    Select **Cancel edit** to discard the staged changes; the order stays as it
+    was.
+  </Step>
+</Steps>
+
+## Payment for the difference
+
+- Record an offline payment with **Manual payment** for the remaining balance
+  due.
+- A pending capture can also collect the difference.
+- Manual payments are capped at the remaining balance and idempotent per
+  idempotency key.
+- Repeating a confirm with the same idempotency key replays the stored order
+  response instead of conflicting or writing a second version.
+
+## Constraints
+
+- Reductions cannot take a line below its fulfilled, shipped, delivered, or
+  return-requested quantity.
+- Shipping method changes are rejected once a fulfillment has shipped or been
+  delivered; removing the last shipping method is rejected while shippable
+  lines remain.
+- Address changes on a shipped order require acknowledging the shipped address
+  change when confirming. Existing fulfillments keep their address snapshot.
+- Seeded lines keep the order's unit price, adjustments, and tax snapshot
+  (scaled by quantity); applied promotions are grandfathered and must be
+  removed with an explicit remove action.
+- The collection is grown to the new total without reducing captured money.
+- An edit that drops the order total below carried gift-card tender fails with
+  `gift_card_total_exceeded`; remove or adjust tenders first.
+- An edit that lowers a gift-card line quantity disables the highest card
+  sequences; removing the line disables all of its cards.
+
+## Related
+
+- [Orders overview](/edgecart/merchants/orders/)
+- [Draft orders](/edgecart/merchants/orders/draft-orders)
+- [Capture a payment or issue a refund](/edgecart/merchants/orders/payments-refunds)
+- [Understand the Orders module](/edgecart/modules/orders)
+- [Check current limitations](/edgecart/reference/limitations)

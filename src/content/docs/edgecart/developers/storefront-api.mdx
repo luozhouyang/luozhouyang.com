@@ -1,0 +1,166 @@
+---
+title: Storefront API guide
+description: Build a storefront with the EdgeCart Storefront API and publishable key.
+sidebar:
+  order: 70
+---
+
+The Storefront API is the public surface behind the EdgeCart storefront. It is
+designed for browsers: the key is publishable, and customer data uses the
+customer's session.
+
+## Bootstrap without a key
+
+A browser cannot send a publishable key before it has one, so the first call is
+key-free:
+
+```ts
+import {
+  createStorefrontApi,
+  fetchStorefrontConfig,
+} from "@edgecart/storefront-api";
+
+const config = await fetchStorefrontConfig("demo");
+
+const api = createStorefrontApi({
+  publishableKey: config.publishableKey!,
+  apiBaseUrl: "https://shop.example/api",
+});
+```
+
+`fetchStorefrontConfig(handle?)` returns the store profile, default region,
+default currency, supported locales (default-first), and publishable key. See
+the [operation reference](/api/storefront-config). Without a handle, the store
+is resolved from the deployment's host and active store rules.
+
+## Browsing and locale
+
+```ts
+const { products } = await api.products.list({
+  limit: 20,
+  regionId,
+  currencyCode: "usd",
+  q: "boot",
+});
+const product = await api.products.get(products[0].id, { regionId });
+const { store, defaultRegion } = await api.storefront.get();
+```
+
+Every keyed request sends `x-publishable-api-key`. The key is public by design;
+never use a secret key in a browser. Product, category, and collection reads
+accept a locale through `x-medusa-locale` or a `locale` query parameter, and
+storefront product search searches localized product documents first, falling
+back to base when no visible localized matches exist. Products include
+`variants[].calculatedPrice`, `inventoryQuantity`, prices, inventory items,
+options, images, tags, categories, and public `metafields` keyed by
+`namespace.key`.
+
+See the generated operations for
+[listing products](/api/store/products),
+[retrieving a product](/api/store/products/retrieve),
+[listing categories](/api/store/categories),
+[listing collections](/api/store/collections),
+[listing regions](/api/store/regions), and the authenticated
+[store profile](/api/store/storefront).
+
+## Cart and checkout
+
+```ts
+const cart = await api.carts.create({ regionId });
+const updated = await api.carts.lineItems.add(cart.id, {
+  variantId,
+  quantity: 1,
+});
+const order = await api.carts.complete(updated.id, {
+  idempotencyKey: crypto.randomUUID(),
+});
+```
+
+Cart operations return the recalculated cart:
+[create](/api/store/carts),
+[retrieve](/api/store/carts/retrieve),
+[update](/api/store/carts/update),
+[add a line item](/api/store/carts/line-items/add),
+[update a line item](/api/store/carts/line-items/update), and
+[remove a line item](/api/store/carts/line-items/remove).
+
+Checkout sequence:
+
+1. Create or retrieve the cart, then set the customer/email, addresses, and
+   region. A signed-in customer can associate the cart with their identity via
+   `POST /api/store/carts/:id/customer` ([set customer](/api/store/carts/customer/set)).
+2. Add line items and apply a promotion code if needed.
+3. List [shipping options](/api/store/shipping-options) and
+   [add a shipping method](/api/store/carts/shipping-methods/add) when any line
+   requires shipping.
+4. Apply gift cards in the cart or checkout:
+   [redeem a gift card](/api/store/gift-cards/redeem),
+   [remove a cart gift card](/api/store/carts/gift-cards/remove). If a provider
+   session already exists, clear it with
+   [clear payment sessions](/api/store/carts/gift-cards/clear-payment-sessions)
+   before rebuilding a session for the new remaining amount.
+5. [Create a payment collection](/api/store/payment-collections),
+   [create a payment session](/api/store/payment-sessions/create) with the
+   `stripe` or `manual` provider, and
+   [authorize the session](/api/store/payment-sessions/authorize) when required
+   (or wait for the Stripe authorization webhook).
+6. [Complete the cart](/api/store/carts/complete) with an `Idempotency-Key`.
+   The response includes `order.guestToken` for guest checkouts.
+7. Read the order with `x-guest-token` or the customer's session:
+   [retrieve an order](/api/store/orders/retrieve).
+
+Completion claims the cart before validating the materialized snapshot and
+runs merchant rules/plugin checkout hooks. A blocked rule fails before any order
+is written. The [Cart](/edgecart/modules/cart), [Orders](/edgecart/modules/orders), and
+[Payments](/edgecart/modules/payments) modules explain each step.
+
+## Gift cards and guest order claim
+
+- `POST /api/store/orders/:id/claim` ([claim](/api/store/orders/claim)) links a
+  guest order to a signed-in customer with a matching verified email and
+  revokes the guest token.
+- `GET /api/store/orders/:id/gift-cards`
+  ([order gift cards](/api/store/orders/gift-cards)) lists cards purchased by the
+  order without codes.
+- `POST /api/store/orders/:id/gift-cards/:giftCardId/reveal`
+  ([reveal](/api/store/orders/gift-cards/reveal)) returns one card's code and
+  writes an audit row; responses are `no-store`.
+
+## Customer accounts
+
+Customer account routes require the customer's session cookie in addition to
+the publishable key. Use
+[ensure customer](/api/store/customer/ensure),
+[retrieve current customer](/api/store/customer/retrieve),
+[list customer orders](/api/store/customer/orders), and the address endpoints
+[create](/api/store/customer/addresses/create),
+[update](/api/store/customer/addresses/update), and
+[delete](/api/store/customer/addresses/remove).
+
+Guest carts are stored in the browser's `sessionStorage` and synced through
+the API; signed-in carts link to the buyer's customer record.
+
+## Plugin UI and themes
+
+- `GET /api/store/plugins/ui?slot=...` ([plugin UI](/api/store/plugins/ui))
+  returns manifest-declared blocks for host slots.
+- `POST /api/store/plugins/forms/:installId/:formId`
+  ([submit plugin form](/api/store/plugins/forms/submit)) validates and
+  dispatches a storefront form action.
+- `GET /api/storefront/theme` ([theme](/api/storefront/theme)) returns the
+  resolved theme payload (preview tokens are accepted); theme assets are served
+  from versioned immutable URLs.
+
+## Errors
+
+Non-2xx responses become `StorefrontApiError` with `status`, `type`, and
+`code`. Guest reads fail customer-, group-, and segment-specific pricing rules
+closed; a signed-in customer session is required for those rules. Gift-card
+redemption failures may return HTTP 429 `code: rate_limit_exceeded`.
+
+## Related
+
+- [API conventions](/edgecart/reference/api-conventions)
+- [Understand the Storefront module](/edgecart/modules/storefront)
+- [Authoring themes](/edgecart/developers/themes)
+- [Admin API guide](/edgecart/developers/admin-api)

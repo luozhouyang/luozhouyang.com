@@ -1,0 +1,78 @@
+---
+title: Data model & migrations
+description: The EdgeCart D1 schema, Drizzle migrations, and store scoping.
+sidebar:
+  order: 90
+---
+
+EdgeCart keeps commerce, Better Auth, plugin control-plane, marketplace,
+themes, uploads, and outbox data in one Cloudflare D1 database. The schema is
+managed with Drizzle and applied through Wrangler migrations.
+
+## Schema ownership
+
+| Area | Tables live in |
+|---|---|
+| Commerce | `packages/commerce-core/src/schemas` and the commerce modules. |
+| Auth | Better Auth schema generated into `commerce-core`. |
+| Customer data | `customer`, `customer_address`, `customer_group`, `customer_stats`, `customer_segment`, and metafield tables. |
+| Catalog and search | Product/category/collection/pricing/inventory schemas plus v2 search documents (`product_search_doc`, `product_search_doc_content`, contentless FTS5 `product_search_localized`). |
+| Orders and payments | Order/draft/edit/order-change/fulfillment tables, payment collection/session/capture/refund tables, and gift-card ledgers. |
+| Themes | Theme release and installation state plus store theme selection. |
+| Plugins and marketplace | Publisher/release/installation/consent/storage/invocation/usage/lock tables and marketplace connection/update/revocation tables. |
+| Outbox and observability | Audit, outbox events, webhook endpoints, deliveries, email delivery, and upload bookkeeping. |
+| Rate limits | Storefront rate-limit buckets (`storefront_rate_limit`). |
+
+Commerce rows are scoped by `store_id`. The admin is single-store, but the data
+model and Admin API still use `store_id` / `x-store-id`.
+
+## Generate and apply migrations
+
+```sh
+pnpm db:generate       # generate Drizzle migrations
+pnpm db:migrate:local  # apply to the local D1 database
+pnpm db:migrate:remote # apply to the remote D1 database
+```
+
+Migrations live in `apps/edgecart/drizzle/migrations`. Better Auth's schema is
+generated separately:
+
+```sh
+pnpm ba:generate
+pnpm db:generate
+pnpm db:migrate:local
+```
+
+CI checks for Drizzle migration drift. The latest schema includes additive
+migrations for customer stats, localized v2 search (0047), dropping the legacy
+search table (0048), and store-delete FTS cleanup (0049).
+
+<Aside type="caution" title="Remote migrations are separate">
+  A local migration does not touch the remote database. Run
+  `pnpm db:migrate:remote` after deploying schema changes.
+</Aside>
+
+## Design rules
+
+- Money is stored as integer minor units with a currency code.
+- Status fields are constrained to known values; invalid states are rejected.
+- Audit and outbox rows are written with the mutation that caused them.
+- Soft-deleted rows are filtered out; unique indexes are partial on
+  `deleted_at is null` so handles/SKUs can be reused.
+- Hidden draft/edit carts are isolated by cart metadata and partial unique
+  indexes; storefront routes reject them.
+- Some updates accept an `updatedAt` optimistic concurrency token and return
+  `conflict` when the row changed.
+- Plugin and gift-card secret material is encrypted at rest and never
+  serialized into external responses/invocations.
+- Search documents are repaired by product triggers and application batches;
+  `POST /api/admin/search/rebuild` repairs drift when needed.
+
+The [Commerce modules](/edgecart/modules/) explain each domain's concepts without the
+schema detail.
+
+## Related
+
+- [Architecture](/edgecart/developers/architecture)
+- [Deployment](/edgecart/developers/deployment)
+- [Commerce modules](/edgecart/modules/)

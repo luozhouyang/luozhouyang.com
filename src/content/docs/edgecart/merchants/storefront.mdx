@@ -1,0 +1,77 @@
+---
+title: Storefront appearance
+description: What the EdgeCart storefront renders, how themes change it, and what stays host-controlled.
+sidebar:
+  order: 120
+---
+
+The storefront at `/` is rendered on the server. Merchant themes control the
+page layout, section composition, colors, and typography; the checkout and
+payment flow stay host-controlled.
+
+## What you can change
+
+- **Store name, logo, and description** in **Store settings**.
+- **Handle and domain** in **Store settings**; the domain is used for
+  host-based store resolution.
+- **Locales** in **Store settings**; the language switcher appears
+  automatically when more than one locale exists.
+- **Themes** in **Themes** (`/admin/themes`): upload a theme package, preview
+  it, activate it, edit its settings and templates, and roll back if needed.
+  See [Themes](/edgecart/merchants/themes).
+- **Products, categories, collections, prices, and images** through the
+  catalog.
+- **Public metafields** defined in **Custom data** with storefront visibility
+  on products, variants, collections, and categories.
+- **Plugin slots** when an installed plugin renders storefront content.
+
+## Storefront behavior
+
+- Pages render on the server; product, collection, category, cart, home, and
+  theme state are included in the SSR response instead of flashing the
+  built-in shell first.
+- Product search supports translated matches: when a locale is active, the
+  storefront searches localized product documents before falling back to base
+  product fields.
+- Signed-in customers can manage their account and addresses, and buyers can
+  claim guest orders.
+- Gift cards can be applied or removed in the cart and checkout, and buyers
+  reveal purchased gift-card codes explicitly from the order page.
+
+## Plugin slots
+
+Installed plugins can render in these storefront locations:
+
+- `product.detail.below`
+- `product.detail.sidebar`
+- `cart.footer`
+- `cart.empty`
+- `checkout.beforeSubmit`
+- `storefront.footer`
+- `storefront.chat`
+- `theme.home.after`
+
+## What stays host-controlled
+
+- The checkout form, payment element, and order completion flow.
+- Account, order lookup, and gift-card reveal flows (themes style the shell
+  around them but cannot replace their logic).
+- Arbitrary JavaScript in themes. Theme v1 packages are declarative JSON, CSS,
+  and assets only.
+- If the deployment operator sets `THEME_ENGINE=off`, the storefront renders
+  the built-in EdgeCart shell instead of installed themes.
+
+<Aside type="note" title="Theme boundaries">
+  There is no drag-and-drop page builder, theme inheritance (`extends`),
+  sandboxed theme runtime, or theme marketplace in this release. See
+  [current limitations](/edgecart/reference/limitations) and the
+  [Storefront module](/edgecart/modules/storefront).
+</Aside>
+
+## Related
+
+- [Themes](/edgecart/merchants/themes)
+- [Store settings](/edgecart/merchants/store-settings)
+- [Custom data](/edgecart/merchants/custom-data)
+- [Understand the Storefront module](/edgecart/modules/storefront)
+- [Install plugins](/edgecart/merchants/plugins)

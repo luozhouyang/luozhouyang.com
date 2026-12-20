@@ -1,0 +1,76 @@
+---
+title: Package boundaries
+description: How EdgeCart splits commerce, client, theme, and plugin code into packages and enforces dependency direction.
+sidebar:
+  order: 130
+---
+
+EdgeCart's code is split into narrow workspace packages. New code should import
+the narrowest package it needs; `packages/commerce` is a compatibility facade
+for existing imports.
+
+## Commerce packages
+
+| Package | Responsibility |
+|---|---|
+| `commerce-core` | D1 schema, DTO mappers, money/currency, IDs, pagination, validation, metafield validation primitives, errors, payment-provider contract. |
+| `commerce-sales` | Stores, members, sales channels, API keys, customers/groups, customer stats/segments, metafields, store locales, regions, tax, promotions. |
+| `commerce-catalog` | Products, variants, categories, collections, price lists, translations, localized v2 search, inventory. |
+| `commerce-cart` | Cart lifecycle, line items, totals, plugin adjustments. |
+| `commerce-storefront` | Storefront read models, host-based store resolution, key-free config bootstrap. |
+| `commerce-orders` | Checkout, cancellation, archive, draft orders, order editing, fulfillment. |
+| `commerce-payments` | Payment collections/sessions, authorize, capture, manual payments, refunds, gift cards, provider webhooks, reconciliation. |
+| `commerce-order-changes` | Returns, claims, exchanges, versioned order changes. |
+| `commerce-observability` | Audit/outbox, webhook delivery, email delivery, upload tracking/cleanup. |
+
+## Dependency direction
+
+The boundary script enforces the allowed direction:
+
+```text
+core → sales/catalog → cart/storefront → orders → payments → order-changes
+                                 ↘ observability
+```
+
+`core` has no business dependencies. Cross-package imports must use the package
+entrypoint. `scripts/check-commerce-boundaries.mjs` fails CI when the direction
+is violated, and `packages/commerce/scripts/check-exports.mjs` snapshots the
+facade's export surface against `exports.baseline.json`.
+
+## Client, contract, and platform packages
+
+| Package | Responsibility |
+|---|---|
+| `contract` | Types-only API contract: DTOs, request bodies, envelopes, resource interfaces, enum arrays. |
+| `api-schemas` | Runtime Zod validation schemas for HTTP inputs. |
+| `infra` | Shared primitives such as stable stringify, SemVer ranges, and resource limit parsing. |
+| `admin-api` | Typed Admin API client and image upload. |
+| `storefront-api` | Typed Storefront API client and config bootstrap. |
+| `merchant-rules` | Deterministic merchant rule DSL validator and evaluator. |
+| `marketplace-contract` | Marketplace manifest/attestation/signature/transparency contract. |
+| `marketplace-api` | Marketplace instance API client built on the contract; wired into the app's marketplace routes. |
+
+## Theme packages
+
+| Package | Responsibility |
+|---|---|
+| `theme-sdk` | Theme manifest, template, settings schema, trust hash, and constants. |
+| `theme-package` | Zip reader, path/style/CSS validation, package limits, content hash. |
+| `theme-renderer` | Server-side React renderer and section registry for theme templates. |
+| `theme-runtime` | Theme releases, install/consent, activation, previews, drafts, upgrade/rollback, asset serving. |
+| `theme-cli` | `validate` and `pack` commands for theme authors. |
+
+See [Authoring themes](/edgecart/developers/themes) for the public surface.
+
+## Plugin packages
+
+`plugin-sdk`, `plugin-runtime`, `plugin-registry`, `plugin-blocks`, and
+`plugin-cli` implement the plugin manifest, sandbox runtime, registry, Block
+Kit validation, and CLI. See the plugin documentation for the public surface.
+
+## Related
+
+- [Architecture](/edgecart/developers/architecture)
+- [Commerce modules](/edgecart/modules/)
+- [Local development](/edgecart/developers/local-development)
+- [Authoring themes](/edgecart/developers/themes)

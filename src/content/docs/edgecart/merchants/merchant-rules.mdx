@@ -1,0 +1,96 @@
+---
+title: Merchant rules
+description: Create versioned, deterministic cart rules and test them against a cart.
+sidebar:
+  order: 105
+---
+
+**Merchant rules** is a versioned rule engine for cart discounts and checkout
+blocks. Rules are declarative JSON; there is no merchant-authored JavaScript.
+
+## Create a rule set
+
+<Steps>
+  <Step title="Open Merchant rules">
+    In the admin sidebar, choose **Merchant rules**.
+  </Step>
+
+  <Step title="Edit the Rules JSON">
+    The editor expects a document with a `rules` array. Each rule has an `id`,
+    optional `name`, `enabled` (defaults to true), `when` conditions, and one
+    `then` action.
+  </Step>
+
+  <Step title="Save a draft">
+    Select **Save draft**. The server rejects unknown fields, duplicate ids,
+    invalid percentages, and documents larger than 32 KiB.
+  </Step>
+
+  <Step title="Activate a version">
+    In **Version history**, select **Activate** on a saved version. The
+    previously active version is archived and new carts use the new version
+    immediately.
+  </Step>
+</Steps>
+
+## Example
+
+```json
+{
+  "rules": [
+    {
+      "id": "welcome-10",
+      "name": "Welcome 10%",
+      "enabled": true,
+      "when": { "currencyCode": "usd", "subtotalMin": 5000 },
+      "then": {
+        "type": "order_discount_percent",
+        "percent": 10,
+        "code": "WELCOME10"
+      }
+    }
+  ]
+}
+```
+
+## Conditions and actions
+
+Conditions (camelCase): `currencyCode`, `subtotalMin`, `subtotalMax`,
+`itemCountMin`, `itemCountMax`, `productIds`, `variantIds`. Unknown fields are
+rejected.
+
+Actions:
+
+- `order_discount_percent` — `percent`, optional `code`
+- `order_discount_amount` — `amountMinor`, optional `code`
+- `line_discount_percent` — `percent`, optional `code`, `productIds`,
+  `variantIds`
+- `block_checkout` — `reason`
+
+Rules run in document order. Each discount sees the remaining base after
+previous adjustments. Merchant discounts apply before plugin adjustments; the
+host validates cumulative discounts and recomputes totals.
+
+## Simulate
+
+Enter a **Cart id** in the **Simulator** and select **Simulate**. Nothing is
+persisted; the result shows matched rules, dropped rules, blocks, adjustments,
+and adjusted totals (before/after) using the same validator as live cart reads.
+
+## Limits
+
+- At most 50 rules and 100 adjustments.
+- The serialized document is limited to 32 KiB.
+- A malformed stored rule set fails checkout closed.
+
+<Aside type="note" title="This is not arbitrary code">
+  Merchant rules are a strict DSL. Arbitrary merchant JavaScript and hard
+  monthly quotas are not implemented. See
+  [current limitations](/edgecart/reference/limitations).
+</Aside>
+
+## Related
+
+- [Rule DSL reference](/edgecart/developers/merchant-rules)
+- [Understand the Cart module](/edgecart/modules/cart)
+- [Understand the Sales module](/edgecart/modules/sales)

@@ -1,0 +1,95 @@
+---
+title: Storefront slots and blocks
+description: Render plugin content in fixed storefront slots with declarative blocks and forms.
+sidebar:
+  order: 70
+---
+
+Plugins can add content to the storefront through fixed slots. The host renders
+validated blocks as text and form controls; plugins do not inject scripts into
+the storefront.
+
+## Slots
+
+Declare blocks per slot in the manifest:
+
+```json
+{
+  "capabilities": ["storefront:ui"],
+  "hooks": ["storefront:slot", "storefront:action"],
+  "storefront": {
+    "slots": {
+      "product.detail.below": [
+        {
+          "type": "callout",
+          "tone": "info",
+          "title": "Loyalty members",
+          "text": "Earn points on this order."
+        }
+      ]
+    }
+  }
+}
+```
+
+Available slots:
+
+- `product.detail.below`
+- `product.detail.sidebar`
+- `cart.footer`
+- `cart.empty`
+- `checkout.beforeSubmit`
+- `storefront.footer`
+- `storefront.chat`
+- `theme.home.after`
+
+The storefront fetches slot blocks from `GET /api/store/plugins/ui?slot=…`.
+The response lists active installations that have `storefront:ui` consent and a
+valid storefront declaration (`{ installId, pluginId, version, slots }`). It is
+`private` (max-age 30 seconds) and varies on the publishable key so a shared
+cache cannot mix stores. UI is a distinct consent: a plugin that only proposes
+discounts does not inject blocks.
+
+## Blocks
+
+Storefront-safe block types: `heading`, `text`, `callout`, `stat`, `divider`,
+`table`, `link`, `form`, and `iframe`.
+
+- Blocks are bounded data; the host validates types, sizes, and URLs.
+- Iframes use a sandbox without `allow-same-origin`.
+- Absolute HTTPS iframe URLs must be in `allowedHosts`, or the plugin must hold
+  `network:request:unrestricted`; literal loopback/private hosts are rejected.
+- Static plugin assets are served by the assets Worker from a separate origin.
+  Relative iframe URLs resolve against `PLUGIN_ASSETS_ORIGIN` when set.
+- The assets Worker marks a URL immutable only when `?v=` matches the object's
+  current ETag; any other query value revalidates with ETag.
+
+## Forms
+
+A storefront form posts to:
+
+```http
+POST /api/store/plugins/forms/:installId/:formId
+```
+
+The body is `{ "values": { ... } }`, capped while streaming. The host validates
+submitted values against the manifest's form schema, then invokes the plugin's
+`storefront:action` hook in the sandbox. Raw plugin errors are not echoed to the
+shopper; validation failures return `invalid_data` with code
+`plugin_form_invalid`, plugin rejections return `invalid_data` with code
+`plugin_form_rejected`, and invocation failures return `plugin_form_failed`.
+
+## Limits
+
+- Request bodies are capped while streaming.
+- UI responses are `private` and vary on the publishable key.
+- Only active, approved, non-blocked installations render.
+- Blocks that fail validation are omitted rather than rendered partially.
+- Storefront form fields are limited per manifest validation.
+
+## Related
+
+- [Admin UI with Block Kit](/edgecart/plugins/admin-ui)
+- [Capabilities and hooks](/edgecart/plugins/capabilities-hooks)
+- [Storefront appearance](/edgecart/merchants/storefront)
+- [Authoring themes](/edgecart/developers/themes)

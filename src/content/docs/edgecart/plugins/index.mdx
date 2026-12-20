@@ -1,0 +1,74 @@
+---
+title: Plugin guide
+description: Extend EdgeCart with sandboxed plugins — manifests, hooks, admin UI, storefront slots, marketplace, and publishing.
+sidebar:
+  order: 0
+  label: Overview
+  group:
+    label: Plugin guide
+---
+
+Plugins let you extend EdgeCart without running code inside the main Worker.
+A plugin is a signed JavaScript bundle that executes in a Dynamic Worker
+sandbox and talks to the host through a narrow bridge.
+
+## How a plugin runs
+
+1. A publisher signs a bundle and publishes a release.
+2. An operator reviews and approves the release in the plugin registry (or a
+   connected marketplace provides the signed release).
+3. A merchant installs it with full-capability consent.
+4. The kernel invokes the plugin for its declared hooks.
+5. The host validates every result and recalculates totals; the plugin never
+   supplies a trusted total.
+
+The plugin code runs in the `edgecart-plugins` Worker with its own D1 access,
+R2 bundle bucket, and `LOADER` binding. The main app reaches it through the
+`PLUGIN_KERNEL` service binding. Dynamic Workers require the Workers Paid plan
+in production.
+
+## What a plugin can do
+
+| Surface | How it works |
+|---|---|
+| Cart and checkout | Synchronous hooks such as `cart:calculate` and `checkout:validate` propose adjustments or decisions. |
+| Orders and refunds | Async action hooks (`order:created`, `order:paid`, `order:fulfilled`, `order:cancelled`, `refund:created`) delivered through the outbox. |
+| Admin UI | Declarative Block Kit pages and order panels rendered by the host. |
+| Storefront | Declarative blocks in fixed slots (including the theme's `theme.home.after` slot), plus iframes and forms. |
+| Storage and settings | Per-install settings (including encrypted secrets) and key-value storage. |
+| Network | `ctx.http.fetch` with host allow-lists and secret-header injection. |
+
+<Aside type="note" title="Marketplace">
+  Merchants can also connect a store to an external signed plugin marketplace
+  in **Admin → Marketplace** and install compatible releases from there. The
+  same trust, capability consent, and historical revocation fences apply. See
+  [Install and manage plugins](/edgecart/merchants/plugins) and
+  [Current limitations](/edgecart/reference/limitations).
+</Aside>
+
+## Read next
+
+- [Build your first plugin](/edgecart/plugins/quickstart) — the loyalty
+  discount example from manifest to install.
+- [Plugin manifest](/edgecart/plugins/manifest) — every field and the bundle
+  contract.
+- [Capabilities and hooks](/edgecart/plugins/capabilities-hooks) — the full
+  permission and hook reference.
+- [PluginContext](/edgecart/plugins/context) — the API available inside a
+  plugin.
+- [Settings, secrets and storage](/edgecart/plugins/settings-storage).
+- [Admin UI with Block Kit](/edgecart/plugins/admin-ui).
+- [Storefront slots and blocks](/edgecart/plugins/storefront).
+- [CLI and registry publishing](/edgecart/plugins/cli-registry).
+
+<Aside type="caution" title="Full-capability consent">
+  Installing a plugin grants every capability in its manifest at once. Partial
+  grants are not supported. The consent dialog shows the trust hash,
+  capabilities, and allowed hosts before installation.
+</Aside>
+
+## Related
+
+- [Understand the Cart module](/edgecart/modules/cart)
+- [Understand the Orders module](/edgecart/modules/orders)
+- [Deployment](/edgecart/developers/deployment)

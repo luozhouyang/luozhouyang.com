@@ -1,0 +1,51 @@
+---
+title: Inventory
+description: Manage stock locations, inventory items, linked variants, and stock levels.
+sidebar:
+  order: 55
+---
+
+Inventory in EdgeCart is managed at the variant level. An **inventory item**
+records stock at a **stock location**; cart and checkout reads the resulting
+availability.
+
+## Key concepts
+
+| Concept | Meaning |
+|---|---|
+| Inventory item | The stock record linked to one or more variants. |
+| Stock location | Where the stock is held. |
+| Location level | The stocked quantity and reservation state at one location. |
+| Available quantity | The quantity the storefront can sell. |
+
+## What the admin can do
+
+**Inventory** (`/admin/inventory`) has three tabs:
+
+- **Stock locations** — create, rename, and delete stock locations.
+- **Inventory items** — create items with a title, SKU, and
+  `requiresShipping` behavior; edit those fields; delete items; expand an item
+  to inspect its linked variants.
+- **Location levels** — choose an item and location to add or remove stock
+  units for that level.
+
+The product editor links existing inventory items to variants. Linking does not
+create the inventory item, so create stock locations and items here first.
+
+## Pagination
+
+Inventory lists and the location-levels tab paginate in 100-row pages. Linked
+variant reads use the store-scoped reverse variant endpoint.
+
+## Verify
+
+- The variant shows the inventory item link in the product editor.
+- The storefront reports the variant as available only when stock rules allow.
+- Stock level changes are reflected in the item's available quantity.
+
+## Related
+
+- [Products overview](/edgecart/merchants/products/)
+- [Create a product](/edgecart/merchants/products/create)
+- [Understand the Catalog module](/edgecart/modules/catalog)
+- [Current limitations](/edgecart/reference/limitations)

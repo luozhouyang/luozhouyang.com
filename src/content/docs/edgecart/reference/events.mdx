@@ -1,0 +1,125 @@
+---
+title: Event catalog
+description: The event types EdgeCart writes to the outbox and delivers to webhooks and plugins.
+sidebar:
+  order: 20
+---
+
+EdgeCart writes an outbox event in the same transaction as a commerce change.
+The outbox Worker then fans each event out to subscribed webhook endpoints and
+to plugin async hooks. Event names are exact strings; patterns such as
+`order.*` are not supported.
+
+## Event envelope
+
+Every webhook delivery has the same envelope. The `data` object is
+event-specific and uses the configured domain payload fields.
+
+```json
+{
+  "id": "evt_...",
+  "type": "order.created",
+  "storeId": "store_...",
+  "aggregateType": "order",
+  "aggregateId": "order_...",
+  "data": {},
+  "createdAt": "2026-12-15T00:00:00.000Z"
+}
+```
+
+Deduplicate by `id`: delivery is at least once. See
+[Webhooks & events](/edgecart/developers/webhooks) for signatures and retries.
+
+## Orders and drafts
+
+| Event | Emitted when |
+|---|---|
+| `order.created` | Checkout completes, or a draft order is converted. |
+| `order.canceled` | An order is canceled. |
+| `order.archived` | An order is archived. |
+| `order.claimed` | A guest order is claimed by a customer account. |
+| `order.refunded` | A manual return/claim/exchange refund is recorded. |
+| `order.edit_requested` | An order edit is staged. |
+| `order.edited` | An order edit is confirmed and a new order version is written. |
+| `order.edit_canceled` | A staged order edit is canceled. |
+| `draft_order.created` | A draft order is created. |
+| `draft_order.converted` | A draft order is converted to an order. |
+| `draft_order.deleted` | A draft order is deleted. |
+
+## Fulfillment
+
+| Event | Emitted when |
+|---|---|
+| `fulfillment.created` | A fulfillment is created for order items. |
+| `fulfillment.shipped` | A fulfillment is marked shipped. |
+| `fulfillment.delivered` | A fulfillment is marked delivered. |
+| `fulfillment.canceled` | A fulfillment is canceled. |
+
+## Payments and gift cards
+
+| Event | Emitted when |
+|---|---|
+| `payment.authorized` | A payment session authorizes funds. |
+| `payment.captured` | A payment is captured, fully or partially. |
+| `payment.refunded` | A refund succeeds. |
+| `payment.refund_failed` | A refund attempt fails. |
+| `payment.refund_reversed` | A previously succeeded refund is reversed. |
+| `gift_card.issued` | A gift card is issued (including product purchases). |
+| `gift_card.redeemed` | A gift card is applied to a cart/order tender. |
+| `gift_card.refunded` | A gift-card tender is refunded or returned to the card balance. |
+| `gift_card.disabled` | A gift card is disabled. |
+| `gift_card.code_regenerated` | A gift card code is regenerated. |
+
+Provider webhook events from Stripe — for example `refund.created` — are
+inputs to EdgeCart, not EdgeCart event types. Subscribe to the `payment.*`
+events above instead.
+
+## Returns, claims, and exchanges
+
+| Event | Emitted when |
+|---|---|
+| `order_change.confirmed` | A return, claim, or exchange is confirmed. |
+| `return.received` | Items are received for a return. |
+| `return.canceled` | A return is canceled. |
+| `claim.received` | Items are received for a claim. |
+| `exchange.received` | Items are received for an exchange. |
+
+## Promotions, campaigns, and catalog
+
+| Event | Emitted when |
+|---|---|
+| `promotion.created` | A promotion is created. |
+| `promotion.updated` | A promotion is updated. |
+| `promotion.deleted` | A promotion is deleted. |
+| `campaign.created` | A campaign is created. |
+| `campaign.updated` | A campaign is updated. |
+| `campaign.deleted` | A campaign is deleted. |
+| `customer.updated` | A customer is updated. |
+| `category.updated` | A category is updated. |
+| `collection.updated` | A collection is updated. |
+| `store_locale.created` | A store locale is added. |
+| `store_locale.deleted` | A store locale is removed. |
+| `store_locale.default_changed` | The store's default locale changes. |
+| `upload.cleanup_completed` | An upload cleanup sweep completes for a store (dry-run or delete). |
+
+## Plugin async hooks
+
+Plugins do not subscribe to raw event names. The outbox Worker maps a subset of
+events to plugin hooks:
+
+| Event | Plugin hook |
+|---|---|
+| `order.created` | `order:created` |
+| `payment.captured` | `order:paid` |
+| `fulfillment.shipped` | `order:fulfilled` |
+| `order.canceled` | `order:cancelled` |
+| `payment.refunded` | `refund:created` |
+
+The remaining events are webhook-only. See
+[Capabilities & hooks](/edgecart/plugins/capabilities-hooks) for the plugin side.
+
+## Related
+
+- [Webhooks & events](/edgecart/developers/webhooks)
+- [Operations & observability](/edgecart/developers/operations)
+- [Understand the Observability module](/edgecart/modules/observability)

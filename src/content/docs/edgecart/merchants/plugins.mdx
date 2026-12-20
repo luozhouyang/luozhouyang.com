@@ -1,0 +1,96 @@
+---
+title: Install and manage plugins
+description: Install plugins, review capabilities, configure settings, use the marketplace, and uninstall.
+sidebar:
+  order: 130
+---
+
+**Plugins** installs sandboxed extensions for the store. Plugins can adjust the
+cart, add storefront content, and add admin pages or order panels. You can
+install from the local registry or connect a marketplace.
+
+## Install a plugin
+
+<Steps>
+  <Step title="Open the catalog">
+    Go to **Plugins**. The page lists **Installed plugins** and the releases
+    available to install.
+  </Step>
+
+  <Step title="Choose a release">
+    Select **Install** on an available release. A consent dialog opens.
+  </Step>
+
+  <Step title="Review the trust contract">
+    Check the **Trust hash**, the **Capabilities requested**, and the
+    **Allowed hosts**. All declared capabilities are granted together; partial
+    grants are not supported.
+  </Step>
+
+  <Step title="Confirm">
+    Check **I understand this plugin can access the listed capabilities** and
+    select **Install plugin**.
+  </Step>
+</Steps>
+
+## Manage an installed plugin
+
+Each installed plugin card provides:
+
+- **Enable / Disable** — turn the plugin on or off without uninstalling it.
+- **Settings** — edit schema-driven settings when the plugin declares them.
+- **Console** — open the plugin's admin pages when it provides an admin UI.
+- **Show invocation log** — inspect recent plugin invocations.
+- **Uninstall** — remove the plugin; confirm the warning that it stops running
+  for the store.
+
+## Use the marketplace
+
+**Marketplace** (`/admin/marketplace`) connects a store to an external signed
+plugin marketplace using the OAuth 2.0 Device Authorization Grant:
+
+1. Select connect and open the verification page, then enter the displayed
+   user code.
+2. The app polls the marketplace, encrypts tokens with the deployment's
+   marketplace token key, and keeps them scoped to this store.
+3. Browse the catalog, inspect plugin details and release preflight, and
+   install a compatible release. Installation downloads and verifies the
+   artifact, then runs the normal plugin install consent.
+4. Review pending updates on the page and apply or dismiss them; the outbox
+   worker checks for updates periodically.
+5. Use **Disconnect** to remove the store's marketplace connection.
+
+If the deployment changes `MARKETPLACE_ORIGIN` after this store imported
+marketplace releases, the app refuses the change with
+`marketplace_origin_changed`; the operator must run the manual cleanup
+documented in the deployment guide before connecting again.
+
+## Registry boundaries
+
+- Only approved releases that are not historically yanked or
+  marketplace-revoked can be installed or upgraded. There is no in-app yank or
+  reinstate button.
+- Store admins operate the store-scoped plugin routes. Platform operators in
+  `PLATFORM_ADMIN_EMAILS` operate publishers and release review in
+  **Plugin registry**.
+- Secret settings are write-only and encrypted at rest; they are never returned
+  by the API or serialized into a plugin invocation.
+
+## Verify
+
+- The plugin appears under **Installed plugins** as enabled or disabled.
+- Settings save and persist after a reload.
+- The storefront or admin shows the plugin's effect where it declares one.
+
+<Aside type="caution" title="Install is an all-or-nothing grant">
+  A plugin receives every capability declared in its manifest. Read the
+  capability list and allowed hosts before installing. See the
+  [Limitations](/edgecart/reference/limitations) page for registry, marketplace, and
+  delivery boundaries.
+</Aside>
+
+## Related
+
+- [Plugin guide](/edgecart/plugins/)
+- [Understand the Cart module](/edgecart/modules/cart)
+- [Current limitations](/edgecart/reference/limitations)

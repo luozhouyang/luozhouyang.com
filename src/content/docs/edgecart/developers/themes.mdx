@@ -1,0 +1,232 @@
+---
+title: Authoring themes
+description: Package, validate, upload, and customize declarative EdgeCart storefront themes.
+sidebar:
+  order: 75
+---
+
+EdgeCart themes are signed-contract, declarative packages that control the
+storefront layout and appearance. The host renders theme templates on the
+server with its built-in section library; themes never execute arbitrary
+JavaScript in the storefront origin.
+
+## Package layout
+
+```text
+my-theme/
+  theme.json              # manifest (required)
+  preview.png             # optional preview image
+  templates/
+    layout.json           # required if listed in manifest.templates
+    index.json
+  assets/
+    theme.css             # required CSS entry (assets/*.css)
+```
+
+Root files are limited to `theme.json`, `preview.{png,jpg,jpeg,webp,avif}`,
+and `README.md`; other files live under `templates/`, `sections/`, `assets/`,
+and `locales/`. Allowed extensions are JSON, CSS, images (png/jpg/jpeg/webp/
+avif/gif), fonts (woff2/woff/ttf/otf), txt, and md. Paths must be relative,
+normalized, and free of traversal.
+
+## Manifest
+
+See `examples/themes/starter/theme.json` in the EdgeCart repository for a
+complete starter manifest.
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "theme",
+  "id": "acme.starter",
+  "name": "Acme Starter",
+  "version": "1.0.0",
+  "engines": { "edgecart": "^0.1.0" },
+  "runtime": "declarative",
+  "capabilities": [],
+  "allowedHosts": [],
+  "settings": [
+    {
+      "type": "color",
+      "name": "colors.primary",
+      "label": "Primary",
+      "default": "#2563eb",
+      "cssVar": "--theme-colors-primary"
+    }
+  ],
+  "templates": ["layout", "index"],
+  "slots": ["theme.home.after"],
+  "assets": { "css": "assets/theme.css", "js": null }
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `schemaVersion` | Yes | Must be `1`. |
+| `kind` | Yes | Must be `theme`. |
+| `id` | Yes | Publisher.slug format, for example `acme.starter`. |
+| `name`, `version` | Yes | Display name and SemVer version. |
+| `description`, `license`, `publisher`, `preview` | No | Metadata and preview image path. |
+| `engines.edgecart` | Yes | SemVer range of compatible EdgeCart versions. |
+| `runtime` | Yes | `declarative` (the only installable runtime; `sandboxed` is not supported yet). |
+| `capabilities`, `allowedHosts` | No | Must be empty for declarative themes. |
+| `settings` | No | Global settings schema (below). |
+| `templates` | Yes | Non-empty unique list of template keys to ship. |
+| `slots` | No | Theme slot names (for example `theme.home.after`). |
+| `assets.css` | Yes | An `assets/*.css` path. |
+| `assets.js` | Yes | Must be `null` in theme schema v1. |
+| `limits` | No | Optional resource limits (validated range; runtime is declarative). |
+
+Theme inheritance with `extends` is not supported: validation rejects it with
+`THEME_INHERITANCE_UNSUPPORTED`.
+
+### Template keys
+
+`layout`, `index`, `product`, `collection`, `category`, `cart`, `search`,
+`404`, `account`, and `order`.
+
+### Settings schema
+
+Supported field types: `text`, `textarea`, `number`, `range`, `color`,
+`checkbox`, `select`, `image`, `font`, and `heading` (layout separator).
+Field names match `^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)*$` and must be unique.
+A field may declare `cssVar` (`--theme-*`) to expose its value to CSS, plus
+`default`, `required`, `description`, `min`/`max`/`step`, or select
+`options`. Image and font defaults must be relative asset paths or font ids.
+
+## Templates
+
+Each template is a JSON object with a `key` (must match the file name) and a
+`sections` array:
+
+```json
+{
+  "key": "index",
+  "sections": [
+    {
+      "id": "hero",
+      "type": "hero",
+      "settings": { "heading": "Welcome", "subheading": "..." }
+    },
+    {
+      "id": "catalog",
+      "type": "product-catalog",
+      "settings": { "pageSize": 12 }
+    },
+    {
+      "id": "home-slot",
+      "type": "plugin-slot",
+      "settings": { "slot": "theme.home.after" }
+    }
+  ]
+}
+```
+
+Each section has a unique `id`, a `type`, optional `zone`
+(`header` / `main` / `footer`), settings (≤32 KiB each), and optional
+`blocks` (≤64 per section). A template holds ≤64 sections.
+
+Built-in section types:
+
+| Section | Pages |
+|---|---|
+| `announcement-bar`, `site-header`, `site-footer` | Any page |
+| `plugin-slot` | Any page; renders a manifest-declared plugin slot |
+| `hero` | `index` |
+| `product-catalog` | `index`, `search` |
+| `product-detail` | `product` |
+| `collection-products` | `collection`, `category` |
+| `cart-page` | `cart` |
+| `not-found` | `404` |
+
+A theme's `layout` template renders the header/footer around all storefront
+pages. Checkout and payment UI stay host-controlled even when a theme is
+active.
+
+## CSS and assets
+
+- The CSS entry is parsed and checked: `@import`, external `url()`, external
+  `@import`, dangerous constructs (`expression`, `javascript:`, etc.), and
+  relative references to missing files are rejected; CSS escape sequences may
+  not disguise resource identifiers.
+- CSS is capped at 512 KiB. Static assets are served from the theme release's
+  R2 namespace with content types checked by the host.
+
+## Validate and pack locally
+
+The theme CLI is plain ESM and runs with Node's type stripping:
+
+```
+pnpm theme:validate examples/themes/starter
+pnpm theme:pack examples/themes/starter -o starter.zip
+```
+
+`validate` accepts a directory or zip and accepts `--registry registry.json`
+where the file is `{ "sections": [...], "slots": [...] }` to check section and
+plugin-slot names against a host registry. `pack` zips a directory while
+preserving relative paths and re-reads the archive to verify it.
+
+You can run the CLI directly with
+`node --experimental-strip-types packages/theme-cli/bin/edgecart-theme.mjs`.
+
+## Package limits
+
+| Limit | Value |
+|---|---|
+| Compressed zip | 10 MiB |
+| Uncompressed total | 50 MiB |
+| Files | 250 |
+| Single file | 2 MiB |
+| `theme.json` | 256 KiB |
+| CSS | 512 KiB |
+
+## Upload, install, and preview
+
+Admin routes require a signed-in store admin and `x-store-id`:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/themes` | List built-in summary, releases, installations, active installation |
+| `POST` | `/api/themes/upload` | Upload a zip; returns `{ release, report }` or 422 `{ report }` |
+| `POST` | `/api/themes/:releaseId/install` | Install a validated release |
+| `POST` | `/api/themes/:installationId/consent` | Record install consent for the reviewed release |
+| `POST` | `/api/themes/:installationId/activate` / `deactivate` | Switch the active theme |
+| `PATCH` | `/api/themes/:installationId/settings` | Save `{ settings, mode: "draft" \| "publish" }` |
+| `PUT` | `/api/themes/:installationId/templates` | Save `{ templates, mode }` |
+| `DELETE` | `/api/themes/:installationId/draft` | Discard settings/template drafts |
+| `DELETE` | `/api/themes/:installationId` | Uninstall |
+| `POST` | `/api/themes/:installationId/upgrade` | Upgrade `{ releaseId }` |
+| `POST` | `/api/themes/:installationId/rollback` | Roll back to the previous release |
+| `POST` | `/api/themes/:installationId/preview?mode=draft` | Create a 15-minute preview URL/token |
+| `GET` | `/api/themes/:releaseId/assets/*?storeId=...` | Authenticated preview assets (admin) |
+
+Public storefront theme endpoints:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/storefront/theme` | Public resolved theme payload (supports `?themePreview=`) |
+| `GET` | `/api/storefront/themes/:releaseId/assets/*` | Versioned public theme assets |
+| `GET` | `/api/storefront/theme-preview/exit` | Clear the preview cookie |
+
+The storefront SSR bootstrap resolves the active theme from `resolveActiveTheme`
+on the server, includes setting CSS variables and template data in the initial
+HTML, and sets a no-store cache policy for preview responses. Draft settings and
+draft template overrides are resolved only for a valid preview token; preview
+tokens are signed with `THEME_PREVIEW_SECRET` (a development fallback exists
+locally, required in production).
+
+## Runtime fallback
+
+- `THEME_ENGINE=off` makes the storefront render the built-in EdgeCart
+  Baseline shell through SSR instead of theme templates.
+- If an active theme fails validation/resolution or storage is unavailable,
+  the storefront falls back to the built-in baseline and shows a warning instead
+  of failing the page.
+- `THEME` storage is the `THEMES` R2 binding (`edgecart-themes`).
+
+## Related
+
+- [Themes in the admin](/edgecart/merchants/themes)
+- [Storefront appearance](/edgecart/merchants/storefront)
+- [Configuration & secrets](/edgecart/developers/configuration)
+- [Current limitations](/edgecart/reference/limitations)

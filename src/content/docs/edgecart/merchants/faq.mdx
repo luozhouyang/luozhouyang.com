@@ -1,0 +1,76 @@
+---
+title: FAQ
+description: Quick answers to common EdgeCart merchant questions.
+sidebar:
+  order: 140
+---
+
+## Why does the admin say “membership required”?
+
+The deployment store already has an owner, and your account is not a member.
+Ask the owner or the deployment operator to add you. EdgeCart has one store per
+deployment and no store switcher in the admin.
+
+## Why is my product missing from the storefront?
+
+Check three things:
+
+1. The product **Status** is **Published**.
+2. At least one variant has a price.
+3. The store status is **Active** in **Store settings**.
+
+If it still does not appear, check whether it belongs to an unpublished
+category or collection.
+
+## Why can’t checkout complete?
+
+The storefront needs at least one shipping option. Paid checkout also needs
+Stripe keys configured by the deployment operator. Zero-total carts can complete
+without Stripe. If a merchant rule or plugin blocks checkout, the error names
+the block reason.
+
+## Why didn’t the verification or order email arrive?
+
+In local development, email is skipped when `SMTP_HOST` is empty and appears in
+the dev server output instead. In production, ask the deployment operator to
+check the SMTP and outbox worker configuration.
+
+## What is the difference between a return refund and a payment refund?
+
+A refund recorded in **Returns & claims** is bookkeeping. To move money, open
+the **Payment** panel on the order and issue a **Refund**. The Admin API can
+atomically record a return/claim/exchange refund together with a provider
+refund when given a `paymentId`.
+
+## Can I edit customers, promotions, categories, or inventory?
+
+Yes. The admin now has editors for customers and addresses, groups and group
+members, promotions and campaigns, categories and collections, inventory items
+and stock levels, metafields/custom data, and themes. Some advanced operations
+(for example tax rate rules, shipping-option updates, and exchange creation)
+remain API-only; see [current limitations](/edgecart/reference/limitations).
+
+## Can I change the storefront theme?
+
+Yes. Upload a validated theme package under **Themes**, preview it, and
+activate it. Themes are declarative packages with templates, settings, CSS, and
+assets; checkout and payment flows stay host-controlled. See
+[Themes](/edgecart/merchants/themes).
+
+## Can I sell gift cards?
+
+Yes, if the deployment sets `GIFT_CARD_ENCRYPTION_KEY`. Issue cards from
+**Gift cards**, or mark a product as a gift-card product. See
+[Gift cards](/edgecart/merchants/gift-cards).
+
+## What am I granting when I install a plugin?
+
+Every capability declared in the plugin manifest, all at once. The install
+dialog lists the capabilities and allowed hosts; read them before confirming.
+See [Install and manage plugins](/edgecart/merchants/plugins).
+
+## Related
+
+- [Set up your store](/edgecart/merchants/getting-started)
+- [Store settings](/edgecart/merchants/store-settings)
+- [Current limitations](/edgecart/reference/limitations)
