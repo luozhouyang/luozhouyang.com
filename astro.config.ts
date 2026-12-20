@@ -44,6 +44,9 @@ export default defineConfig({
   output: "static",
   redirects: {
     "/fastcart/storefront-ssr": "/fastcart/how-it-works/storefront-ssr",
+    "/blog": "/logs/",
+    "/blog/kong-gateway": "/logs/zh/kong/kong-gateway/",
+    "/blog/lost-in-orbit": "/logs/zh/lost-in-orbit/",
   },
   adapter: cloudflare({ prerenderEnvironment: "node" }),
   vite: {

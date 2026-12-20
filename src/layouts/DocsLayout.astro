@@ -25,12 +25,13 @@ import ConnectMcp from "@/components/ConnectMcp.astro";
 import { capabilities } from "virtual:nimbus/agent-capabilities";
 import { Badge } from "@/components/ui/badge";
 import type { DocsPageProps } from "@cloudflare/nimbus-docs/types";
+import type { LanguageSwitch } from "../lib/docs-locale";
 import { getVersionStatus, getVersionAlternates, withBase } from "@cloudflare/nimbus-docs/runtime";
 
 type NavProps = "sidebar" | "headings" | "breadcrumbs" | "prevNext";
-type Props = Omit<DocsPageProps, NavProps> & Partial<Pick<DocsPageProps, NavProps>> & { audience?: "human" };
+type Props = Omit<DocsPageProps, NavProps> & Partial<Pick<DocsPageProps, NavProps>> & { audience?: "human"; languageSwitch?: LanguageSwitch | null };
 
-const { title, description, sidebar, headings = [], breadcrumbs = [], prevNext = {}, mode = "doc", banner, head = [], searchable, noindex, markdownUrl, socialImage, socialImageAlt, locale, lastUpdated, editUrl, draft, audience, collection, entryId } = Astro.props;
+const { title, description, sidebar, headings = [], breadcrumbs = [], prevNext = {}, mode = "doc", banner, head = [], searchable, noindex, markdownUrl, socialImage, socialImageAlt, locale, lastUpdated, editUrl, draft, audience, collection, entryId, languageSwitch } = Astro.props;
 
 // `searchable` derives from `noindex` when omitted: a non-crawlable page is
 // by default not in the site search either. Explicit `searchable: true`
@@ -100,7 +101,7 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
 
 <BaseLayout title={title} description={description} noindex={noindex || draft} markdownUrl={markdownUrl} socialImage={socialImage} socialImageAlt={socialImageAlt} locale={locale} lastUpdated={lastUpdated} head={head} collection={collection} entryId={entryId}>
   <div class="flex flex-col min-h-screen">
-    {hasHeader ? <slot name="header" /> : <Header collection={collection} entryId={entryId} showSidebar={showSidebar} />}
+    {hasHeader ? <slot name="header" /> : <Header collection={collection} entryId={entryId} showSidebar={showSidebar} languageSwitch={languageSwitch} />}
 
     {isCustom ? (
       <main id="main-content" tabindex="-1" transition:name="nb-content" class="flex-1">

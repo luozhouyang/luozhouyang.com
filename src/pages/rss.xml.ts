@@ -3,9 +3,11 @@ import type { APIContext } from 'astro';
 import { getCollection } from 'astro:content';
 
 export async function GET(context: APIContext) {
-  const posts = (await getCollection('blog', ({ data }) => !data.draft)).sort(
-    (a, b) => b.data.date.valueOf() - a.data.date.valueOf(),
-  );
+  const posts = (
+    await getCollection('docs', ({ id, data }) =>
+      id.startsWith('logs/zh/') && !id.endsWith('/index') && Boolean(data.date),
+    )
+  ).sort((a, b) => (b.data.date?.valueOf() ?? 0) - (a.data.date?.valueOf() ?? 0));
 
   return rss({
     title: 'LOST IN ORBIT',
@@ -15,7 +17,7 @@ export async function GET(context: APIContext) {
       title: post.data.title,
       description: post.data.description,
       pubDate: post.data.date,
-      link: `/blog/${post.id}/`,
+      link: `/${post.id}/`,
     })),
     customData: '<language>zh-CN</language>',
   });

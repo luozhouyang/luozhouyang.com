@@ -42,7 +42,7 @@ const {
 const { lang, dir } = await getPageLanguage(locale);
 // Per-page agent-index pointer. For pages in non-primary or version
 // collections, this resolves to `/<prefix>/llms.txt` (e.g. `/v0/llms.txt`
-// for a v0 docs page, `/blog/llms.txt` for a blog post). Falls back to
+// for a v0 docs page, `/logs/llms.txt` for a log post). Falls back to
 // the root `/llms.txt` when no collection is provided.
 // Hidden-version pages don't advertise an agent index (the per-version
 // llms.txt isn't emitted for them); suppress the AgentDirective entirely.

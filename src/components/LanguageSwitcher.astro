@@ -1,0 +1,24 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+
+interface Props {
+  href: string;
+  label: string;
+  hreflang: string;
+  title: string;
+}
+
+const { href, label, hreflang, title } = Astro.props;
+---
+
+<a
+  href={href}
+  hreflang={hreflang}
+  lang={hreflang}
+  title={title}
+  aria-label={title}
+  class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground no-underline transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+>
+  <Icon name="ph:translate" class="h-4 w-4" aria-hidden="true" />
+  <span>{label}</span>
+</a>

@@ -13,6 +13,8 @@ import {
   stripBase,
 } from "@cloudflare/nimbus-docs/runtime";
 import { components } from "../components";
+import { getCollection } from "astro:content";
+import { filterSidebarForLocale, getLanguageSwitch } from "../lib/docs-locale";
 
 export const getStaticPaths = getDocsStaticPaths;
 
@@ -24,9 +26,20 @@ const currentSlug = stripBase(Astro.url.pathname, import.meta.env.BASE_URL).repl
 
 const { sidebar: sidebarOn, tableOfContents: tocOn } = await getRouteFlags(entry);
 
-const sidebar = sidebarOn
+const rawSidebar = sidebarOn
   ? await getSidebar(currentSlug, { collection: entry.collection })
   : false;
+const sidebar = rawSidebar === false
+  ? false
+  : filterSidebarForLocale(rawSidebar, currentSlug);
+const docsRoutes = new Set(
+  (await getCollection("docs")).map((doc) => {
+    if (doc.id === "index") return "/";
+    if (doc.id.endsWith("/index")) return `/${doc.id.slice(0, -"index".length)}`;
+    return `/${doc.id}/`;
+  }),
+);
+const languageSwitch = getLanguageSwitch(currentSlug, docsRoutes);
 const prevNext = await getPrevNext(currentSlug, {
   sidebarTree: sidebar === false ? [] : sidebar,
   overrides: { prev: entry.data.prev, next: entry.data.next },
@@ -66,6 +79,7 @@ const socialImage = entry.data.socialImage ?? ogImageUrl;
   audience={entry.data.audience}
   collection={entry.collection}
   entryId={entry.id}
+  languageSwitch={languageSwitch}
 >
   <Content components={components} />
 </DocsLayout>

@@ -19,9 +19,21 @@ const copy = getHomeCopy(locale);
 const isEnglish = locale === 'en';
 const lang = isEnglish ? 'en' : 'zh-CN';
 
-const posts = (await getCollection('blog', ({ data }) => !data.draft))
-  .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf())
-  .slice(0, 2);
+const posts = (await getCollection('docs', ({ id, data }) => {
+  if (!data.date || id.endsWith('/index')) return false;
+  return isEnglish
+    ? id.startsWith('logs/') && !id.startsWith('logs/zh/')
+    : id.startsWith('logs/zh/');
+}))
+  .sort((a, b) => (b.data.date?.valueOf() ?? 0) - (a.data.date?.valueOf() ?? 0))
+  .slice(0, 2)
+  .map((entry) => ({
+    href: `/${entry.id}/`,
+    title: entry.data.title,
+    description: entry.data.description ?? '',
+    date: entry.data.date as Date,
+    tags: entry.data.tags ?? [],
+  }));
 
 const alternates = [
   { hreflang: 'zh-CN', href: '/' },
@@ -161,21 +173,20 @@ const alternates = [
           <div class="border-t border-white/[0.08]">
             {posts.map((post, index) => (
               <a
-                href={`/blog/${post.id}/`}
+                href={post.href}
                 class="group grid gap-4 border-b border-white/[0.08] py-7 md:grid-cols-[7rem_1fr_auto] md:items-start md:gap-7"
-                lang={isEnglish ? 'zh-CN' : undefined}
-              >
+                              >
                 <div>
-                  <p class="font-mono text-[0.72rem] tracking-[0.06em] text-ink-faint">{formatDate(post.data.date, locale)}</p>
+                  <p class="font-mono text-[0.72rem] tracking-[0.06em] text-ink-faint">{formatDate(post.date, locale)}</p>
                   <p class="mt-1.5 font-mono text-[0.65rem] tracking-[0.14em] text-hud/75">LOG // {String(index + 1).padStart(2, '0')}</p>
                 </div>
                 <div>
                   <h3 class="text-lg font-medium tracking-[-0.02em] text-ink transition-colors group-hover:text-hud md:text-xl">
-                    {post.data.title}
+                    {post.title}
                   </h3>
-                  <p class="mt-2 max-w-xl text-sm leading-7 text-ink-dim">{post.data.description}</p>
+                  <p class="mt-2 max-w-xl text-sm leading-7 text-ink-dim">{post.description}</p>
                   <div class="mt-3 flex flex-wrap gap-2">
-                    {post.data.tags.slice(0, 3).map((tag) => (
+                    {post.tags.slice(0, 3).map((tag) => (
                       <span class="font-mono text-[0.625rem] tracking-[0.06em] text-ink-faint">#{tag}</span>
                     ))}
                   </div>
@@ -188,7 +199,7 @@ const alternates = [
               </a>
             ))}
 
-            <a href="/blog/" class="group mt-7 inline-flex items-center gap-2 font-mono text-[0.75rem] tracking-[0.12em] text-hud/80 transition-colors hover:text-hud">
+            <a href={isEnglish ? '/logs/' : '/logs/zh/'} class="group mt-7 inline-flex items-center gap-2 font-mono text-[0.75rem] tracking-[0.12em] text-hud/80 transition-colors hover:text-hud">
               {copy.writing.all}
               <span class="transition-transform group-hover:translate-x-0.5" aria-hidden="true">→</span>
             </a>

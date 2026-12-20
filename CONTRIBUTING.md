@@ -46,7 +46,7 @@ sidebar:
 
 ## Homepage changes
 
-The homepage, bilingual `/en/` page, blog, OrderKeeper legal pages, RSS, and
+The homepage, bilingual `/en/` page, OrderKeeper legal pages, RSS, and
 space scene are custom Astro routes under `src/pages/`, `src/components/`, and
 `src/layouts/SiteBaseLayout.astro`. Nimbus uses its own `BaseLayout.astro` and
 `DocsLayout.astro`; keep the two layouts separate so page styles stay isolated.

@@ -14,14 +14,13 @@ src/
 ├── components/              # Nimbus AgentDirective, Header, Logo + ui/<slug>/, plus site Nav/Footer/home/scene
 ├── content/
 │   ├── docs/<project>/*.mdx # Nimbus docs: etsy-go, anyapi-go, amazon-sp-go
-│   ├── blog/*.md
 │   └── orderkeeper/*.md
-├── content.config.ts        # registers docsCollection() + blog + orderkeeper collections
-├── layouts/                 # Nimbus BaseLayout/DocsLayout; site SiteBaseLayout/PostLayout/LegalLayout
+├── content.config.ts        # registers docsCollection() + orderkeeper collections
+├── layouts/                 # Nimbus BaseLayout/DocsLayout; site SiteBaseLayout/LegalLayout
 ├── lib/                     # Tailwind className merger and formatting helpers
 ├── pages/
 │   ├── index.astro, en/index.astro  # custom LOST IN ORBIT homepage
-│   ├── blog/, orderkeeper/, rss.xml.ts
+│   ├── orderkeeper/, rss.xml.ts
 │   ├── [...slug].astro             # Nimbus docs catch-all
 │   ├── [...slug]/index.md.ts       # Markdown version of every docs page
 │   ├── [...slug]/index.mdx.ts      # authored source of every docs page

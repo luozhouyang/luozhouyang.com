@@ -15,8 +15,8 @@ Personal site and unified documentation hub for luozhouyang's projects at
   Nimbus's own token-based styles for docs.
 - **Interaction**: native TypeScript, Canvas 2D, and a small custom
   gravity/collision engine.
-- **Content**: Astro Content Collections for the blog, OrderKeeper legal pages,
-  and Nimbus docs.
+- **Content**: Astro Content Collections for OrderKeeper legal pages and Nimbus
+  docs (including the luozhouyang's log archive).
 - **Deployment**: one Cloudflare Worker (`luozhouyang-com`) with static assets
   on the `luozhouyang.com` custom domain.
 
@@ -61,7 +61,7 @@ so run `pnpm build` before them on a fresh checkout.
 - Homepage Chinese/English copy: `src/i18n/home.ts`
 - Project narratives, accent colors, and rock sizes: `src/data/projects.ts`
 - Project stats snapshot: `src/data/github-stats.generated.ts`
-- Blog: `src/content/blog/*.md`
+- Logs archive: `src/content/docs/logs/`
 - OrderKeeper legal pages: `src/content/orderkeeper/*.md`
 - Scene engine: `src/scripts/space-scene.ts` and `src/scripts/physics.ts`
 - Scene styles: `src/styles/scene.css`
@@ -119,17 +119,18 @@ Homepage:
    unlocked it still replays a repo card.
 5. "扫描下一个" opens a fixed project panel immediately; progress increments and
    closing it does not re-open automatically.
-6. Theme toggle switches light/dark and persists across reloads; blog pages
-   follow the theme.
+6. Theme toggle switches light/dark and persists across reloads; the homepage
+   follows the theme.
 7. `/en/` is the English homepage; navigation switches back to the Chinese
-   homepage; blog and articles remain Chinese.
+   homepage; its journal links to the English logs posts.
 8. Dragging the astronaut has inertia; mobile taps give a small push without
    hijacking page scroll.
 9. With reduced motion enabled, automatic collisions stop; "碰撞" and scan still
    show projects. When everything is unlocked, auto-director finds no new target
    and "碰撞" can replay.
-10. `/blog/`, article pages, `/rss.xml`, `/sitemap-index.xml`, and `/en/` are
-    accessible; unknown paths return the 404 page.
+10. `/logs/`, `/logs/zh/`, `/rss.xml`, `/sitemap-index.xml`, and `/en/` are
+    accessible; old `/blog/...` URLs redirect to their logs pages; unknown paths
+    return the 404 page.
 
 Docs:
 
