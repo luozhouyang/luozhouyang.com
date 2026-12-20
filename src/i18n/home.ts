@@ -5,6 +5,8 @@ const zh = {
     title: 'LOST IN ORBIT · 个人主页',
     description:
       '一个关于代码、工具与失重场景的个人主页。Rust、TypeScript 与 AI 工具链。',
+    imageAlt: 'LOST IN ORBIT — 个人主页',
+    skipLabel: '跳到主要内容',
   },
   nav: {
     work: '项目',
@@ -14,6 +16,10 @@ const zh = {
     theme: '切换明暗主题',
     language: 'EN',
     languageLabel: '切换到英文',
+    home: '回到首页',
+    homeTitle: '回到首页',
+    mainNav: '主导航',
+    openMenu: '打开菜单',
   },
   hero: {
     line1: '在失重中，',
@@ -48,12 +54,15 @@ const zh = {
   },
   project: {
     file: 'FILE //',
+    language: '语言',
+    stars: '星标',
     updated: '更新',
     github: 'GITHUB',
     docs: '查看文档',
     moreTitle: '还有更多实验、草稿和未命名的想法。',
     moreBody:
       '上面的项目与文档站保持一致。完整的仓库列表、Issue 和正在进行的提交，都在 GitHub。',
+    moreEyebrow: 'MORE SIGNALS // GITHUB',
     moreLabel: 'OPEN SOURCE',
     repositories: '79 PUBLIC REPOSITORIES',
     snapshot: 'STAR / LANGUAGE DATA SNAPSHOT · 2026.11',
@@ -96,6 +105,7 @@ const zh = {
     description:
       '工程笔记、设计取舍，以及那些不值得单独发一条推文、但值得留下来的思考。',
     all: 'ALL TRANSMISSIONS',
+    logLabel: 'LOG //',
     rssEyebrow: 'SUBSCRIBE // RSS',
     rssTitle: '不想错过下一段信号？',
     rssBody: '把 RSS 丢进阅读器。没有算法，没有推送，只有新文章。',
@@ -114,6 +124,9 @@ const zh = {
     eyebrow: 'END OF TRANSMISSION',
     title: '保持联系，坐标不变。',
     body: '如果你也在做有意思的工具、协议或 AI 基础设施，欢迎来 GitHub 找我。',
+    github: 'GITHUB',
+    rss: 'RSS',
+    tech: 'ASTRO + TAILWIND',
     built: 'BUILT IN ORBIT',
     back: 'BACK TO TOP ↑',
   },
@@ -124,6 +137,8 @@ const en: typeof zh = {
     title: 'LOST IN ORBIT · Personal Lab',
     description:
       'A personal lab about code, tools, and a weightless space scene. Rust, TypeScript and AI tooling.',
+    imageAlt: 'LOST IN ORBIT — Personal Lab',
+    skipLabel: 'Skip to content',
   },
   nav: {
     work: 'PROJECTS',
@@ -133,6 +148,10 @@ const en: typeof zh = {
     theme: 'Toggle theme',
     language: '中文',
     languageLabel: 'Switch to Chinese',
+    home: 'HOME',
+    homeTitle: 'Back to home',
+    mainNav: 'Main navigation',
+    openMenu: 'Open menu',
   },
   hero: {
     line1: 'BUILDING IN',
@@ -167,12 +186,15 @@ const en: typeof zh = {
   },
   project: {
     file: 'FILE //',
+    language: 'LANGUAGE',
+    stars: 'STARS',
     updated: 'UPDATED',
     github: 'GITHUB',
     docs: 'DOCS',
     moreTitle: 'More experiments, drafts, and unnamed ideas.',
     moreBody:
       'The projects above mirror the docs site. The full repository list, issues, and work in progress live on GitHub.',
+    moreEyebrow: 'MORE SIGNALS // GITHUB',
     moreLabel: 'OPEN SOURCE',
     repositories: '79 PUBLIC REPOSITORIES',
     snapshot: 'STAR / LANGUAGE DATA SNAPSHOT · 2026.11',
@@ -216,6 +238,7 @@ const en: typeof zh = {
     description:
       'Engineering notes, design trade-offs, and thoughts worth keeping beyond a single post.',
     all: 'ALL TRANSMISSIONS',
+    logLabel: 'LOG //',
     rssEyebrow: 'SUBSCRIBE // RSS',
     rssTitle: 'Never miss the next signal.',
     rssBody: 'Drop the RSS feed into your reader. No algorithm, no push notifications.',
@@ -234,6 +257,9 @@ const en: typeof zh = {
     eyebrow: 'END OF TRANSMISSION',
     title: 'Keep in touch. Coordinates unchanged.',
     body: 'If you are building interesting tools, protocols, or AI infrastructure, come find me on GitHub.',
+    github: 'GITHUB',
+    rss: 'RSS',
+    tech: 'ASTRO + TAILWIND',
     built: 'BUILT IN ORBIT',
     back: 'BACK TO TOP ↑',
   },

@@ -27,8 +27,8 @@ const posts = docs
   .filter(({ id, data }) => {
     if (!data.date || id.endsWith('/index')) return false;
     return isEnglish
-      ? id.startsWith('logs/') && !id.startsWith('logs/zh/')
-      : id.startsWith('logs/zh/');
+      ? id.startsWith('en/logs/')
+      : id.startsWith('logs/');
   })
   .sort((a, b) => (b.data.date?.valueOf() ?? 0) - (a.data.date?.valueOf() ?? 0))
   .slice(0, 2)
@@ -59,8 +59,8 @@ const alternates = [
   title={copy.meta.title}
   description={copy.meta.description}
   image={isEnglish ? '/og-home-en.png' : '/og-home.png'}
-  imageAlt={isEnglish ? 'LOST IN ORBIT — Personal Lab' : 'LOST IN ORBIT — 个人主页'}
-  skipLabel={isEnglish ? 'Skip to content' : '跳到主要内容'}
+  imageAlt={copy.meta.imageAlt}
+  skipLabel={copy.meta.skipLabel}
   alternates={alternates}
 >
   <Nav locale={locale} />
@@ -192,7 +192,7 @@ const alternates = [
                               >
                 <div>
                   <p class="font-mono text-[0.72rem] tracking-[0.06em] text-ink-faint">{formatDate(post.date, locale)}</p>
-                  <p class="mt-1.5 font-mono text-[0.65rem] tracking-[0.14em] text-hud/75">LOG // {String(index + 1).padStart(2, '0')}</p>
+                  <p class="mt-1.5 font-mono text-[0.65rem] tracking-[0.14em] text-hud/75">{copy.writing.logLabel} {String(index + 1).padStart(2, '0')}</p>
                 </div>
                 <div>
                   <h3 class="text-lg font-medium tracking-[-0.02em] text-ink transition-colors group-hover:text-hud md:text-xl">
@@ -213,7 +213,7 @@ const alternates = [
               </a>
             ))}
 
-            <a href={isEnglish ? '/logs/' : '/logs/zh/'} class="group mt-7 inline-flex items-center gap-2 font-mono text-[0.75rem] tracking-[0.12em] text-hud/80 transition-colors hover:text-hud">
+            <a href={isEnglish ? '/en/logs/' : '/logs/'} class="group mt-7 inline-flex items-center gap-2 font-mono text-[0.75rem] tracking-[0.12em] text-hud/80 transition-colors hover:text-hud">
               {copy.writing.all}
               <span class="transition-transform group-hover:translate-x-0.5" aria-hidden="true">→</span>
             </a>

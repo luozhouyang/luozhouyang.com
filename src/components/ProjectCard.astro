@@ -12,7 +12,7 @@ interface Props {
 
 const { project, index, featured = false, locale = 'zh' } = Astro.props;
 const copy = getHomeCopy(locale);
-const docsUrl = `/${project.slug}/`;
+const docsUrl = project.url;
 ---
 
 <a

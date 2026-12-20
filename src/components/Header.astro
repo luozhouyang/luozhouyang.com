@@ -9,7 +9,11 @@ import SearchTrigger from "./ui/search/SearchTrigger.astro";
 import { ShortcutsToggle } from "./ui/shortcuts";
 import { config } from "virtual:nimbus/config";
 import LanguageSwitcher from "./LanguageSwitcher.astro";
-import type { LanguageSwitch } from "../lib/docs-locale";
+import {
+  getDocsUiCopy,
+  getLocaleHomeHref,
+  type LanguageSwitch,
+} from "../lib/docs-locale";
 import { getCollectionUrl, getSidebarSections, stripBase, withBase } from "@cloudflare/nimbus-docs/runtime";
 
 interface Props {
@@ -61,7 +65,8 @@ const sections =
         })),
       ];
 const showSections = sections.length >= 2;
-const homeHref = withBase("/", import.meta.env.BASE_URL);
+const docsUi = getDocsUiCopy(currentSlug);
+const homeHref = withBase(getLocaleHomeHref(currentSlug), import.meta.env.BASE_URL);
 const resolveSectionHref = (href: string): string =>
   withBase(href, import.meta.env.BASE_URL);
 ---
@@ -79,16 +84,16 @@ const resolveSectionHref = (href: string): string =>
 
       <a
         href={homeHref}
-        title="回到首页"
-        aria-label="回到首页"
+        title={docsUi.homeTitle}
+        aria-label={docsUi.homeTitle}
         class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground no-underline transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         <Icon name="ph:house" class="h-4 w-4" aria-hidden="true" />
-        <span>回到首页</span>
+        <span>{docsUi.home}</span>
       </a>
 
       {showSections && (
-        <nav aria-label="Sections" class="hidden md:flex items-center gap-1 ms-4 ps-4 border-s border-border h-6 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <nav aria-label={docsUi.sections} class="hidden md:flex items-center gap-1 ms-4 ps-4 border-s border-border h-6 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {sections.map((section) => (
             <a
               href={resolveSectionHref(section.href)}
@@ -134,7 +139,7 @@ const resolveSectionHref = (href: string): string =>
           shape="square"
           size="sm"
           icon="ph:list"
-          aria-label="Open navigation"
+          aria-label={docsUi.openNavigation}
           data-menu-btn
           class="md:hidden text-muted-foreground"
         />
@@ -143,7 +148,7 @@ const resolveSectionHref = (href: string): string =>
   </div>
   {/* Phones: the tabs on a row of their own under the bar. */}
   {showSections && (
-    <nav aria-label="Sections" data-nb-header-tabs class="md:hidden flex items-center gap-1 h-10 px-4 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <nav aria-label={docsUi.sections} data-nb-header-tabs class="md:hidden flex items-center gap-1 h-10 px-4 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {sections.map((section) => (
         <a
           href={resolveSectionHref(section.href)}

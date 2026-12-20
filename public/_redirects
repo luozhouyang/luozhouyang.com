@@ -1,0 +1,51 @@
+# Locale-prefixed docs: legacy English project paths -> /en/<project>/
+/amazon-sp-go /en/amazon-sp-go/ 301
+/amazon-sp-go/ /en/amazon-sp-go/ 301
+/amazon-sp-go/* /en/amazon-sp-go/:splat 301
+/anyapi-go /en/anyapi-go/ 301
+/anyapi-go/ /en/anyapi-go/ 301
+/anyapi-go/* /en/anyapi-go/:splat 301
+/etsy-go /en/etsy-go/ 301
+/etsy-go/ /en/etsy-go/ 301
+/etsy-go/* /en/etsy-go/:splat 301
+/fleet /en/fleet/ 301
+/fleet/ /en/fleet/ 301
+/fleet/* /en/fleet/:splat 301
+/fastcart/storefront-ssr /en/fastcart/how-it-works/storefront-ssr 301
+/fastcart/storefront-ssr/ /en/fastcart/how-it-works/storefront-ssr 301
+/fastcart /en/fastcart/ 301
+/fastcart/ /en/fastcart/ 301
+/fastcart/* /en/fastcart/:splat 301
+/python-string-similarity /en/python-string-similarity/ 301
+/python-string-similarity/ /en/python-string-similarity/ 301
+/python-string-similarity/* /en/python-string-similarity/:splat 301
+
+# MiniGateway section overview pages became section landing pages.
+/minigateway/admin-api/overview /en/minigateway/admin-api/ 301
+/minigateway/admin-api/overview/ /en/minigateway/admin-api/ 301
+/minigateway/cli/overview /en/minigateway/cli/ 301
+/minigateway/cli/overview/ /en/minigateway/cli/ 301
+/minigateway/llm-gateway/overview /en/minigateway/llm-gateway/ 301
+/minigateway/llm-gateway/overview/ /en/minigateway/llm-gateway/ 301
+/en/minigateway/admin-api/overview /en/minigateway/admin-api/ 301
+/en/minigateway/admin-api/overview/ /en/minigateway/admin-api/ 301
+/en/minigateway/cli/overview /en/minigateway/cli/ 301
+/en/minigateway/cli/overview/ /en/minigateway/cli/ 301
+/en/minigateway/llm-gateway/overview /en/minigateway/llm-gateway/ 301
+/en/minigateway/llm-gateway/overview/ /en/minigateway/llm-gateway/ 301
+/minigateway /en/minigateway/ 301
+/minigateway/ /en/minigateway/ 301
+/minigateway/* /en/minigateway/:splat 301
+
+# Chinese docs moved from /<project>/zh and /openscout/en to locale-first paths.
+/logs/zh /logs/ 301
+/logs/zh/ /logs/ 301
+/logs/zh/* /logs/:splat 301
+/openscout/en /en/openscout/ 301
+/openscout/en/ /en/openscout/ 301
+/openscout/en/* /en/openscout/:splat 301
+
+# Old English e-commerce logs have no Chinese counterpart at the root path.
+/logs/e-commerce /en/logs/e-commerce/ 301
+/logs/e-commerce/ /en/logs/e-commerce/ 301
+/logs/e-commerce/* /en/logs/e-commerce/:splat 301

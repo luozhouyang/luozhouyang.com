@@ -5,6 +5,7 @@ export type ProjectShape = 'angular' | 'round' | 'shard' | 'cluster';
 
 export interface Project {
   slug: string;
+  url: string;
   repo: string;
   repoName: string;
   kicker: string;
@@ -160,17 +161,41 @@ function fallbackPresentation(slug: string): ProjectPresentation {
 }
 
 export function buildProjects(entries: DocsProjectEntry[], locale: Locale): Project[] {
-  return entries
-    .filter((entry) => /^[^/]+$/.test(entry.id))
-    .map((entry) => {
-      const slug = entry.id.split('/')[0]!;
+  const bySlug = new Map<string, { zh?: DocsProjectEntry; en?: DocsProjectEntry }>();
+  for (const entry of entries) {
+    let lang: Locale;
+    let slug: string;
+    const english = /^en\/([^/]+)$/.exec(entry.id);
+    if (english) {
+      lang = 'en';
+      slug = english[1]!;
+    } else if (/^[^/]+$/.test(entry.id)) {
+      lang = 'zh';
+      slug = entry.id;
+    } else {
+      continue;
+    }
+    const bucket = bySlug.get(slug) ?? {};
+    if (lang === 'en') bucket.en = entry;
+    else bucket.zh = entry;
+    bySlug.set(slug, bucket);
+  }
+
+  return Array.from(bySlug.entries())
+    .map(([slug, bucket]) => {
+      const entry = (locale === 'en' ? bucket.en : bucket.zh) ?? bucket.en ?? bucket.zh;
       const meta = presentation[slug] ?? fallbackPresentation(slug);
       const repo = `luozhouyang/${slug}`;
       const stats = githubStats[repo];
-      const description = entry.data.description?.trim() || entry.data.title?.trim() || slug;
-      const localized = getProjectCopy(locale, slug, { tagline: description, summary: description });
+      const description =
+        entry?.data.description?.trim() || entry?.data.title?.trim() || slug;
+      const localized = getProjectCopy(locale, slug, {
+        tagline: description,
+        summary: description,
+      });
       return {
         slug,
+        url: locale === 'zh' && bucket.zh ? `/${slug}/` : `/en/${slug}/`,
         repo,
         repoName: slug,
         kicker: meta.kicker,

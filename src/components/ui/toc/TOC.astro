@@ -5,6 +5,7 @@
  * lives in toc.client.ts.
  */
 import { cn } from "@/lib/cn";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import type { HTMLAttributes } from "astro/types";
 import type { TOCItem } from "@cloudflare/nimbus-docs/types";
 
@@ -13,14 +14,15 @@ interface Props extends HTMLAttributes<"div"> {
 }
 
 const { headings: allHeadings, class: className, ...attrs } = Astro.props;
+const ui = getDocsUiCopy(Astro.url.pathname);
 // A heading that slugs to "" (an emoji-only `## 🎉`) has no target to link to.
 const headings = allHeadings.filter((h) => h.slug);
 ---
 
 {headings.length > 0 && (
   <div data-slot="toc" data-nb-toc class={cn("toc-container", className)} {...attrs}>
-    <h2 class="mb-2 text-sm font-semibold text-foreground">On this page</h2>
-    <nav aria-label="Table of contents" class="relative">
+    <h2 class="mb-2 text-sm font-semibold text-foreground">{ui.onThisPage}</h2>
+    <nav aria-label={ui.toc} class="relative">
       <svg
         data-nb-toc-rail
         aria-hidden="true"

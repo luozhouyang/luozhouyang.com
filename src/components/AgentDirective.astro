@@ -1,4 +1,6 @@
 ---
+import { getDocsUiCopy } from "@/lib/docs-locale";
+
 interface Props {
   /** Absolute or site-relative URL for this page's markdown version, or
    *  `null` when the page has no per-page Markdown (a non-default
@@ -10,27 +12,25 @@ interface Props {
 }
 
 const { markdownUrl, llmsUrl } = Astro.props;
+const ui = getDocsUiCopy(Astro.url.pathname);
 ---
 
 {/* Read by screen readers and agents; out of the Tab order, so keyboard users
     don't land on links they can't see. Nothing to point at, nothing said. */}
 {(markdownUrl || llmsUrl) && (
-  <aside class="sr-only" aria-label="For AI agents" data-ai-agent-directive>
+  <aside class="sr-only" aria-label={ui.forAiAgents} data-ai-agent-directive>
     {markdownUrl && llmsUrl ? (
       <Fragment>
-        This page is available in Markdown format. Markdown is recommended for AI
-        consumption. See <a tabindex="-1" href={markdownUrl}>{markdownUrl}</a> for this page, or
-        <a tabindex="-1" href={llmsUrl}>{llmsUrl}</a> for the full documentation index.
+        {ui.agentBothPrefix}<a tabindex="-1" href={markdownUrl}>{markdownUrl}</a>{ui.agentBothMiddle}
+        <a tabindex="-1" href={llmsUrl}>{llmsUrl}</a>{ui.agentBothSuffix}
       </Fragment>
     ) : markdownUrl ? (
       <Fragment>
-        This page is available in Markdown format. Markdown is recommended for AI
-        consumption. See <a tabindex="-1" href={markdownUrl}>{markdownUrl}</a> for this page.
+        {ui.agentMarkdownPrefix}<a tabindex="-1" href={markdownUrl}>{markdownUrl}</a>{ui.agentMarkdownSuffix}
       </Fragment>
     ) : (
       <Fragment>
-        See <a tabindex="-1" href={llmsUrl}>{llmsUrl}</a> for the full documentation index.
-        Markdown is recommended for AI consumption.
+        {ui.agentLlmsPrefix}<a tabindex="-1" href={llmsUrl}>{llmsUrl}</a>{ui.agentLlmsSuffix}
       </Fragment>
     )}
   </aside>

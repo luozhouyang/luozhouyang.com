@@ -345,6 +345,7 @@ export function initSpaceScene(): void {
   const root = document.querySelector<HTMLElement>('[data-space-scene]')!;
   if (!root) return;
 
+  const fileLabel = root.dataset.fileLabel || 'FILE //';
   const payload = parsePayload(root);
   if (payload.length === 0) return;
 
@@ -547,7 +548,7 @@ export function initSpaceScene(): void {
 
     const index = payload.findIndex((item) => item.slug === project.slug);
     const field = (name: string) => panelFields.get(name);
-    if (field('index')) field('index')!.textContent = `FILE // ${pad(index + 1)}`;
+    if (field('index')) field('index')!.textContent = `${fileLabel} ${pad(index + 1)}`;
     if (field('kicker')) field('kicker')!.textContent = project.kicker;
     if (field('title')) field('title')!.textContent = project.repoName;
     if (field('tagline')) field('tagline')!.textContent = project.tagline;

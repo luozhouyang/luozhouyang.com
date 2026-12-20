@@ -7,11 +7,14 @@
  * Opt an image out with `data-nb-zoom="off"` on it or on a wrapper.
  */
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { getDocsUiCopy } from "@/lib/docs-locale";
+
+const ui = getDocsUiCopy(Astro.url.pathname);
 ---
 
-<dialog data-slot="image-zoom" data-nb-image-zoom aria-label="Enlarged image" class="nb-zoom">
+<dialog data-slot="image-zoom" data-nb-image-zoom aria-label={ui.enlargedImage} class="nb-zoom">
   <img alt="" class="nb-zoom-img" />
-  <button type="button" data-nb-zoom-close aria-label="Close" class="nb-zoom-close">
+  <button type="button" data-nb-zoom-close aria-label={ui.close} class="nb-zoom-close">
     <Icon name="ph:x" class="h-5 w-5" />
   </button>
 </dialog>

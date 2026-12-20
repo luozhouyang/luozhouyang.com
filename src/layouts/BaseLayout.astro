@@ -14,6 +14,7 @@ import {
   withBase,
 } from "@cloudflare/nimbus-docs/runtime";
 import AgentDirective from "@/components/AgentDirective.astro";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import { SearchDialog } from "@/components/ui/search";
 import NimbusHead from "@cloudflare/nimbus-docs/components/NimbusHead.astro";
 import WebMCP from "@/components/WebMCP.astro";
@@ -40,6 +41,7 @@ const {
 
 // The page's language, or the site's; `dir="rtl"` for a right-to-left one.
 const { lang, dir } = await getPageLanguage(locale);
+const ui = getDocsUiCopy(Astro.url.pathname);
 // Per-page agent-index pointer. For pages in non-primary or version
 // collections, this resolves to `/<prefix>/llms.txt` (e.g. `/v0/llms.txt`
 // for a v0 docs page, `/logs/llms.txt` for a log post). Falls back to
@@ -156,7 +158,7 @@ const resolvedMarkdownUrl =
       href="#main-content"
       class="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-100 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:no-underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
     >
-      Skip to content
+      {ui.skipToContent}
     </a>
     {!isHiddenVersion && (
       <AgentDirective markdownUrl={resolvedMarkdownUrl ?? null} llmsUrl={llmsUrl} />

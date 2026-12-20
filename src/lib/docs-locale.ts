@@ -7,128 +7,253 @@ export interface LanguageSwitch {
   title: string;
 }
 
-type BilingualProject = "logs" | "openscout";
-type DocLocale = "en" | "zh";
+export type DocLocale = "en" | "zh";
 
-interface LocaleInfo {
-  project: BilingualProject;
-  locale: DocLocale;
-}
+const BILINGUAL_PROJECTS = new Set(["logs", "openscout"]);
 
 function normalizePath(value: string): string {
   const clean = value.replace(/[?#].*$/, "").replace(/\/+$/, "");
   return clean || "/";
 }
 
-function isUnder(path: string, base: string): boolean {
-  return path === base || path.startsWith(`${base}/`);
-}
-
-function getLocaleInfo(path: string): LocaleInfo | null {
+function stripLocalePrefix(path: string): string {
   const clean = normalizePath(path);
-  if (isUnder(clean, "/logs/zh")) return { project: "logs", locale: "zh" };
-  if (isUnder(clean, "/logs")) return { project: "logs", locale: "en" };
-  if (isUnder(clean, "/openscout/en")) return { project: "openscout", locale: "en" };
-  if (isUnder(clean, "/openscout")) return { project: "openscout", locale: "zh" };
-  return null;
+  if (clean === "/en") return "/";
+  if (clean.startsWith("/en/")) return clean.slice(3) || "/";
+  return clean;
 }
 
-function hrefBelongsToLocale(href: string, info: LocaleInfo): boolean {
-  const path = normalizePath(href);
-  if (!path.startsWith("/")) return false;
-  if (info.project === "logs") {
-    if (!isUnder(path, "/logs")) return false;
-    const chinese = isUnder(path, "/logs/zh");
-    return info.locale === "zh" ? chinese : !chinese;
-  }
-  if (!isUnder(path, "/openscout")) return false;
-  const english = isUnder(path, "/openscout/en");
-  return info.locale === "en" ? english : !english;
+export function getDocsLocale(path: string): DocLocale {
+  const clean = normalizePath(path);
+  return clean === "/en" || clean.startsWith("/en/") ? "en" : "zh";
 }
 
-function filterItem(item: SidebarItem, info: LocaleInfo): SidebarItem | null {
+export function getDocsProject(path: string): string {
+  const clean = normalizePath(path);
+  const segments = clean.split("/").filter(Boolean);
+  return (clean === "/en" || clean.startsWith("/en/") ? segments[1] : segments[0]) ?? "";
+}
+
+export function getLocaleHomeHref(path: string): string {
+  return getDocsLocale(path) === "en" ? "/en/" : "/";
+}
+
+export function localizeDocsPath(path: string, locale: DocLocale): string {
+  const bare = stripLocalePrefix(path);
+  if (locale === "zh") return bare === "/" ? "/" : `${bare}/`;
+  return bare === "/" ? "/en/" : `/en${bare}/`;
+}
+
+export function getDocsBarePath(path: string): string {
+  return stripLocalePrefix(path);
+}
+
+const enDocsUi = {
+  home: "Home",
+  homeTitle: "Back to home",
+  breadcrumbHome: "Home",
+  sections: "Sections",
+  openNavigation: "Open navigation",
+  overview: "Overview",
+  switchToChinese: "Switch to Chinese",
+  switchToEnglish: "Switch to English",
+  skipToContent: "Skip to content",
+  sidebar: "Sidebar",
+  documentation: "Documentation",
+  onThisPage: "On this page",
+  toc: "Table of contents",
+  jumpToSection: "Jump to section",
+  pageActions: "Page actions",
+  updated: "Updated",
+  copyPage: "Copy page",
+  copied: "Copied",
+  copyFailed: "Couldn't copy",
+  viewAsMarkdown: "View as Markdown",
+  markdown: "Markdown",
+  pagination: "Pagination",
+  previous: "Previous",
+  next: "Next",
+  filterPlaceholder: "Filter…",
+  filterNavigation: "Filter navigation",
+  breadcrumb: "Breadcrumb",
+  showMoreSegments: "Show {count} more path segments",
+  themeToggle: "Dark mode",
+  close: "Close",
+  enlargedImage: "Enlarged image",
+  dismissBanner: "Dismiss banner",
+  singleKeyShortcuts: "Single-key shortcuts",
+  search: "Search",
+  searchSuffix: "documentation",
+  searchDocumentation: "Search documentation",
+  searchPlaceholder: "Search documentation…",
+  searchEmpty: "Type to search…",
+  searchResults: "Results",
+  searchNavigate: "↑↓ navigate",
+  searchSelect: "↵ select",
+  searchClose: "Esc close",
+  searching: "Searching…",
+  noResults: "No results found.",
+  searchUnavailable: "Search is temporarily unavailable.",
+  searchLoadError:
+    "Search could not load. Check your connection and reload the page. If it persists, ask the site owner to rebuild and deploy the search index.",
+  searchDevError: "Search is available after a production build.",
+  editThisPage: "Edit this page",
+  draft: "Draft",
+  forHumans: "For humans",
+  siteNavigation: "Site navigation",
+  closeSidebar: "Close sidebar",
+  forAiAgents: "For AI agents",
+  agentBothPrefix:
+    "This page is available in Markdown format. Markdown is recommended for AI consumption. See ",
+  agentBothMiddle: " for this page, or ",
+  agentBothSuffix: " for the full documentation index.",
+  agentMarkdownPrefix:
+    "This page is available in Markdown format. Markdown is recommended for AI consumption. See ",
+  agentMarkdownSuffix: " for this page.",
+  agentLlmsPrefix: "See ",
+  agentLlmsSuffix:
+    " for the full documentation index. Markdown is recommended for AI consumption.",
+  copyMcpTitle: "Copy MCP server URL",
+  copyMcpLabel: "Copy MCP URL",
+  copiedMcpLabel: "Copied",
+};
+
+const zhDocsUi: typeof enDocsUi = {
+  home: "回到首页",
+  homeTitle: "回到首页",
+  breadcrumbHome: "首页",
+  sections: "栏目",
+  openNavigation: "打开导航",
+  overview: "概览",
+  switchToChinese: "切换到中文",
+  switchToEnglish: "切换到英文",
+  skipToContent: "跳到主要内容",
+  sidebar: "侧边栏",
+  documentation: "文档",
+  onThisPage: "本页目录",
+  toc: "目录",
+  jumpToSection: "跳转到小节",
+  pageActions: "页面操作",
+  updated: "更新于",
+  copyPage: "复制页面",
+  copied: "已复制",
+  copyFailed: "复制失败",
+  viewAsMarkdown: "查看 Markdown",
+  markdown: "Markdown",
+  pagination: "分页",
+  previous: "上一篇",
+  next: "下一篇",
+  filterPlaceholder: "筛选…",
+  filterNavigation: "筛选导航",
+  breadcrumb: "面包屑导航",
+  showMoreSegments: "显示其余 {count} 级路径",
+  themeToggle: "深色模式",
+  close: "关闭",
+  enlargedImage: "放大的图片",
+  dismissBanner: "关闭提示",
+  singleKeyShortcuts: "单键快捷键",
+  search: "搜索",
+  searchSuffix: "文档",
+  searchDocumentation: "搜索文档",
+  searchPlaceholder: "搜索文档…",
+  searchEmpty: "输入关键词开始搜索…",
+  searchResults: "搜索结果",
+  searchNavigate: "↑↓ 导航",
+  searchSelect: "↵ 选择",
+  searchClose: "Esc 关闭",
+  searching: "搜索中…",
+  noResults: "没有找到结果。",
+  searchUnavailable: "搜索暂时不可用。",
+  searchLoadError:
+    "搜索加载失败。请检查网络连接并刷新页面；如果仍然失败，请联系站长重新构建并部署搜索索引。",
+  searchDevError: "搜索功能仅在构建生产版本后可用。",
+  editThisPage: "编辑此页",
+  draft: "草稿",
+  forHumans: "面向人类",
+  siteNavigation: "站点导航",
+  closeSidebar: "关闭侧边栏",
+  forAiAgents: "面向 AI 代理",
+  agentBothPrefix: "本页提供 Markdown 格式，推荐供 AI 使用。查看本页 ",
+  agentBothMiddle: "，或查看完整文档索引 ",
+  agentBothSuffix: "。",
+  agentMarkdownPrefix: "本页提供 Markdown 格式，推荐供 AI 使用。查看本页 ",
+  agentMarkdownSuffix: "。",
+  agentLlmsPrefix: "查看完整文档索引 ",
+  agentLlmsSuffix: "。推荐使用 Markdown 格式供 AI 使用。",
+  copyMcpTitle: "复制 MCP 服务器 URL",
+  copyMcpLabel: "复制 MCP URL",
+  copiedMcpLabel: "已复制",
+};
+
+export type DocsUiCopy = typeof enDocsUi;
+
+const docsUi: Record<DocLocale, DocsUiCopy> = { en: enDocsUi, zh: zhDocsUi };
+
+export function getDocsUiCopy(path: string): DocsUiCopy {
+  return docsUi[getDocsLocale(path)];
+}
+
+function hrefMatchesLocale(href: string | undefined, locale: DocLocale): boolean {
+  if (!href) return true;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href)) return true;
+  const clean = normalizePath(href);
+  const english = clean === "/en" || clean.startsWith("/en/");
+  return locale === "en" ? english : !english;
+}
+
+function filterItem(item: SidebarItem, locale: DocLocale): SidebarItem | null {
   if (item.type === "group") {
     const children = item.children
-      .map((child) => filterItem(child, info))
+      .map((child) => filterItem(child, locale))
       .filter((child): child is SidebarItem => child !== null);
     const indexHref =
-      item.indexHref && hrefBelongsToLocale(item.indexHref, info)
+      item.indexHref && hrefMatchesLocale(item.indexHref, locale)
         ? item.indexHref
         : undefined;
     if (children.length === 0 && !indexHref) return null;
     return { ...item, children, indexHref };
   }
   if (item.type === "link") {
-    return item.href && hrefBelongsToLocale(item.href, info) ? item : null;
+    if (!item.href || !hrefMatchesLocale(item.href, locale)) return null;
+    return locale === "zh" && item.label === "Overview" ? { ...item, label: "概览" } : item;
   }
   return item;
 }
 
 export function filterSidebarForLocale(items: SidebarItem[], path: string): SidebarItem[] {
-  const info = getLocaleInfo(path);
-  if (!info) return items;
-  const filtered = items
-    .map((item) => filterItem(item, info))
+  const locale = getDocsLocale(path);
+  return items
+    .map((item) => filterItem(item, locale))
     .filter((item): item is SidebarItem => item !== null);
-  if (
-    info.project === "logs" &&
-    info.locale === "zh" &&
-    filtered.length === 1 &&
-    filtered[0].type === "group" &&
-    filtered[0].label === "中文"
-  ) {
-    return filtered[0].children;
-  }
-  return filtered;
 }
 
 export function getLanguageSwitch(
   path: string,
   routes: ReadonlySet<string>,
-): LanguageSwitch | null {
+): LanguageSwitch {
   const clean = normalizePath(path);
+  const locale = getDocsLocale(clean);
+  const project = getDocsProject(clean);
+  const ui = getDocsUiCopy(clean);
+  const targetLocale: DocLocale = locale === "zh" ? "en" : "zh";
+  const bare = stripLocalePrefix(clean);
+  const targetBase = targetLocale === "en" ? `/en${bare}` : bare;
+  const target = targetBase.endsWith("/") ? targetBase : `${targetBase}/`;
 
-  if (isUnder(clean, "/logs/zh")) {
-    const suffix = clean.slice("/logs/zh".length);
-    const target = `/logs${suffix}/`;
-    return {
-      href: routes.has(target) ? target : "/logs/",
-      label: "EN",
-      hreflang: "en",
-      title: "Switch to English",
-    };
+  let href: string;
+  if (BILINGUAL_PROJECTS.has(project)) {
+    const projectHome = targetLocale === "en" ? `/en/${project}/` : `/${project}/`;
+    href = routes.has(target) ? target : projectHome;
+  } else {
+    href = targetLocale === "en" ? "/en/" : "/";
   }
-  if (isUnder(clean, "/logs")) {
-    const suffix = clean.slice("/logs".length);
-    const target = `/logs/zh${suffix}/`;
-    return {
-      href: routes.has(target) ? target : "/logs/zh/",
-      label: "中文",
-      hreflang: "zh-CN",
-      title: "切换到中文",
-    };
-  }
-  if (isUnder(clean, "/openscout/en")) {
-    const suffix = clean.slice("/openscout/en".length);
-    const target = `/openscout${suffix}/`;
-    return {
-      href: routes.has(target) ? target : "/openscout/",
-      label: "中文",
-      hreflang: "zh-CN",
-      title: "切换到中文",
-    };
-  }
-  if (isUnder(clean, "/openscout")) {
-    const suffix = clean.slice("/openscout".length);
-    const target = `/openscout/en${suffix}/`;
-    return {
-      href: routes.has(target) ? target : "/openscout/en/",
-      label: "EN",
-      hreflang: "en",
-      title: "Switch to English",
-    };
-  }
-  return null;
+
+  return {
+    href,
+    label: targetLocale === "en" ? "EN" : "中文",
+    hreflang: targetLocale === "en" ? "en" : "zh-CN",
+    title: targetLocale === "en" ? ui.switchToEnglish : ui.switchToChinese,
+  };
 }
 
 const DOCS_GITHUB_REPOS: Record<string, string> = {
@@ -144,6 +269,6 @@ const DOCS_GITHUB_REPOS: Record<string, string> = {
 };
 
 export function getDocsGithubUrl(path: string): string | null {
-  const segment = normalizePath(path).split("/").filter(Boolean)[0];
-  return segment ? (DOCS_GITHUB_REPOS[segment] ?? null) : null;
+  const project = getDocsProject(path);
+  return project ? (DOCS_GITHUB_REPOS[project] ?? null) : null;
 }

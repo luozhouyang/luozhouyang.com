@@ -2,11 +2,13 @@
 /** Button that opens the search dialog, with its shortcut from `src/lib/shortcuts.ts`. */
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { shortcutLabel } from "@cloudflare/nimbus-docs/client";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import { shortcuts } from "@/lib/shortcuts";
 
 // Rendered for other platforms; the client swaps in ⌘ on macOS and names the
 // key in `aria-keyshortcuts`.
 const key = shortcuts.search;
+const ui = getDocsUiCopy(Astro.url.pathname);
 ---
 
 <button
@@ -17,7 +19,7 @@ const key = shortcuts.search;
   data-nb-shortcut-for={key || undefined}
 >
   <Icon name="ph:magnifying-glass" class="h-4 w-4" />
-  <span class="sr-only md:not-sr-only">Search</span><span class="sr-only"> documentation</span>
+  <span class="sr-only md:not-sr-only">{ui.search}</span><span class="sr-only"> {ui.searchSuffix}</span>
   {key && (
     <kbd aria-hidden="true" dir="ltr" data-nb-shortcut-hint={key} class="hidden sm:inline-flex items-center gap-0.5 rounded border border-border bg-muted px-1.5 py-0.5 text-[0.625rem] leading-4 font-medium text-muted-foreground">
       {shortcutLabel(key)}

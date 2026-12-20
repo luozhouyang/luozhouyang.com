@@ -1,0 +1,112 @@
+---
+title: Results and errors
+description: Understand anyapi-go run results, empty-result handling, typed errors, and retry semantics.
+sidebar:
+  order: 3
+---
+
+## Result envelope
+
+Most calls return `*anyapi.RunResult[T]`. A successful call always has an HTTP
+200 result, even when the upstream had no matching entity:
+
+```go
+type RunResult[T any] struct {
+	Output   *Output[T]
+	Provider string
+	CostUSD  float64
+	Items    int64
+	Replayed bool
+	ResultID string
+	JQError  string
+	Hint     string
+}
+```
+
+`Output[T]` is the discriminated found-data envelope:
+
+- `Output.Found == true`: `Output.Data` carries the typed payload.
+- `Output.Found == false`: `Output.Data` is the zero value and `Output.Reason`
+  says why, when present.
+
+`Output` is nil when the gateway returns a metadata-only idempotent replay whose
+stored payload has expired, or when JSON output was explicitly null.
+
+## Unwrap found results
+
+Use `Unwrap` to get the typed data payload or an error:
+
+```go
+data, err := result.Unwrap()
+var notFound *anyapi.ResultNotFoundError
+if errors.As(err, &notFound) {
+	// output.found was false; this is not an HTTP error.
+}
+```
+
+| Situation | `Unwrap` result |
+| --- | --- |
+| `Output.Found` is true | Returns `Output.Data, nil`. |
+| `Output.Found` is false | Returns `*ResultNotFoundError` (which unwraps to `*NotFoundError`). |
+| `Output` is nil | Returns `*AnyAPIError` with status 200 explaining that the replay payload was not retained. |
+
+Because `ResultNotFoundError` unwraps to `*NotFoundError`, `errors.As(err,
+&notFoundHTTP)` catches both HTTP 404 responses and empty found-data results.
+
+Common `NotFoundReason` values are constants on `anyapi`: `NotFoundReasonNotFound`
+(`not_found`), `NotFoundReasonSuspended` (`suspended`),
+`NotFoundReasonUnavailable` (`unavailable`), `NotFoundReasonTooLong` (`too_long`),
+`NotFoundReasonBanned` (`banned`), and `NotFoundReasonPrivate` (`private`). The
+field is a string so new gateway values remain readable.
+
+## Typed errors
+
+All SDK errors unwrap to `*anyapi.AnyAPIError`, which carries `Message`,
+`Status` (HTTP status or 0 for client/transport failures), `RequestID` (the
+gateway request ID when present), and `Code` (the stable gateway error code when
+the JSON body includes one):
+
+```go
+var apiErr *anyapi.AnyAPIError
+if errors.As(err, &apiErr) {
+	log.Printf("status=%d code=%s request_id=%s: %s",
+		apiErr.Status, apiErr.Code, apiErr.RequestID, apiErr.Message)
+}
+```
+
+| Type | HTTP | Meaning |
+| --- | --- | --- |
+| `*BadRequestError` | 400 | Input failed validation |
+| `*AuthenticationError` | 401 | Missing or invalid API key |
+| `*InsufficientBalanceError` | 402 | Wallet balance or per-key cap exceeded |
+| `*NotFoundError` | 404 | Unknown slug or resource |
+| `*ResultNotFoundError` | — | `Unwrap` on an empty found-data result |
+| `*RateLimitedError` | 429 | Too many requests; see `RetryAfter` |
+| `*UpstreamError` | 502 | Upstream backend failed |
+| `*ConnectionError` | 0 | Network/transport failure or caller cancellation |
+| `*TimeoutError` | 0 | Request exceeded its timeout (never retried) |
+| `*RequestPendingError` | 0 | Durable work is still running; resume via `Requests` |
+
+`RateLimitedError` embeds `AnyAPIError` and adds `RetryAfter time.Duration`,
+parsed from the `Retry-After` header when present. Code `rate_limited` on a run
+means the account reached its per-minute new-request limit for that API; nothing
+was run or charged.
+
+`RequestPendingError` embeds `TimeoutError` and adds `DurableRequestID`. Resume
+the work with `Requests.Get` or `Requests.Wait`; see
+[Durable requests](/en/anyapi-go/durable-requests/).
+
+## Metadata-only replays
+
+If an idempotent replay outlived its stored payload (`output: null`), `Output`
+is nil and `Unwrap` returns `*AnyAPIError` with status 200 instead of a zero
+value. Re-run the request without the idempotency key, or with a fresh one, to
+fetch the data again.
+
+## Retry behavior
+
+The SDK retries according to the rules on
+[Client and request options](/en/anyapi-go/client-options/): 429 with a short `Retry-After`,
+409 `idempotency_in_progress` within the wait budget, and only
+definitely-pre-send transport failures for billed POSTs. Timeouts are never
+retried.

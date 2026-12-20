@@ -10,6 +10,7 @@
  * child, labelled "Overview" — the summary itself is label-only.
  */
 import type { HTMLAttributes } from "astro/types";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import SidebarGroupHeader from "./SidebarGroupHeader.astro";
 import SidebarLink from "./SidebarLink.astro";
 import type { SidebarItem, SidebarBadge } from "@cloudflare/nimbus-docs/types";
@@ -55,6 +56,7 @@ function hasActiveDescendant(items: SidebarItem[]): boolean {
 
 const hasActive = Boolean(indexIsCurrent) || hasActiveDescendant(items);
 const isOpen = Boolean(hasActive || collapsed === false || collapsed === undefined);
+const overviewLabel = getDocsUiCopy(Astro.url.pathname).overview;
 ---
 
 <details
@@ -69,7 +71,7 @@ const isOpen = Boolean(hasActive || collapsed === false || collapsed === undefin
     {indexHref && (
       <li>
         <SidebarLink
-          label="Overview"
+          label={overviewLabel}
           href={indexHref}
           isCurrent={indexIsCurrent}
           target={indexIsExternal ? "_blank" : undefined}

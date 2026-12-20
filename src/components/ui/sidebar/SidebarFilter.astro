@@ -3,6 +3,7 @@
  *  (`filterSidebar` in src/lib/shortcuts.ts, "/" by default) focuses it. */
 import { shortcutLabel } from "@cloudflare/nimbus-docs/client";
 import { cn } from "@/lib/cn";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import { shortcuts } from "@/lib/shortcuts";
 import type { HTMLAttributes } from "astro/types";
 
@@ -10,7 +11,8 @@ interface Props extends HTMLAttributes<"div"> {
   placeholder?: string;
 }
 
-const { class: className, placeholder = "Filter…", ...attrs } = Astro.props;
+const ui = getDocsUiCopy(Astro.url.pathname);
+const { class: className, placeholder = ui.filterPlaceholder, ...attrs } = Astro.props;
 const key = shortcuts.filterSidebar;
 ---
 
@@ -20,7 +22,7 @@ const key = shortcuts.filterSidebar;
     type="search"
     placeholder={placeholder}
     class:list={["peer w-full rounded-md border border-border bg-card py-1.5 ps-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring", key ? "pe-9 [&:not(:placeholder-shown)]:pe-2" : "pe-2"]}
-    aria-label="Filter navigation"
+    aria-label={ui.filterNavigation}
     data-nb-shortcut-for={key || undefined}
     autocomplete="off"
   />

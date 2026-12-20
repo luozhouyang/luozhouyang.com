@@ -4,6 +4,7 @@
  * (the default slot), and the key that reaches it.
  */
 import { cn } from "@/lib/cn";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import type { HTMLAttributes } from "astro/types";
 import PaginationKey from "./PaginationKey.astro";
 import { shortcutLabel } from "@cloudflare/nimbus-docs/client";
@@ -18,7 +19,8 @@ interface Props extends Omit<HTMLAttributes<"a">, "rel"> {
 
 const { rel, href, label, class: className, ...attrs } = Astro.props;
 const isNext = rel === "next";
-const caption = label ?? (isNext ? "Next" : "Previous");
+const ui = getDocsUiCopy(Astro.url.pathname);
+const caption = label ?? (isNext ? ui.next : ui.previous);
 // The key that reaches this page; `false` in src/lib/shortcuts.ts means none.
 const key = isNext ? shortcuts.nextPage : shortcuts.previousPage;
 ---

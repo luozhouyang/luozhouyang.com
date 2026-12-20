@@ -1,0 +1,78 @@
+---
+title: Code generation
+description: Regenerate etsy-go's typed client from the official Etsy Open API v3 schema.
+sidebar:
+  order: 5
+---
+
+The SDK is generated from the official Etsy Open API v3 schema.
+
+| Item | Value |
+| --- | --- |
+| Spec URL | [etsy.com/openapi/generated/oas/3.0.0.json](https://www.etsy.com/openapi/generated/oas/3.0.0.json) |
+| Spec version | OpenAPI 3.0.2 document with `info.version` 3.0.0 |
+| Generator | `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen` |
+| Default generator version | `v2.9.0` (`OAPI_CODEGEN_VERSION`) |
+| Configuration | `etsyapi/oapi-codegen.yaml` |
+| Generated output | `etsyapi/etsy.gen.go` (never edit by hand) |
+
+The raw OpenAPI JSON is **not committed** to the repository and is **not part of
+the published Go module**. `scripts/generate.sh` downloads the specification
+into a temporary directory, runs `oapi-codegen` with `embedded-spec: false`,
+formats the generated file, and removes the temporary schema.
+
+## Regenerate
+
+From the repository root:
+
+```sh
+go generate ./etsyapi
+```
+
+Or run the script directly:
+
+```sh
+./scripts/generate.sh
+```
+
+To regenerate from a local schema copy without network access:
+
+```sh
+ETSY_OPENAPI_SPEC_FILE=/path/to/3.0.0.json ./scripts/generate.sh
+```
+
+Environment variables recognized by `scripts/generate.sh`:
+
+| Variable | Purpose |
+| --- | --- |
+| `ETSY_OPENAPI_SPEC_URL` | Override the schema download URL. |
+| `ETSY_OPENAPI_SPEC_FILE` | Use a local schema file instead of downloading. |
+| `OAPI_CODEGEN_VERSION` | Pin the `oapi-codegen` version (default `v2.9.0`). |
+
+The generator CLI is intentionally not an application dependency; only the
+generated code's runtime requirement (`github.com/oapi-codegen/runtime`) is in
+`go.mod`.
+
+## Generated package
+
+`etsyapi` contains the typed models and `ClientWithResponses` generated from the
+complete official schema (all 107 operations). `etsy.Client` embeds
+`*etsyapi.ClientWithResponses`, so all generated operations are available
+directly on the root client.
+
+Because `oapi-codegen` generates request-body variants, operations that accept a
+JSON body can expose `...WithBodyWithResponse` and
+`...WithFormdataBodyWithResponse` methods. Most operations have a plain
+`...WithResponse` method that accepts the generated request-body type directly;
+for 27 operations that upload or form-encode data, the body variants are the
+callable methods. The [Generated operations](/en/etsy-go/operations/) page lists the
+recommended method for each operation.
+
+## Development
+
+```sh
+go test ./...
+go vet ./...
+```
+
+Tests use `net/http/httptest` and make no live Etsy network calls.

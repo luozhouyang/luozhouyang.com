@@ -5,7 +5,7 @@ import { getCollection } from 'astro:content';
 export async function GET(context: APIContext) {
   const posts = (
     await getCollection('docs', ({ id, data }) =>
-      id.startsWith('logs/zh/') && !id.endsWith('/index') && Boolean(data.date),
+      id.startsWith('logs/') && !id.endsWith('/index') && Boolean(data.date),
     )
   ).sort((a, b) => (b.data.date?.valueOf() ?? 0) - (a.data.date?.valueOf() ?? 0));
 

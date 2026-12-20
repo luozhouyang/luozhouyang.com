@@ -1,0 +1,121 @@
+---
+title: Quickstart
+description: Install etsy-go, configure a client, and call Etsy Open API v3 endpoints with typed responses.
+sidebar:
+  order: 1
+---
+
+## Install
+
+```sh
+go get github.com/luozhouyang/etsy-go@latest
+```
+
+Requires Go 1.26+.
+
+## Create a client
+
+```go
+client, err := etsy.NewClient(etsy.Config{
+	APIKey:      os.Getenv("ETSY_API_KEY"),
+	AccessToken: os.Getenv("ETSY_ACCESS_TOKEN"), // optional for public endpoints
+	UserAgent:   "my-app/1.0",
+})
+if err != nil {
+	panic(err)
+}
+```
+
+`APIKey` is required and is sent as the `x-api-key` header. An access token is
+only needed for seller-scoped operations; public endpoints can be called with
+the API key alone.
+
+## Call an endpoint
+
+`etsy.Client` embeds `*etsyapi.ClientWithResponses`, so every generated
+operation is promoted onto the client:
+
+```go
+ctx := context.Background()
+
+resp, err := client.GetMeWithResponse(ctx)
+if err != nil {
+	panic(err)
+}
+if resp.JSON200 != nil && resp.JSON200.UserId != nil {
+	fmt.Println("user id:", *resp.JSON200.UserId)
+}
+```
+
+## Handle typed responses
+
+Generated `...WithResponse` methods return a per-operation response struct.
+The struct exposes the raw `HTTPResponse`, `Body`, and typed JSON fields for
+each documented status code:
+
+```go
+resp, err := client.GetShopWithResponse(ctx, shopID)
+if err != nil {
+	// Transport, network, or request-editor errors.
+	panic(err)
+}
+
+switch {
+case resp.JSON200 != nil:
+	fmt.Println("shop:", resp.JSON200.ShopName)
+case resp.JSON404 != nil:
+	fmt.Println("not found:", resp.JSON404.Error)
+default:
+	fmt.Printf("unexpected status %d: %s\n",
+		resp.HTTPResponse.StatusCode, resp.JSON400.Error)
+}
+```
+
+## Work with listings and receipts
+
+Operations with query parameters take the generated `Params` type from the
+`etsyapi` package:
+
+```go
+import (
+	"context"
+	"fmt"
+	"os"
+
+	etsy "github.com/luozhouyang/etsy-go"
+	"github.com/luozhouyang/etsy-go/etsyapi"
+)
+
+func activeListingCount(ctx context.Context, client *etsy.Client, shopID int64) (int64, error) {
+	limit := int64(10)
+	resp, err := client.FindAllActiveListingsByShopWithResponse(ctx, shopID,
+		&etsyapi.FindAllActiveListingsByShopParams{Limit: &limit})
+	if err != nil {
+		return 0, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Count == nil {
+		return 0, fmt.Errorf("unexpected response status %d", resp.HTTPResponse.StatusCode)
+	}
+	return *resp.JSON200.Count, nil
+}
+```
+
+Seller-scoped examples include:
+
+- Listings: `GetListingWithResponse`, `GetListingInventoryWithResponse`,
+  `UpdateListingWithResponse`, `FindAllActiveListingsByShopWithResponse`,
+  `FindAllListingsActiveWithResponse`, `GetListingsByShopWithResponse`
+- Orders and fulfillment: `GetShopReceiptsWithResponse`,
+  `GetShopReceiptWithResponse`, `CreateReceiptShipmentWithResponse`
+- Shops and users: `GetMeWithResponse`, `GetUserWithResponse`,
+  `GetShopWithResponse`, `GetShopByOwnerUserIdWithResponse`,
+  `FindShopsWithResponse`
+
+See [Generated operations](/en/etsy-go/operations/) for the full list and
+`go doc github.com/luozhouyang/etsy-go/etsyapi` for every model.
+
+## Use the generated package directly
+
+The root package is a thin configuration layer over
+`github.com/luozhouyang/etsy-go/etsyapi`. You can also construct the generated
+client directly if you do not need the convenience wrapper.

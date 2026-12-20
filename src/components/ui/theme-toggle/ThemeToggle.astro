@@ -6,11 +6,13 @@
  */
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { cn } from "@/lib/cn";
+import { getDocsUiCopy } from "@/lib/docs-locale";
 import type { HTMLAttributes } from "astro/types";
 
 interface Props extends HTMLAttributes<"button"> {}
 
 const { class: className, ...attrs } = Astro.props;
+const ui = getDocsUiCopy(Astro.url.pathname);
 ---
 
 <button
@@ -22,7 +24,7 @@ const { class: className, ...attrs } = Astro.props;
     className,
   )}
   {...attrs}
-  aria-label="Dark mode"
+  aria-label={ui.themeToggle}
   aria-pressed="false"
 >
   {/* The icons follow `<html data-mode>`, which BaseLayout sets before first paint. */}
