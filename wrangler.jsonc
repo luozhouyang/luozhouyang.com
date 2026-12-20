@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "luozhouyang-com",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist/client",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    {
+      "pattern": "luozhouyang.com",
+      "custom_domain": true
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+---
+title: Durable requests
+description: Use anyapi-go Start, snapshots, and Requests.Get/Wait to handle long-running or asynchronous work.
+sidebar:
+  order: 5
+---
+
+Most calls return a result synchronously. `Run` and generated methods also
+follow an HTTP 202 durable snapshot until the work reaches a terminal result, or
+until the call deadline elapses. For explicit control, use `Start` and the
+`Requests` service.
+
+## Start durable work
+
+```go
+started, err := client.Start(ctx, "some.slug", input)
+if err != nil {
+	panic(err)
+}
+if started.IsSnapshot() {
+	// HTTP 202: persist the ID and resume later.
+	fmt.Println("request id:", started.Snapshot.RequestID)
+} else {
+	// HTTP 200: completed immediately or replayed.
+	fmt.Println("cost:", started.Result.CostUSD)
+}
+```
+
+`Start` sends `Prefer: respond-async`:
+
+- An HTTP 200 response returns `Result` immediately (completed or replayed).
+- An HTTP 202 response returns `Snapshot` with a durable request ID.
+
+`StartResult` has `IsSnapshot() bool`, which reports whether `Snapshot` is
+non-nil.
+
+## Inspect and wait later
+
+```go
+snapshot, err := client.Requests.Get(ctx, requestID)
+result, err := client.Requests.Wait(ctx, requestID, anyapi.WithRequestTimeout(2*time.Minute))
+```
+
+`Requests.Get` fetches the current `RequestSnapshot[json.RawMessage]`.
+`Requests.Wait` polls until the request succeeds, fails, or the call deadline
+elapses.
+
+## Snapshot fields
+
+A `RequestSnapshot[T]` exposes:
+
+| Field | Meaning |
+| --- | --- |
+| `RequestID` | Durable request identifier. |
+| `SKU` | SKU slug being executed. |
+| `Status` | `queued`, `running`, `succeeded`, `failed`, or `expired`. |
+| `CreatedAt`, `CompletedAt`, `ExpiresAt` | Lifecycle timestamps. |
+| `RetryAfterSeconds` | Suggested poll delay; defaults to 2 seconds when absent. |
+| `Result` | Terminal run result when succeeded. |
+| `Error` | Stable error code when failed. |
+| `ResultExpired` | True when the stored result expired. |
+
+Status constants: `RequestStatusQueued`, `RequestStatusRunning`,
+`RequestStatusSucceeded`, `RequestStatusFailed`, and `RequestStatusExpired`.
+
+## Pending and expired results
+
+When the overall call deadline elapses while durable work is still resumable,
+`Run` and `Wait` return `*anyapi.RequestPendingError`. It carries
+`DurableRequestID`:
+
+```go
+var pending *anyapi.RequestPendingError
+if errors.As(err, &pending) {
+	// Resume later with:
+	// client.Requests.Wait(ctx, pending.DurableRequestID)
+}
+```
+
+If the request finished but its stored result expired, the SDK returns
+`*anyapi.AnyAPIError` with status 410 and code `result_expired`. A terminal
+failed/expired status without a result returns: `Status: 502`, `RequestID`, and
+the stored error `Code` when present.
+
+## How Run follows durable work
+
+`Run` and generated methods treat HTTP 202 as asynchronous work and poll
+`/v1/requests/{id}` until the snapshot leaves `queued` and `running`, or until
+the call deadline. Each poll respects `RetryAfterSeconds` (minimum 1 second) and
+never polls past the deadline. This timeout budget starts when the call begins,
+so `WithTimeout` / `WithRequestTimeout` covers the initial request plus all
+waiting.

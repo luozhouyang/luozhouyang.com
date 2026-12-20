@@ -1,0 +1,104 @@
+---
+title: Authentication
+description: How amazon-sp-go handles Login with Amazon tokens, AWS STS AssumeRole, and SigV4 request signing.
+sidebar:
+  order: 2
+---
+
+SP-API requests require an LWA access token (`x-amz-access-token`) and an AWS
+Signature Version 4 signature over the request, including the access token. The
+SDK handles both automatically.
+
+## Request flow
+
+For each API request, the shared `spapi.Transport`:
+
+1. Fetches or reuses an LWA access token.
+2. Uses configured AWS credentials directly, or calls STS `AssumeRole` to obtain
+   temporary credentials when `RoleARN` is set.
+3. Clones the request, sets `X-Amz-Access-Token`, default `User-Agent`
+   (`amazon-sp-go/1.0.0`), and default `Accept: application/json` when absent.
+4. Signs the request with SigV4 for service `execute-api` in the configured
+   region's signing region, covering `host`, `x-amz-date`,
+   `x-amz-access-token`, `x-amz-security-token`, and `content-type` (when
+   present).
+5. Sends the request through the configured HTTP client.
+
+The transport implements the generated clients' `HttpRequestDoer` interface, so
+it can be passed to standalone generated clients with
+`api/<package>.WithHTTPClient(transport)`.
+
+## Login with Amazon (LWA)
+
+LWA credentials use `ClientID`, `ClientSecret`, and either:
+
+- **Refresh-token flow** — set `RefreshToken`:
+  `grant_type=refresh_token`.
+- **Grantless flow** — leave `RefreshToken` empty and set `Scopes`:
+  `grant_type=client_credentials` with scopes space-joined in one token request.
+
+Grantless operations such as Notifications can omit `RefreshToken` and set
+`Scopes`:
+
+```go
+client, err := spapi.NewClient(spapi.Config{
+	ClientID:        os.Getenv("SPAPI_CLIENT_ID"),
+	ClientSecret:    os.Getenv("SPAPI_CLIENT_SECRET"),
+	Scopes:          []string{"sellingpartnerapi::notifications"},
+	AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
+	SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+})
+```
+
+The LWA token endpoint defaults to `https://api.amazon.com/auth/o2/token` and
+can be overridden with `Config.TokenURL` or `WithTokenURL`. Auth requests use a
+30-second timeout.
+
+## AWS credentials and STS AssumeRole
+
+- When `RoleARN` is empty, requests are signed directly with `AccessKeyID`,
+  `SecretAccessKey`, and optional `SessionToken`.
+- When `RoleARN` is set, the transport calls AWS STS `AssumeRole` with your
+  `AccessKeyID` / `SecretAccessKey` (and optional `SessionToken`) to obtain
+  temporary signing credentials for the seller's role. It sends `RoleArn`,
+  `RoleSessionName`, `DurationSeconds=3600`, and optional `ExternalId`.
+
+STS defaults to `https://sts.amazonaws.com` and can be overridden with
+`Config.STSEndpoint` or `WithSTSEndpoint`. `RoleSessionName` defaults to
+`amazon-sp-go`. STS signing uses `us-east-1` and service `sts`.
+
+## Token and credential caching
+
+LWA tokens and STS credentials are cached and refreshed automatically before
+they expire:
+
+- LWA tokens use a 2-minute expiry margin (or a quarter of the TTL when the TTL
+  is 8 minutes or less). A zero TTL defaults to one hour.
+- STS credentials are refreshed within the 5-minute expiry margin before their
+  `Expiration` (or one hour after issuance if STS omits an expiration).
+- Token and credential caches are protected by mutexes, so a `Transport` is safe
+  for concurrent use.
+
+## Regions and endpoints
+
+| Region | Constant | Signing region | Production endpoint |
+| --- | --- | --- | --- |
+| North America | `spapi.RegionNA` | `us-east-1` | `https://sellingpartnerapi-na.amazon.com` |
+| Europe | `spapi.RegionEU` | `eu-west-1` | `https://sellingpartnerapi-eu.amazon.com` |
+| Far East | `spapi.RegionFE` | `us-west-2` | `https://sellingpartnerapi-fe.amazon.com` |
+
+An empty `Region` defaults to `RegionNA`; matching is case-insensitive and
+trimmed. Set `Sandbox: true` (or `WithSandbox(true)`) to use regional sandbox
+hosts (`sandbox.<host>`).
+
+`Config.EndpointOverride` / `WithEndpointOverride` replaces the computed SP-API
+endpoint for generated clients, which is useful for tests, local mocks,
+proxies, or custom VPC endpoints. LWA and STS still use `TokenURL` and
+`STSEndpoint`.
+
+## Auth errors
+
+Authentication failures return `*spapi.AuthError`, which wraps `*spapi.Error`
+with `Message`, `Status`, `Code`, and `RequestID` when available. LWA and STS
+responses expose request IDs from `x-amzn-requestid` or `x-amz-request-id`
+(and STS XML `RequestId`).

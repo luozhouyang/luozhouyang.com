@@ -1,0 +1,69 @@
+---
+title: Client configuration
+description: Every etsy-go Config field, default, and request header behavior.
+sidebar:
+  order: 3
+---
+
+## Config
+
+```go
+type Config struct {
+	APIKey      string               // required, sent as x-api-key
+	AccessToken string               // static OAuth bearer token (optional)
+	TokenSource oauth2.TokenSource   // optional, takes precedence over AccessToken
+	BaseURL     string               // optional, defaults to https://openapi.etsy.com
+	HTTPClient  *http.Client         // optional, defaults to a 30s timeout client
+	UserAgent   string               // optional
+}
+```
+
+| Field | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `APIKey` | Yes | — | Trimmed; sent as the `x-api-key` header. `NewClient` returns an error when empty. |
+| `AccessToken` | No | — | Static OAuth 2.0 bearer token. Ignored when `TokenSource` is set. |
+| `TokenSource` | No | — | Supplies and refreshes OAuth tokens. Use `OAuthConfig.TokenSource` to build one. |
+| `BaseURL` | No | `https://openapi.etsy.com` | Host only; generated operation paths already include `/v3/application`. Trailing slashes are trimmed. |
+| `HTTPClient` | No | `&http.Client{Timeout: 30s}` | Used for generated API requests. |
+| `UserAgent` | No | — | Sent as `User-Agent` when non-empty. |
+
+## Constants
+
+| Constant | Value |
+| --- | --- |
+| `DefaultBaseURL` | `https://openapi.etsy.com` |
+| `DefaultHTTPTimeout` | `30s` |
+
+## Request headers
+
+For every generated API request, `NewClient` installs a request editor that
+sets:
+
+- `Accept: application/json`
+- `x-api-key: <APIKey>`
+- `User-Agent: <UserAgent>` when configured
+- `Authorization: <tokenType> <accessToken>` when a token is available
+
+If `TokenSource` is nil and `AccessToken` is non-empty, the client wraps the
+static token in an `oauth2.StaticTokenSource` with token type `Bearer`. With
+neither, public endpoints are called without an `Authorization` header.
+
+If the token source returns an error, the request fails with a wrapped
+`etsy: get access token: ...` error before it is sent.
+
+## Inspect the resolved base URL
+
+```go
+client, err := etsy.NewClient(etsy.Config{APIKey: key})
+if err != nil {
+	panic(err)
+}
+fmt.Println(client.BaseURL()) // https://openapi.etsy.com
+```
+
+## Testing and proxies
+
+`Config.BaseURL` lets you point generated operations at a local test server or
+proxy; `Config.HTTPClient` lets you supply a custom transport, timeout, or
+instrumented client. The SDK's own tests use `net/http/httptest` and make no
+live Etsy network calls.

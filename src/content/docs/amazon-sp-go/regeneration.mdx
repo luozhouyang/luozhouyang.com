@@ -1,0 +1,79 @@
+---
+title: Code generation
+description: Regenerate amazon-sp-go's API packages and client registry from the official Amazon SP-API models.
+sidebar:
+  order: 6
+---
+
+Each model in the upstream
+[`amzn/selling-partner-api-models`](https://github.com/amzn/selling-partner-api-models)
+repository becomes `api/<package>/<package>.gen.go`. Package names are derived
+from the model filename and include the version suffix where the model has one.
+The root `clients_gen.go` attaches one `*ClientWithResponses` per model to the
+root client as a promoted field.
+
+Raw Swagger JSON is **not committed** to the repository and is not shipped in
+the Go module. Generation happens in a temporary directory.
+
+## Regenerate
+
+```sh
+# Downloads a fresh clone of amzn/selling-partner-api-models to a temp dir:
+./scripts/generate.sh
+
+# Or use a local checkout:
+SPAPI_MODELS_DIR=/path/to/selling-partner-api-models ./scripts/generate.sh
+```
+
+`scripts/generate.sh` runs `scripts/generate.py`, which converts each Swagger 2.0
+model to OpenAPI 3.0 in a temporary directory and invokes `oapi-codegen`
+(pinned to `v2.9.0` by default; override with `OAPI_CODEGEN_VERSION`). The
+generated tree is committed (`api/*` and `clients_gen.go`).
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `SPAPI_MODELS_DIR` | Use a local `selling-partner-api-models` checkout instead of cloning. |
+| `SPAPI_MODELS_REPO` | Override the upstream repository URL. |
+| `SPAPI_MODELS_REF` | Override the upstream ref (default `main`). |
+| `OAPI_CODEGEN_VERSION` | Pin `oapi-codegen` (default `v2.9.0`). |
+
+## `generate.py` options
+
+| Flag | Purpose |
+| --- | --- |
+| `--models-dir` | Path to the upstream `models/` directory. |
+| `--repo-root` | Repository root to write generated files (defaults to the repo root). |
+| `--revision` | Upstream model repository revision label recorded in generated headers. |
+| `--oapi-codegen-version` | Version of `oapi-codegen` to run. |
+| `--jobs` | Parallel conversion jobs (defaults to `min(8, CPU count)`). |
+
+## Deterministic upstream quirks handling
+
+Two upstream quirks are handled deterministically during conversion:
+
+- Duplicate `operationId` values in a model (for example `linkCarrierAccount`
+  on PUT and POST in Shipping v2) get an HTTP-method suffix on the later
+  operation.
+- Component type names that collide with operation-generated type names are
+  given an `x-go-name` suffix (`Payload`) in the converted temporary spec.
+
+## Testing
+
+```sh
+go test ./...
+go test -race .
+go vet ./...
+```
+
+The root tests cover configuration validation, regional endpoints, SigV4
+signing, LWA refresh-token and grantless flows, STS AssumeRole caching/refresh,
+auth error mapping, and an end-to-end typed Orders call through a mock SP-API
+server.
+
+## License
+
+Apache License 2.0. Generated API packages are derived from the Amazon Selling
+Partner API Models repository, also licensed under Apache-2.0. See `LICENSE` and
+`NOTICE` in the repository.

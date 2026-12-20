@@ -1,0 +1,76 @@
+---
+title: Pagination
+description: Walk paginated anyapi-go SKUs with item and whole-page iterators.
+sidebar:
+  order: 4
+---
+
+Paginated SKUs expose an `Iter<Action>` method returning
+`*anyapi.Paginator[Item, Data]`.
+
+## Iterate items
+
+```go
+iter := client.Appstore.IterReviews(ctx, anyapi.AppstoreReviewsInput{AppID: "310633997"})
+for {
+	item, ok, err := iter.Next(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		break
+	}
+	fmt.Println(item)
+}
+```
+
+`Next` returns the next flattened item across pages and reports `ok == false`
+when iteration is complete. It fetches the next page with the returned cursor
+when the current page is exhausted.
+
+## Collect all items
+
+```go
+items, err := client.Appstore.IterReviews(ctx, input, anyapi.WithMaxItems(100)).All(ctx)
+```
+
+`All` drains the paginator and returns every yielded item. `WithMaxItems` caps
+the total number of items yielded client-side across all pages; it is not sent
+as the wire `max_items` query parameter.
+
+## Walk whole pages
+
+Use `Pages()` for an independent whole-page walk. Each page carries its own
+`CostUSD`:
+
+```go
+pages := client.Appstore.IterReviews(ctx, input).Pages()
+for {
+	page, ok, err := pages.Next(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		break
+	}
+	fmt.Println(page.CostUSD, len(page.Output.Data.Items))
+}
+```
+
+`Pages()` returns a fresh `*PageIterator[Data]` starting from page 1, so it does
+not share iteration state with the item paginator. `PageIterator.Next` returns
+`*RunResult[Data]` for each page.
+
+## Concurrency and idempotency
+
+- A `Paginator` is intentionally **not safe for concurrent use**. Call `Pages()`
+  for a fresh independent page walk.
+- Explicit idempotency keys are derived per page: `key-p1`, `key-p2`, and so on.
+  Each derived key is validated and fits within the 255-byte key limit.
+
+## Input handling
+
+The paginator marshals the input as a JSON object and adds the `cursor` field
+for later pages. `WithMaxItems` is removed from the wire request options for the
+underlying SKU call; it only caps items yielded by the iterator. Invalid options
+are returned by `Next` or `All` as an `*anyapi.AnyAPIError`.

@@ -1,0 +1,127 @@
+---
+title: Provider namespaces
+description: All 107 AnyAPI platform namespaces in anyapi-go with their typed SKU methods and pagination iterators.
+sidebar:
+  order: 7
+---
+
+Every platform namespace is a promoted field on `anyapi.Client`, such as
+`client.Ahrefs` or `client.Google`. The table lists each namespace's typed SKU
+methods (622 total) and pagination iterators (171 total). Each method takes a
+typed `<Namespace><Method>Input` struct and returns
+`*anyapi.RunResult[<Namespace><Method>Data]`; iterator methods return
+`*anyapi.Paginator[<Namespace><IterMethod>Item, <Namespace><IterMethod>Data]`.
+
+For any SKU not listed here or when you want raw JSON, call `client.Run(ctx,
+"<slug>", input)`. Use `client.Catalog` or `client.Search` to discover SKU
+slugs and pricing at runtime.
+
+| Namespace | Client field | Typed methods | Iterators |
+| --- | --- | --- | --- |
+| **Ahrefs** | `client.Ahrefs` | `Backlinks`, `KeywordIdeas`, `Keywords`, `Overview`, `Traffic` | — |
+| **Airbnb** | `client.Airbnb` | `Search` | — |
+| **Alibaba** | `client.Alibaba` | `Search` | — |
+| **Alibaba1688** | `client.Alibaba1688` | `Product`, `Search` | — |
+| **Aliexpress** | `client.Aliexpress` | `Product`, `Reviews`, `Search`, `Store` | — |
+| **Amazon** | `client.Amazon` | `ASINs`, `Bestsellers`, `Deals`, `Offers`, `Product`, `Reviews`, `Search`, `Seller`, `SellerProducts` | — |
+| **Appstore** | `client.Appstore` | `App`, `Reviews`, `Search` | `IterReviews` |
+| **Asos** | `client.Asos` | `Product`, `Search` | — |
+| **Baidu** | `client.Baidu` | `Search` | — |
+| **Bestbuy** | `client.Bestbuy` | `Product`, `Reviews`, `Search` | — |
+| **Bilibili** | `client.Bilibili` | `Profile`, `Search`, `UserVideos`, `Video`, `VideoComments` | `IterSearch`, `IterUserVideos`, `IterVideoComments` |
+| **Bing** | `client.Bing` | `Copilot`, `Search` | — |
+| **Bluesky** | `client.Bluesky` | `FeedPosts`, `Followers`, `Following`, `Post`, `PostLikes`, `PostQuotes`, `PostReplies`, `PostReposts`, `Profile`, `Search`, `SearchUsers`, `UserPosts` | `IterFeedPosts`, `IterFollowers`, `IterFollowing`, `IterPostLikes`, `IterPostQuotes`, `IterPostReposts`, `IterSearch`, `IterSearchUsers`, `IterUserPosts` |
+| **Booking** | `client.Booking` | `Search` | — |
+| **Brave** | `client.Brave` | `Search` | — |
+| **Capterra** | `client.Capterra` | `Reviews` | — |
+| **Cards** | `client.Cards` | `GradedCert`, `Population`, `PopulationSearch` | — |
+| **Chatgpt** | `client.Chatgpt` | `Search` | — |
+| **Coinmarketcap** | `client.Coinmarketcap` | `Listings` | — |
+| **CompanyEnrichment** | `client.CompanyEnrichment` | `Aviato`, `AviatoFinancials`, `AviatoFounders`, `AviatoFundingRounds`, `AviatoSocialMetrics`, `AviatoWebTraffic`, `Crustdata`, `Datalegion`, `Lusha`, `Peopledatalabs`, `Prospeo` | — |
+| **CompanyIdentify** | `client.CompanyIdentify` | `CrustdataV3` | — |
+| **CompanySearch** | `client.CompanySearch` | `AiArk`, `Aviato`, `Crustdata`, `CrustdataV3`, `Fullenrich`, `Peopledatalabs`, `Prospeo`, `Quickenrich`, `Theirstack` | `IterCrustdata`, `IterCrustdataV3`, `IterFullenrich` |
+| **Congress** | `client.Congress` | `Trades` | — |
+| **ContactEnrichment** | `client.ContactEnrichment` | `Aviato`, `CrustdataV3` | — |
+| **Douyin** | `client.Douyin` | `AudienceDemographics`, `CommentReplies`, `HashtagVideos`, `Profile`, `SearchUsers`, `SearchVideos`, `TrendingVideos`, `UserPosts`, `Video`, `VideoComments` | — |
+| **Duckduckgo** | `client.Duckduckgo` | `Search` | — |
+| **Ebay** | `client.Ebay` | `AcceptedOffers`, `Product`, `ProductFull`, `ProductReviews`, `Search`, `Seller`, `SellerFeedback`, `SellerListings`, `SoldListings`, `SoldListingsThin` | `IterProductReviews`, `IterSellerFeedback` |
+| **Email** | `client.Email` | `Find`, `Verify` | — |
+| **EmailFinding** | `client.EmailFinding` | `Dropleads`, `HunterCount`, `HunterDomain`, `Icypeas`, `Quickenrich`, `Zerobounce`, `ZerobounceDomain` | — |
+| **EmailVerification** | `client.EmailVerification` | `Allegrow`, `Bounceban`, `Icypeas`, `Zerobounce`, `ZerobounceActivity` | — |
+| **Etsy** | `client.Etsy` | `CategoryListings`, `Product`, `Search`, `Shop`, `ShopListings`, `ShopReviews` | `IterShopReviews` |
+| **Facebook** | `client.Facebook` | `AdDetails`, `AdDetailsFull`, `AdTranscript`, `AdsSearch`, `CommentReplies`, `CompanyAds`, `EventDetails`, `Events`, `EventsSearch`, `Followers`, `GroupPosts`, `Marketplace`, `MarketplaceItem`, `MarketplaceLocationSearch`, `PageContact`, `PageLookup`, `PageReviews`, `Photos`, `Post`, `PostComments`, `PostTranscript`, `Profile`, `ProfileEvents`, `ProfilePosts`, `ProfileReels`, `SearchCompanies`, `SearchPages`, `SearchPosts` | `IterAdsSearch`, `IterCommentReplies`, `IterCompanyAds`, `IterEvents`, `IterEventsSearch`, `IterGroupPosts`, `IterMarketplace`, `IterPhotos`, `IterPostComments`, `IterProfileEvents`, `IterProfilePosts`, `IterProfileReels` |
+| **Fiverr** | `client.Fiverr` | `Search` | — |
+| **G2** | `client.G2` | `Alternatives`, `Category`, `Compare`, `Product`, `Reviews`, `Vendor` | `IterCategory` |
+| **Gemini** | `client.Gemini` | `Search` | — |
+| **Github** | `client.Github` | `IssueComments`, `Repository`, `RepositoryContributors`, `RepositoryForks`, `RepositoryIssues`, `RepositoryReadme`, `RepositoryReleases`, `SearchIssues`, `TrendingDevelopers`, `TrendingRepositories`, `User`, `UserActivity`, `UserContributions`, `UserFollowers`, `UserFollowing`, `UserPullRequests`, `UserRepositories` | `IterIssueComments`, `IterUserActivity`, `IterUserFollowers`, `IterUserFollowing`, `IterUserPullRequests`, `IterUserRepositories` |
+| **Glassdoor** | `client.Glassdoor` | `Company`, `Interviews`, `Jobs`, `Reviews`, `Salaries`, `SearchCompanies` | `IterInterviews`, `IterReviews`, `IterSalaries`, `IterSearchCompanies` |
+| **Google** | `client.Google` | `AiMode`, `AiOverview`, `AiOverviewPreview`, `Autocomplete`, `Events`, `Images`, `Job`, `Jobs`, `Lens`, `LocalServices`, `News`, `Patents`, `ResolveLinks`, `Scholar`, `Search`, `Search100`, `Trends`, `TrendsRegions`, `Videos` | `IterJobs` |
+| **GoogleAds** | `client.GoogleAds` | `AdDetails`, `AdvertiserSearch`, `CompanyAds`, `Search` | `IterCompanyAds` |
+| **GoogleFinance** | `client.GoogleFinance` | `Quote` | — |
+| **GoogleFlights** | `client.GoogleFlights` | `Calendar`, `Search` | — |
+| **GoogleHotels** | `client.GoogleHotels` | `Details`, `Search` | — |
+| **GoogleShopping** | `client.GoogleShopping` | `Search` | — |
+| **Hackernews** | `client.Hackernews` | `Profile`, `Search`, `Story`, `StoryComments` | — |
+| **Ikea** | `client.Ikea` | `Search` | — |
+| **Indeed** | `client.Indeed` | `Company`, `CompanyReviews`, `Job`, `Jobs`, `Salaries` | `IterCompanyReviews` |
+| **Instagram** | `client.Instagram` | `AccountAbout`, `AudioReels`, `BasicProfile`, `CommentLikers`, `CommentReplies`, `Embed`, `FindHashtags`, `Followers`, `Following`, `HashtagAnalytics`, `HashtagRecentPosts`, `HashtagTopPosts`, `HighlightDetail`, `LocationDetails`, `LocationPosts`, `MediaTranscript`, `Post`, `PostComments`, `PostLikers`, `Profile`, `ProfileContact`, `ReelTranscript`, `ReelsSearch`, `Search`, `SearchAudio`, `SearchFollowers`, `SearchFollowing`, `SearchHashtag`, `SearchLocations`, `SearchProfiles`, `SearchProfilesContact`, `ShopAbout`, `SimilarProfiles`, `StoriesFull`, `StoriesThin`, `Story`, `SuggestedProfiles`, `TaggedPosts`, `TrendingReels`, `UserHighlights`, `UserPosts`, `UserReels`, `UserReelsLoggedIn`, `UserReposts`, `WebReelsSearch` | `IterAudioReels`, `IterCommentLikers`, `IterCommentReplies`, `IterFollowers`, `IterFollowing`, `IterHashtagRecentPosts`, `IterHashtagTopPosts`, `IterLocationPosts`, `IterPostComments`, `IterReelsSearch`, `IterSearchHashtag`, `IterSearchProfiles`, `IterSearchProfilesContact`, `IterTaggedPosts`, `IterUserPosts`, `IterUserReels`, `IterUserReelsLoggedIn`, `IterUserReposts` |
+| **JobSearch** | `client.JobSearch` | `Theirstack` | — |
+| **Levels** | `client.Levels` | `Jobs` | — |
+| **Linkedin** | `client.Linkedin` | `Ad`, `Ads`, `AdsSearch`, `Article`, `CommentReactions`, `CommentReplies`, `Company`, `CompanyEmployees`, `CompanyPosts`, `CompanyPostsThin`, `CompanyThin`, `Email`, `Group`, `GroupPosts`, `Job`, `Jobs`, `JobsThin`, `Post`, `PostComments`, `PostReactions`, `PostTranscript`, `Profile`, `ProfileComments`, `ProfilePostsFull`, `ProfilePostsThin`, `ProfileReactions`, `ProfileThin`, `SearchAccounts`, `SearchCompanies`, `SearchGroups`, `SearchLeads`, `SearchPosts`, `SearchPostsFull`, `SearchProfiles`, `SearchProfilesEmail`, `SearchProfilesThin`, `SearchServices`, `WebSearchPosts` | `IterAdsSearch`, `IterJobs`, `IterJobsThin`, `IterProfilePostsFull`, `IterProfilePostsThin`, `IterSearchPosts`, `IterSearchProfilesThin`, `IterWebSearchPosts` |
+| **Linktree** | `client.Linktree` | `Profile` | — |
+| **Maps** | `client.Maps` | `Contacts`, `Directions`, `Place`, `Posts`, `Reviews`, `Search`, `SearchNearby` | `IterPosts`, `IterSearchNearby` |
+| **Mercari** | `client.Mercari` | `Product`, `Search`, `SoldListings` | `IterSearch`, `IterSoldListings` |
+| **MobilePhone** | `client.MobilePhone` | `AiArk`, `Leadmagic` | — |
+| **Naver** | `client.Naver` | `BlogSearch`, `News`, `Search` | `IterBlogSearch` |
+| **Nextdoor** | `client.Nextdoor` | `Business`, `Search` | — |
+| **PeopleSearch** | `client.PeopleSearch` | `AiArk`, `Aviato`, `AviatoCompanyEmployees`, `Crustdata`, `CrustdataV3`, `Fullenrich`, `Lusha`, `Peopledatalabs`, `Prospeo`, `Quickenrich`, `QuickenrichCompany` | `IterFullenrich` |
+| **Perplexity** | `client.Perplexity` | `Search` | — |
+| **Person** | `client.Person` | `SkipTrace` | — |
+| **PersonEnrichment** | `client.PersonEnrichment` | `Aviato`, `Bettercontact`, `CrustdataV3`, `Datalegion`, `FullenrichBulk`, `FullenrichReverseEmail`, `Lusha`, `Peopledatalabs`, `Prospeo`, `Quickenrich` | — |
+| **Pexels** | `client.Pexels` | `SearchPhotos` | — |
+| **Pinterest** | `client.Pinterest` | `Pin`, `Search` | `IterSearch` |
+| **Playstore** | `client.Playstore` | `App`, `PublisherApps`, `Reviews`, `Search` | `IterPublisherApps` |
+| **Polymarket** | `client.Polymarket` | `Markets` | — |
+| **PropertyRecords** | `client.PropertyRecords` | `Enformion` | — |
+| **Realtor** | `client.Realtor` | `Search` | — |
+| **Reddit** | `client.Reddit` | `Avatar`, `Comment`, `CommentReplies`, `PopularPosts`, `Post`, `PostComments`, `PostTranscript`, `Profile`, `Search`, `SearchComments`, `SearchUsers`, `SubredditDetails`, `SubredditPosts`, `SubredditRules`, `SubredditSearch`, `TrendingPosts`, `TrendingSearches`, `UserComments`, `UserPosts` | `IterCommentReplies`, `IterPopularPosts`, `IterPostComments`, `IterSearch`, `IterSearchComments`, `IterSearchUsers`, `IterSubredditPosts`, `IterSubredditSearch`, `IterUserComments`, `IterUserPosts` |
+| **Redfin** | `client.Redfin` | `Property`, `Search` | — |
+| **Rednote** | `client.Rednote` | `Note`, `NoteComments`, `Profile`, `Search`, `SearchUsers`, `UserNotes` | `IterNoteComments`, `IterSearch`, `IterSearchUsers`, `IterUserNotes` |
+| **SEO** | `client.SEO` | `BacklinkAnchors`, `BacklinkCompetitors`, `Backlinks`, `BacklinksSummary`, `CompetitorsDomain`, `DomainIntersection`, `DomainPages`, `DomainRankOverview`, `DomainTechnologies`, `DomainsByTechnology`, `KeywordDifficulty`, `KeywordIdeas`, `KeywordOverview`, `KeywordSuggestions`, `LlmMentions`, `LlmTopBrands`, `LlmTopDomains`, `LlmTopPages`, `LocalPack`, `RankedKeywords`, `ReferringDomains`, `RelatedKeywords`, `SearchIntent`, `SearchVolume`, `TopPages` | `IterDomainsByTechnology` |
+| **Samsclub** | `client.Samsclub` | `Product`, `Search` | — |
+| **Sec** | `client.Sec` | `Filings` | — |
+| **Semrush** | `client.Semrush` | `Keywords`, `Overview` | — |
+| **Shein** | `client.Shein` | `Product`, `Search` | — |
+| **Shopify** | `client.Shopify` | `Product`, `Products`, `Search`, `Store` | — |
+| **Similarweb** | `client.Similarweb` | `Overview`, `SimilarSites` | — |
+| **Slickdeals** | `client.Slickdeals` | `Deal`, `Search` | — |
+| **Snapchat** | `client.Snapchat` | `Profile`, `Spotlight` | — |
+| **Social** | `client.Social` | `Finder` | — |
+| **Spotify** | `client.Spotify` | `Album`, `Artist`, `PlayCount`, `Podcast`, `PodcastEpisodes`, `Search`, `Track` | `IterPodcastEpisodes` |
+| **Substack** | `client.Substack` | `Posts` | — |
+| **Target** | `client.Target` | `Product`, `Reviews`, `Search` | — |
+| **Technographics** | `client.Technographics` | `Theirstack` | — |
+| **Telegram** | `client.Telegram` | `Channel`, `ChannelPosts`, `ChannelSearch`, `Group`, `Post`, `PostComments`, `Search` | `IterChannelPosts`, `IterChannelSearch`, `IterPostComments`, `IterSearch` |
+| **Temu** | `client.Temu` | `Product`, `Search` | — |
+| **Threads** | `client.Threads` | `Post`, `Profile`, `Search`, `SearchUsers`, `UserPosts` | `IterSearch`, `IterUserPosts` |
+| **Tiktok** | `client.Tiktok` | `AdLibraryAd`, `AdLibrarySearch`, `AdTransparencySearch`, `AudienceDemographics`, `CommentReplies`, `Followers`, `Following`, `HashtagVideos`, `Live`, `Photos`, `PlaylistVideos`, `Profile`, `ProfileContact`, `ProfilePlaylists`, `ProfileRegion`, `ProfileReposts`, `ProfileVideos`, `SearchHashtag`, `SearchKeyword`, `SearchPhotos`, `SearchSuggestions`, `SearchTop`, `SearchUsers`, `Song`, `SongVideos`, `TopAdsSearch`, `TrendingFeed`, `TrendingHashtags`, `UserStories`, `Video`, `VideoAnalytics`, `VideoComments`, `VideoDownload`, `VideoTranscript`, `VideoTranscriptFull` | `IterAdLibrarySearch`, `IterAdTransparencySearch`, `IterCommentReplies`, `IterFollowers`, `IterFollowing`, `IterHashtagVideos`, `IterPlaylistVideos`, `IterProfilePlaylists`, `IterProfileReposts`, `IterProfileVideos`, `IterSearchHashtag`, `IterSearchKeyword`, `IterSearchPhotos`, `IterSearchTop`, `IterSearchUsers`, `IterSongVideos`, `IterVideoComments` |
+| **TiktokShop** | `client.TiktokShop` | `Categories`, `Creator`, `Product`, `ProductAffiliates`, `ProductReviews`, `Search`, `SearchAffiliates`, `SearchSuggestions`, `ShopProducts`, `SimilarAffiliates`, `UserShowcase` | `IterShopProducts`, `IterUserShowcase` |
+| **Tripadvisor** | `client.Tripadvisor` | `Reviews`, `Search` | `IterReviews` |
+| **Trustpilot** | `client.Trustpilot` | `Company`, `Reviews`, `Search` | — |
+| **Truthsocial** | `client.Truthsocial` | `Post`, `Profile`, `UserPosts` | `IterUserPosts` |
+| **Twitch** | `client.Twitch` | `ChannelVideos` | — |
+| **Twitter** | `client.Twitter` | `AccountStatus`, `Affiliates`, `Article`, `Community`, `CommunityMedia`, `CommunityMembers`, `CommunityModerators`, `CommunityNotes`, `CommunityTweets`, `FollowRelationship`, `FollowerIDs`, `Followers`, `Following`, `FollowingIDs`, `Hashflags`, `HiddenReplies`, `Highlights`, `Job`, `List`, `ListFollowers`, `ListMembers`, `ListTweets`, `LiveStatus`, `Place`, `Places`, `Profile`, `ProfileAbout`, `Quotes`, `Replies`, `Retweeters`, `Search`, `SearchCommunities`, `SearchLists`, `SearchUsers`, `SimilarAccounts`, `Space`, `Thread`, `TrendLocations`, `Trends`, `Tweet`, `TweetTranscript`, `UserArticles`, `UserLists`, `UserMedia`, `UserPosts`, `UserReplies`, `UserReposts`, `UserSubscriptions`, `UserTweets` | `IterAffiliates`, `IterCommunityMedia`, `IterCommunityMembers`, `IterCommunityModerators`, `IterFollowerIDs`, `IterFollowers`, `IterFollowing`, `IterFollowingIDs`, `IterHiddenReplies`, `IterHighlights`, `IterListFollowers`, `IterListMembers`, `IterListTweets`, `IterQuotes`, `IterReplies`, `IterRetweeters`, `IterSearch`, `IterSearchCommunities`, `IterSearchLists`, `IterSearchUsers`, `IterUserArticles`, `IterUserLists`, `IterUserMedia`, `IterUserPosts`, `IterUserReplies`, `IterUserReposts`, `IterUserSubscriptions`, `IterUserTweets` |
+| **Unsplash** | `client.Unsplash` | `SearchPhotos` | — |
+| **Upwork** | `client.Upwork` | `Jobs` | — |
+| **Vrbo** | `client.Vrbo` | `Listing`, `Search` | — |
+| **Walmart** | `client.Walmart` | `Product`, `Reviews`, `Search`, `Seller`, `SellerProducts`, `Store` | `IterSellerProducts` |
+| **Web** | `client.Web` | `Crawl`, `Map`, `Scrape`, `Screenshot` | — |
+| **Wechat** | `client.Wechat` | `AccountArticles`, `Article`, `ArticleStats`, `Search` | `IterAccountArticles`, `IterSearch` |
+| **Weibo** | `client.Weibo` | `HotSearch`, `Post`, `PostComments`, `Profile`, `Search`, `UserPosts` | `IterPostComments`, `IterUserPosts` |
+| **Workday** | `client.Workday` | `Job`, `Jobs` | `IterJobs` |
+| **YahooFinance** | `client.YahooFinance` | `Quote` | — |
+| **Yandex** | `client.Yandex` | `ReverseImage` | — |
+| **Yelp** | `client.Yelp` | `Business`, `Reviews`, `Search` | `IterReviews` |
+| **Youtube** | `client.Youtube` | `Channel`, `ChannelCommunityPosts`, `ChannelContact`, `ChannelLives`, `ChannelPlaylists`, `ChannelPublicEmail`, `ChannelSearch`, `ChannelShorts`, `ChannelVideos`, `CommentReplies`, `CommunityPost`, `CommunityPostComments`, `Playlist`, `RelatedVideos`, `Search`, `SearchChannels`, `SearchHashtag`, `SearchShorts`, `SearchSuggestions`, `TrendingShorts`, `Video`, `VideoComments`, `VideoDownload`, `VideoSponsors`, `VideoTranscript`, `VideoTranscriptFull` | `IterChannelCommunityPosts`, `IterChannelLives`, `IterChannelPlaylists`, `IterChannelSearch`, `IterChannelShorts`, `IterChannelVideos`, `IterCommunityPostComments`, `IterPlaylist`, `IterRelatedVideos`, `IterSearch`, `IterSearchChannels`, `IterSearchHashtag`, `IterSearchShorts`, `IterVideoComments` |
+| **Zhihu** | `client.Zhihu` | `Answer`, `Profile`, `Question`, `QuestionAnswers`, `SearchArticles` | — |
+| **Zillow** | `client.Zillow` | `Agent`, `Property`, `Search` | — |

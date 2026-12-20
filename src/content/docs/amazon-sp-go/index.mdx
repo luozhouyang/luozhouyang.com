@@ -1,0 +1,105 @@
+---
+title: amazon-sp-go
+description: Go SDK for the Amazon Selling Partner API (SP-API) with typed API packages and automatic LWA, STS AssumeRole, and SigV4 authentication.
+sidebar:
+  order: 0
+---
+
+`amazon-sp-go` is a Go SDK for the
+[Amazon Selling Partner API (SP-API)](https://developer-docs.amazon.com/sp-api/).
+
+- Generated from the official
+  [`amzn/selling-partner-api-models`](https://github.com/amzn/selling-partner-api-models)
+  Swagger models
+- **73 API packages** and **395 operations** covering Orders, Catalog, Feeds,
+  Reports, Finances, Listings, Fulfillment, Pricing, Sellers, Shipping, Vendor
+  APIs, and more
+- Typed request/response wrappers generated with `oapi-codegen`, including
+  per-status response payloads and headers
+- Authentication transport with Login with Amazon (LWA) refresh-token and
+  grantless flows, AWS STS `AssumeRole`, and AWS Signature Version 4 signing
+- Standard-library-only auth/signing; generated packages use the small
+  `oapi-codegen/runtime` dependency
+- Upstream Swagger JSON is never vendored; generation happens in a temporary
+  directory
+
+## Install
+
+```sh
+go get github.com/luozhouyang/amazon-sp-go@v1.0.0
+```
+
+Requires Go 1.26 or newer (matching `oapi-codegen/runtime`).
+
+## Quickstart
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	spapi "github.com/luozhouyang/amazon-sp-go"
+	"github.com/luozhouyang/amazon-sp-go/api/ordersv0"
+)
+
+func main() {
+	client, err := spapi.NewClient(spapi.Config{
+		ClientID:        os.Getenv("SPAPI_CLIENT_ID"),
+		ClientSecret:    os.Getenv("SPAPI_CLIENT_SECRET"),
+		RefreshToken:    os.Getenv("SPAPI_REFRESH_TOKEN"),
+		RoleARN:         os.Getenv("SPAPI_ROLE_ARN"),
+		AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
+		SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		Region:          spapi.RegionNA, // or RegionEU / RegionFE
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	createdAfter := "2026-01-01T00:00:00Z"
+	resp, err := client.OrdersV0.GetOrdersWithResponse(context.Background(), &ordersv0.GetOrdersParams{
+		MarketplaceIds: []string{"ATVPDKIKX0DER"},
+		CreatedAfter:   &createdAfter,
+	})
+	if err != nil {
+		panic(err)
+	}
+	if resp.JSON200 != nil && resp.JSON200.Payload != nil {
+		for _, order := range resp.JSON200.Payload.Orders {
+			fmt.Println(order.AmazonOrderID)
+		}
+		if resp.JSON200.Payload.NextToken != nil {
+			fmt.Println("next token:", *resp.JSON200.Payload.NextToken)
+		}
+		return
+	}
+	// Generated response types expose each documented error payload:
+	fmt.Println("status:", resp.HTTPResponse.StatusCode, "body:", string(resp.Body))
+}
+```
+
+## Documentation map
+
+<CardGrid>
+  <Card title="Quickstart" icon="ph:rocket" href="/amazon-sp-go/quickstart/">
+    Create a client, call a generated API package, and handle typed responses.
+  </Card>
+  <Card title="Authentication" icon="ph:key" href="/amazon-sp-go/authentication/">
+    LWA token exchange, STS AssumeRole, SigV4 signing, regions, sandbox, and caching.
+  </Card>
+  <Card title="Configuration" icon="ph:sliders-horizontal" href="/amazon-sp-go/configuration/">
+    Every `Config` field, functional option, default, and validation rule.
+  </Card>
+  <Card title="API packages" icon="ph:package" href="/amazon-sp-go/api-packages/">
+    All 73 generated API packages and their operations.
+  </Card>
+  <Card title="Responses and errors" icon="ph:warning" href="/amazon-sp-go/responses-and-errors/">
+    Typed response wrappers, per-status payloads, response headers, and SDK errors.
+  </Card>
+  <Card title="Code generation" icon="ph:code" href="/amazon-sp-go/regeneration/">
+    Regenerate the API packages from the official Amazon SP-API models.
+  </Card>
+</CardGrid>

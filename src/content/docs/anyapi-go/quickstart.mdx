@@ -1,0 +1,107 @@
+---
+title: Quickstart
+description: Install anyapi-go, create a client, call typed SKUs, and handle run results.
+sidebar:
+  order: 1
+---
+
+## Install
+
+```sh
+go get github.com/luozhouyang/anyapi-go@v1.0.0
+```
+
+Requires Go 1.22 or newer. The SDK has no third-party runtime dependencies.
+
+## Create a client
+
+```go
+client, err := anyapi.NewClient(anyapi.WithAPIKey(os.Getenv("ANYAPI_API_KEY")))
+if err != nil {
+	panic(err)
+}
+```
+
+When `WithAPIKey` is omitted, `NewClient` reads `ANYAPI_API_KEY` from the
+environment. If no key is available, it returns an `*anyapi.AnyAPIError`.
+
+## Call a typed SKU
+
+Each platform has a namespace field on the client. Every SKU has a typed input
+struct named `<Namespace><Method>Input`, and a typed method on the namespace:
+
+```go
+result, err := client.Ahrefs.Backlinks(context.Background(), anyapi.AhrefsBacklinksInput{
+	URL: "ahrefs.com",
+})
+if err != nil {
+	panic(err)
+}
+
+data, err := result.Unwrap()
+if err != nil {
+	// output.found was false — this is not an HTTP error.
+	panic(err)
+}
+for _, item := range data.Items {
+	fmt.Println(item.URLFrom)
+}
+fmt.Println("charged", result.CostUSD, "USD")
+```
+
+Method results are `*anyapi.RunResult[T]`, where `T` is the typed output data.
+The envelope also carries `Provider`, `CostUSD`, `Items`, `Replayed`, and
+`ResultID`.
+
+## Call any SKU by slug
+
+Use `Run` when you want raw JSON output or the slug is known at runtime:
+
+```go
+result, err := client.Run(ctx, "ahrefs.backlinks", map[string]any{"url": "ahrefs.com"})
+if err != nil {
+	panic(err)
+}
+raw, err := result.Unwrap() // json.RawMessage
+```
+
+`Run` works with any SKU slug. Typed methods are thin wrappers that call the
+same `/v1/run/{slug}` endpoint and decode the result into the generated data
+type.
+
+## Shape a call with options
+
+Per-call options apply to generated methods and to `Run`:
+
+```go
+result, err := client.Google.Search(ctx, anyapi.GoogleSearchInput{
+	Query: "cloudflare workers",
+	Num:   10,
+}, anyapi.WithFields("title", "link"), anyapi.WithMaxItems(5))
+```
+
+| Option | Effect |
+| --- | --- |
+| `WithFields("title", "link")` | Keep only the named keys on each result item. Dotted paths descend. Shrinks the response, not the cost. |
+| `WithMaxItems(n)` | Cap rows returned on the wire. On generated `Iter` methods it caps the total items yielded across all pages and is not sent as a query parameter. |
+| `WithSummary(true)` | Request a structural outline instead of full data. Does not change cost. |
+| `WithRequestTimeout(d)` | Override the client timeout for one call. |
+| `WithRequestMaxRetries(n)` | Override the client retry count for one call. |
+| `WithRequestMaxInProgressWait(d)` | Override the 409 `idempotency_in_progress` wait budget for one call. |
+| `WithIdempotencyKey(key)` | Override the generated `Idempotency-Key` header for one billed POST. |
+
+## Explore available APIs
+
+```go
+apis, err := client.Catalog(ctx, anyapi.WithCategory("search"))
+matches, err := client.Search(ctx, anyapi.SearchOptions{
+	Query:    "web search",
+	Platform: "google",
+	Limit:    10,
+})
+api, err := client.Describe(ctx, matches.Results[0].Slug)
+fmt.Println(api.Slug, api.Pricing.From.MaxUSD)
+```
+
+See [Discovery and account](/anyapi-go/discovery-and-account/) for the full helper
+reference.

@@ -1,0 +1,98 @@
+---
+title: Discovery and account
+description: Browse the AnyAPI catalog, search ranked APIs, describe a SKU, check balance, and bootstrap an agent key.
+sidebar:
+  order: 6
+---
+
+## Browse the catalog
+
+```go
+apis, err := client.Catalog(ctx)
+searchAPIs, err := client.Catalog(ctx, anyapi.WithCategory("search"))
+```
+
+`Catalog` returns `[]anyapi.CatalogEntry`. It never accepts a query; use
+`Search` for ranked search. `WithCategory` restricts the result to one category.
+
+## Ranked search
+
+```go
+matches, err := client.Search(ctx, anyapi.SearchOptions{
+	Query:    "web search",
+	Category: "",
+	Platform: "google",
+	Limit:    10,
+})
+```
+
+At least one of `Query`, `Category`, or `Platform` is required; otherwise
+`Search` returns `*anyapi.ErrSearchScope`. `Limit` must be non-negative when set
+and is omitted on the wire when zero.
+
+`Search` returns `*anyapi.CatalogSearchResults`:
+
+```go
+type CatalogSearchResults struct {
+	Results []CatalogSearchResult
+	Total   int64
+	Ranking string
+}
+```
+
+Each `CatalogSearchResult` includes `Slug`, `PlatformID`, `Name`, `Description`,
+`Category`, `Method`, `Path`, `Execution`, `Provider`, `Pricing`, `Relevance`,
+and optional highlight fields. `Search` accepts a query as ranked search;
+catalog browsing keeps the two separate.
+
+## Describe one API
+
+```go
+api, err := client.Describe(ctx, matches.Results[0].Slug)
+fmt.Println(api.Slug, api.Pricing.From.MaxUSD, api.Latency)
+```
+
+`Describe` returns one `*anyapi.CatalogEntry` with full catalog detail,
+including `InputSchema`, `OutputSchema`, pricing offers, lanes, and latency
+distribution when available.
+
+## Balance and profile
+
+```go
+balance, err := client.Balance(ctx)
+fmt.Println(balance.USD) // current wallet balance in USD
+
+profile, err := client.Me(ctx)
+fmt.Println(profile.ID, profile.Status, profile.OnboardingComplete)
+```
+
+- `Balance` returns `*anyapi.Balance` with `USD float64`.
+- `Me` returns `*anyapi.AccountProfile`, mapped to the customer-safe subset:
+  `ID`, `Email`, `Status`, `CreatedAt`, and `OnboardingComplete`.
+
+## Agent signup
+
+`AgentSignup` starts a trial key without an existing account and sends no auth
+header:
+
+```go
+signup, err := anyapi.AgentSignup(ctx, anyapi.AgentSignupOptions{
+	Label: "my-agent",
+})
+client, err := anyapi.NewClient(anyapi.WithAPIKey(signup.Secret))
+```
+
+`AgentSignupOptions` supports `BaseURL`, `HTTPClient`, `SponsorEmail`, and
+`Label`. The result carries `Secret` and `CapUSD`.
+
+## Discovery response safety
+
+Discovery responses are safety-scanned and projected by the SDK:
+
+- Fields containing `credit` in their key are rejected as malformed.
+- Fields named `provider` are rejected unless their value is exactly `AnyAPI`.
+- Known fields are type-checked, and numeric fields must be finite and
+  non-negative.
+
+A malformed discovery response returns an `*anyapi.AnyAPIError` from the client
+instead of exposing unexpected data.

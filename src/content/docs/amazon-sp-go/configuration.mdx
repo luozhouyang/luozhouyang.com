@@ -1,0 +1,118 @@
+---
+title: Configuration
+description: Every amazon-sp-go Config field, functional option, default, and validation rule.
+sidebar:
+  order: 3
+---
+
+## Config
+
+```go
+type Config struct {
+	ClientID     string
+	ClientSecret string
+	RefreshToken string
+	Scopes       []string
+
+	Region  Region
+	Sandbox bool
+
+	RoleARN         string
+	ExternalID      string
+	RoleSessionName string
+
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+
+	TokenURL         string
+	STSEndpoint      string
+	HTTPClient       *http.Client
+	EndpointOverride string
+}
+```
+
+| Field | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `ClientID`, `ClientSecret` | Yes | — | Login with Amazon application credentials. Trimmed; both must be non-empty. |
+| `RefreshToken` | One of `RefreshToken` or `Scopes` | — | Exchanged for an LWA access token with `grant_type=refresh_token`. |
+| `Scopes` | One of `RefreshToken` or `Scopes` | — | Enables grantless `client_credentials` when `RefreshToken` is empty. Blank scopes are dropped. |
+| `Region` | No | `RegionNA` | `RegionNA`, `RegionEU`, or `RegionFE`; case-insensitive and trimmed. Unknown values are rejected. |
+| `Sandbox` | No | `false` | Targets the regional sandbox host. |
+| `RoleARN` | No | — | Seller IAM role assumed via STS `AssumeRole`. When empty, AWS credentials sign requests directly. |
+| `ExternalID` | No | — | Optional `ExternalId` passed to STS `AssumeRole`. |
+| `RoleSessionName` | No | `amazon-sp-go` | STS `RoleSessionName`. Must not be empty when set via option. |
+| `AccessKeyID`, `SecretAccessKey` | Yes | — | Sign requests directly when `RoleARN` is empty, or authenticate the STS `AssumeRole` call when `RoleARN` is set. |
+| `SessionToken` | No | — | Optional session token for directly supplied temporary credentials. |
+| `TokenURL` | No | `https://api.amazon.com/auth/o2/token` | Override for the LWA token endpoint. |
+| `STSEndpoint` | No | `https://sts.amazonaws.com` | Override for the AWS STS endpoint. |
+| `HTTPClient` | No | `&http.Client{}` | Used for LWA, STS, and API requests. |
+| `EndpointOverride` | No | — | Replaces the computed SP-API regional endpoint for all generated clients. Trailing slashes are trimmed. LWA and STS are unchanged. |
+
+## Constants
+
+| Constant | Value |
+| --- | --- |
+| `Version` | `1.0.0` |
+| `DefaultTokenURL` | `https://api.amazon.com/auth/o2/token` |
+| `DefaultSTSEndpoint` | `https://sts.amazonaws.com` |
+| `DefaultRoleSessionName` | `amazon-sp-go` |
+
+## Functional options
+
+`NewClient(cfg, opts...)` and `NewTransport(cfg, opts...)` accept:
+
+| Option | Effect |
+| --- | --- |
+| `WithRegion(region)` | Sets and validates the SP-API region. |
+| `WithSandbox(enabled)` | Enables or disables regional sandbox endpoints. |
+| `WithHTTPClient(client)` | Overrides the HTTP client for LWA, STS, and API calls. Rejects nil. |
+| `WithTokenURL(url)` | Overrides the LWA token endpoint. Rejects empty values. |
+| `WithSTSEndpoint(url)` | Overrides the AWS STS endpoint. Rejects empty values. |
+| `WithExternalID(id)` | Sets the optional STS `ExternalId`. |
+| `WithRoleSessionName(name)` | Sets the STS `RoleSessionName`. Rejects empty values. |
+| `WithScopes(scopes...)` | Sets grantless LWA scopes (copied). |
+| `WithEndpointOverride(endpoint)` | Replaces the computed SP-API endpoint. Rejects empty values. |
+
+Options run in order after the base config is copied, so later options win.
+
+## Validation rules
+
+`NewTransport` (and therefore `NewClient`) validates the normalized config:
+
+- `ClientID` and `ClientSecret` are required.
+- `RefreshToken` or at least one non-empty grantless scope is required.
+- `AccessKeyID` and `SecretAccessKey` are required.
+- An unknown `Region` is rejected with the supported values in the error message.
+- Explicit option values that are empty/nil or malformed are rejected with a
+  configuration `*spapi.Error` before any request is made.
+
+Configuration errors are returned as `*spapi.Error` with `Status: 0`.
+
+## Endpoint helpers
+
+```go
+fmt.Println(spapi.Endpoint(spapi.RegionNA, false))
+// https://sellingpartnerapi-na.amazon.com
+fmt.Println(spapi.Endpoint(spapi.RegionEU, true))
+// https://sandbox.sellingpartnerapi-eu.amazon.com
+```
+
+`Endpoint` normalizes the region, returns an empty string for an unknown region,
+and prefixes `sandbox.` when `sandbox` is true.
+
+## Example with options
+
+```go
+client, err := spapi.NewClient(spapi.Config{
+	ClientID:        clientID,
+	ClientSecret:    clientSecret,
+	RefreshToken:    refreshToken,
+	AccessKeyID:     accessKeyID,
+	SecretAccessKey: secretAccessKey,
+},
+	spapi.WithRegion(spapi.RegionEU),
+	spapi.WithHTTPClient(customHTTPClient),
+	spapi.WithEndpointOverride("http://127.0.0.1:8080"),
+)
+```

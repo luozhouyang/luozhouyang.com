@@ -1,0 +1,59 @@
+---
+title: Code generation
+description: Regenerate anyapi-go's typed providers from the upstream AnyAPI OpenAPI and catalog snapshots.
+sidebar:
+  order: 8
+---
+
+Generated files (`generated_*.go`) are produced from the upstream
+`getanyapi-com/sdks` `openapi.json` and `catalog.json` snapshots. The raw JSON
+snapshots are intentionally not committed and are not shipped in the Go module.
+The code generator lives in its own nested Go module under `generator/`, which
+is excluded from the published root module.
+
+## Regenerate
+
+```sh
+cd generator
+go run . -out ..                        # fetch openapi.json + catalog.json from upstream main
+go run . -source /path/to/sdks -out ..  # or use local snapshots
+go run . -source /path/to/sdks -out .. -check
+```
+
+## Generator flags
+
+| Flag | Purpose |
+| --- | --- |
+| `-source DIR` | Local directory containing `openapi.json` and `catalog.json`. |
+| `-openapi PATH\|URL` | Explicit OpenAPI input; defaults to the upstream `main` snapshot. |
+| `-catalog PATH\|URL` | Explicit catalog input; defaults to the upstream `main` snapshot. |
+| `-out DIR` | Go module root to write `generated_*.go` (default `..`). |
+| `-revision LABEL` | Optional upstream revision recorded in generated headers. |
+| `-check` | Compare generated files to disk and fail on drift or stale generated files. |
+| `-ir-out FILE` | Write the extracted intermediate representation JSON for inspection. |
+
+## How generation works
+
+The generator reads `openapi.json` and `catalog.json` from
+`getanyapi-com/sdks` and:
+
+1. Extracts a normalized intermediate representation (IR) from the OpenAPI 3.1
+   schemas and catalog entries, matching the upstream SDK contract's naming,
+   pagination, envelope cracking, dash normalization, and staged-SKU rules.
+2. Emits typed Go input/data structs, platform namespaces, typed run methods,
+   and cursor-pagination iterators.
+3. Verifies the generated tree against disk in `-check` mode.
+
+The raw JSON snapshots are never written into the root Go module (except an
+optional scratch IR via `-ir-out`, which is gitignored). The generator has its
+own `go.mod`, so root-module consumers never pull in generator sources or
+dependencies.
+
+## Generator tests
+
+```sh
+cd generator
+go test ./...
+```
+
+The generated code is committed and covered by CI tests in the root module.

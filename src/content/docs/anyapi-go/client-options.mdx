@@ -1,0 +1,98 @@
+---
+title: Client and request options
+description: Configure anyapi-go defaults, timeouts, retries, idempotency, and per-call options.
+sidebar:
+  order: 2
+---
+
+## Client options
+
+Construct a client with functional options:
+
+```go
+client, err := anyapi.NewClient(
+	anyapi.WithAPIKey(key),
+	anyapi.WithBaseURL(anyapi.DefaultBaseURL), // default
+	anyapi.WithHTTPClient(httpClient),         // default &http.Client{}
+	anyapi.WithTimeout(5*time.Minute),         // default DefaultTimeout
+	anyapi.WithMaxRetries(2),                  // default 2
+	anyapi.WithMaxInProgressWait(60*time.Second),
+	anyapi.WithIdempotency(anyapi.IdempotencyAuto), // or IdempotencyOff
+)
+```
+
+| Constant | Default |
+| --- | --- |
+| `DefaultBaseURL` | `https://api.getanyapi.com` |
+| `DefaultTimeout` | 5 minutes (matches the gateway execution budget) |
+| `DefaultMaxRetries` | 2 retries after the initial attempt |
+| `DefaultMaxInProgressWait` | 60 seconds |
+
+| Option | Notes |
+| --- | --- |
+| `WithAPIKey(key)` | Sets the API key. When omitted, `NewClient` reads `ANYAPI_API_KEY`. |
+| `WithBaseURL(url)` | Overrides the gateway base URL. Trailing slashes are trimmed. |
+| `WithHTTPClient(client)` | Uses a caller-provided `*http.Client`. Per-request context timeouts still apply. |
+| `WithTimeout(d)` | Per-request timeout. Must be greater than zero. |
+| `WithMaxRetries(n)` | Retries after the initial attempt. Must not be negative. |
+| `WithMaxInProgressWait(d)` | Whole-call budget for waiting out `409 idempotency_in_progress`. Zero surfaces the 409 immediately. |
+| `WithIdempotency(mode)` | `IdempotencyAuto` (default) or `IdempotencyOff`. |
+
+`IdempotencyOff` disables the `Idempotency-Key` header even if a request option
+supplies a key.
+
+## Request options
+
+Pass per-call options to any generated method or `Run`:
+
+```go
+result, err := client.Google.Search(ctx, input,
+	anyapi.WithFields("title", "link"),
+	anyapi.WithMaxItems(5),
+	anyapi.WithSummary(true),
+	anyapi.WithRequestTimeout(90*time.Second),
+	anyapi.WithRequestMaxRetries(1),
+	anyapi.WithRequestMaxInProgressWait(30*time.Second),
+	anyapi.WithIdempotencyKey("my-request-key"),
+)
+```
+
+Invalid request option values return an `*anyapi.AnyAPIError` before any request
+is sent: a negative `maxItems`, non-positive timeout, negative retry count, or
+negative in-progress wait.
+
+## Idempotency
+
+By default, every billed POST gets a generated visible-ASCII idempotency key,
+and retries reuse that exact key. `WithIdempotencyKey` overrides it; validation
+rejects keys outside 1–255 bytes of visible ASCII (`0x21`–`0x7e`).
+
+For paginated SKU calls, explicit idempotency keys are derived per page
+(`key-p1`, `key-p2`, and so on).
+
+## Retries
+
+- **429 responses** retry, honoring `Retry-After` when the delay is 8 seconds or
+  less. Longer delays are returned immediately as `*anyapi.RateLimitedError`
+  with `RetryAfter` set.
+- **409 `idempotency_in_progress`** waits within the whole-call
+  `MaxInProgressWait` budget and retries. Other 409 responses are terminal.
+- **Billed POST network failures** retry only when the failure is proven to
+  occur before the request was sent (DNS or dial/proxy-connect). Ambiguous
+  transport failures are never retried for billed POSTs.
+- **Timeouts** apply to each attempt and are never retried.
+
+Backoff starts at 500 ms, doubles up to 8 seconds, and applies jitter.
+
+## Timeouts
+
+`WithTimeout` sets the client-wide per-request timeout. `WithRequestTimeout`
+overrides it for one call. For `Run` and generated methods, durable work that
+returns HTTP 202 is followed until the overall call deadline; if the deadline
+elapses while work is still running, the SDK returns
+`*anyapi.RequestPendingError` with the durable request ID.
+
+## User agent
+
+The SDK sends `anyapi-go/<Version>` as `User-Agent`, where `Version` is `1.0.0`
+for this release.

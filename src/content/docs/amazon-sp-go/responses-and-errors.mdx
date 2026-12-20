@@ -1,0 +1,122 @@
+---
+title: Responses and errors
+description: Handle amazon-sp-go typed response wrappers, per-status payloads, response headers, low-level methods, and SDK errors.
+sidebar:
+  order: 5
+---
+
+## Typed response wrappers
+
+Generated `...WithResponse` methods return a per-operation response struct.
+For example, `GetOrdersWithResponse` returns `*ordersv0.GetOrdersAPIResponse`:
+
+```go
+type GetOrdersAPIResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *GetOrdersResponse
+	JSON400      *GetOrdersResponse
+	JSON403      *GetOrdersResponse
+	JSON404      *GetOrdersResponse
+	JSON429      *GetOrdersResponse
+	JSON500      *GetOrdersResponse
+	JSON503      *GetOrdersResponse
+
+	Headers200 *GetOrdersAPIResponse200Headers
+	Headers400 *GetOrdersAPIResponse400Headers
+	Headers403 *GetOrdersAPIResponse403Headers
+	Headers404 *GetOrdersAPIResponse404Headers
+	Headers429 *GetOrdersAPIResponse429Headers
+	Headers500 *GetOrdersAPIResponse500Headers
+	Headers503 *GetOrdersAPIResponse503Headers
+}
+```
+
+Each operation exposes the payload fields and header structs documented by its
+SP-API model. Response header structs carry SP-API headers such as
+`XAmznRequestID` and `XAmznRateLimitLimit`.
+
+## Choosing a method
+
+- **`OperationWithResponse(...)`** returns the typed wrapper with parsed
+  per-status payloads, headers, `HTTPResponse`, and raw `Body`.
+- **`OperationWithBodyWithResponse(..., contentType, body, ...)`** is generated
+  for operations that accept a request body.
+- **`Operation(...)`** is the low-level method returning `*http.Response`.
+
+Generated response structs also provide accessor helpers such as `GetJSON200()`
+and `GetBody()`.
+
+## Handling success and HTTP API errors
+
+Network and SDK errors are returned as the method's `error` result. HTTP API
+errors are exposed on the typed response instead, as documented by the model:
+
+```go
+resp, err := client.OrdersV0.GetOrdersWithResponse(ctx, params)
+if err != nil {
+	// Transport or SDK error (including auth errors).
+	return err
+}
+
+if resp.JSON200 != nil && resp.JSON200.Payload != nil {
+	// Handle success.
+	return nil
+}
+
+if resp.JSON429 != nil {
+	// Throttled. Check Headers429 for rate-limit and request ID headers.
+	return fmt.Errorf("rate limited: %v", resp.Headers429)
+}
+
+return fmt.Errorf("SP-API status %d: %s", resp.HTTPResponse.StatusCode, string(resp.Body))
+```
+
+Some models define a shared `Errors` field on both success and error payloads;
+always check the concrete response type and its JSON200 payload before reading
+fields.
+
+## SDK errors
+
+The root package defines two error types for configuration and authentication
+failures:
+
+```go
+type Error struct {
+	Message   string
+	Status    int
+	Code      string
+	RequestID string
+}
+
+type AuthError struct {
+	Detail Error
+}
+```
+
+- `*Error` is returned for SDK configuration and authentication failures.
+- `*AuthError` is returned when an LWA token exchange or AWS STS `AssumeRole`
+  request fails. It unwraps to `*Error`, so callers can match either type.
+
+```go
+var authErr *spapi.AuthError
+if errors.As(err, &authErr) {
+	log.Printf("auth failed status=%d code=%s request_id=%s: %s",
+		authErr.Detail.Status, authErr.Detail.Code, authErr.Detail.RequestID, authErr.Detail.Message)
+}
+
+var sdkErr *spapi.Error
+if errors.As(err, &sdkErr) {
+	log.Printf("sdk error status=%d: %s", sdkErr.Status, sdkErr.Message)
+}
+```
+
+`AuthError.Detail.Status` is the HTTP status from LWA or STS when available;
+`Code` carries the LWA `error` or STS `Code`; `RequestID` comes from
+`x-amzn-requestid`, `x-amz-request-id`, or the STS XML `RequestId`.
+
+## Timeouts
+
+LWA and STS auth requests use a 30-second timeout derived from the request
+context; the caller's `context.Context` still controls the API operation and can
+cancel auth or API calls.
