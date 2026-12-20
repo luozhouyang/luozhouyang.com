@@ -1,7 +1,7 @@
 import { defineCollection } from 'astro:content';
 import { z } from 'astro/zod';
 import { glob } from 'astro/loaders';
-import { apiCollection, docsCollection } from '@cloudflare/nimbus-docs/content';
+import { docsCollection } from '@cloudflare/nimbus-docs/content';
 
 const blog = defineCollection({
   loader: glob({ pattern: '**/*.md', base: './src/content/blog' }),
@@ -26,7 +26,6 @@ const orderkeeper = defineCollection({
 export const collections = {
   blog,
   orderkeeper,
-  api: defineCollection(apiCollection()),
   docs: defineCollection(
     docsCollection({
       schemaFields: {
