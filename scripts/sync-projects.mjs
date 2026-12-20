@@ -3,14 +3,15 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const repos = [
-  'python-string-similarity',
-  'larkline',
-  'coffer-desktop',
-  'octra',
-  'AutoPhraseX',
-  'transformers-keras',
-  'minigateway',
+  'amazon-sp-go',
+  'anyapi-go',
+  'etsy-go',
   'fastcart',
+  'fleet',
+  'logs',
+  'minigateway',
+  'openscout',
+  'python-string-similarity',
 ];
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

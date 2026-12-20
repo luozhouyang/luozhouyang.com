@@ -1,14 +1,15 @@
 ---
-import { projects } from '../data/projects';
+import type { Project } from '../data/projects';
 import { site } from '../data/site';
 import { getHomeCopy, type Locale } from '../i18n/home';
 import ProjectCard from './ProjectCard.astro';
 
 interface Props {
   locale?: Locale;
+  projects: Project[];
 }
 
-const { locale = 'zh' } = Astro.props;
+const { locale = 'zh', projects } = Astro.props;
 const copy = getHomeCopy(locale).project;
 ---
 

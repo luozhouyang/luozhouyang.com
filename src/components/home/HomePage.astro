@@ -7,6 +7,7 @@ import ProjectGrid from '../ProjectGrid.astro';
 import SectionHeading from '../SectionHeading.astro';
 import SpaceScene from '../scene/SpaceScene.astro';
 import { site } from '../../data/site';
+import { buildProjects } from '../../data/projects';
 import { formatDate } from '../../lib/format';
 import { getHomeCopy, type Locale } from '../../i18n/home';
 
@@ -19,12 +20,16 @@ const copy = getHomeCopy(locale);
 const isEnglish = locale === 'en';
 const lang = isEnglish ? 'en' : 'zh-CN';
 
-const posts = (await getCollection('docs', ({ id, data }) => {
-  if (!data.date || id.endsWith('/index')) return false;
-  return isEnglish
-    ? id.startsWith('logs/') && !id.startsWith('logs/zh/')
-    : id.startsWith('logs/zh/');
-}))
+const docs = await getCollection('docs');
+const projects = buildProjects(docs, locale);
+
+const posts = docs
+  .filter(({ id, data }) => {
+    if (!data.date || id.endsWith('/index')) return false;
+    return isEnglish
+      ? id.startsWith('logs/') && !id.startsWith('logs/zh/')
+      : id.startsWith('logs/zh/');
+  })
   .sort((a, b) => (b.data.date?.valueOf() ?? 0) - (a.data.date?.valueOf() ?? 0))
   .slice(0, 2)
   .map((entry) => ({
@@ -34,6 +39,13 @@ const posts = (await getCollection('docs', ({ id, data }) => {
     date: entry.data.date as Date,
     tags: entry.data.tags ?? [],
   }));
+
+const stats = copy.about.stats.map((stat) =>
+  stat.label === 'mission files'
+    ? { ...stat, value: String(projects.length).padStart(2, '0') }
+    : stat,
+);
+const workTitle = copy.work.title.replaceAll('{count}', String(projects.length));
 
 const alternates = [
   { hreflang: 'zh-CN', href: '/' },
@@ -53,7 +65,7 @@ const alternates = [
 >
   <Nav locale={locale} />
   <main id="main">
-    <SpaceScene locale={locale} />
+    <SpaceScene locale={locale} projects={projects} />
 
     <section id="about" class="relative scroll-mt-20 overflow-hidden border-t border-white/[0.06] py-20 md:py-32">
       <div class="pointer-events-none absolute inset-0 -z-10">
@@ -77,7 +89,7 @@ const alternates = [
             </div>
 
             <div class="mt-10 grid grid-cols-3 gap-4 border-y border-white/[0.07] py-7">
-              {copy.about.stats.map((stat) => (
+              {stats.map((stat) => (
                 <div>
                   <p class="font-mono text-2xl tracking-[-0.04em] text-ink md:text-4xl">{stat.value}</p>
                   <p class="mt-2 font-mono text-[0.68rem] tracking-[0.1em] text-ink-faint uppercase md:text-[0.72rem]">{stat.label}</p>
@@ -108,7 +120,9 @@ const alternates = [
               <div class="grid grid-cols-[5.5rem_1fr] gap-4 py-4">
                 <dt class="font-mono text-[0.68rem] tracking-[0.12em] text-ink-faint">{copy.about.buildingLabel}</dt>
                 <dd class="text-sm leading-6 text-ink-dim">
-                  <span class="text-ink">larkline</span> · <span class="text-ink">coffer-desktop</span> · <span class="text-ink">octra</span>
+                  {projects.slice(0, 3).map((project, index) => (
+                    <span>{index > 0 && ' · '}<span class="text-ink">{project.repoName}</span></span>
+                  ))}
                 </dd>
               </div>
               <div class="grid grid-cols-[5.5rem_1fr] gap-4 py-4">
@@ -140,11 +154,11 @@ const alternates = [
         <SectionHeading
           index="02"
           eyebrow={copy.work.eyebrow}
-          title={copy.work.title}
+          title={workTitle}
           description={copy.work.description}
         />
         <div class="mt-12 md:mt-16">
-          <ProjectGrid locale={locale} />
+          <ProjectGrid locale={locale} projects={projects} />
         </div>
         <p class="mt-6 flex items-center gap-3 font-mono text-[0.68rem] tracking-[0.1em] text-ink-faint">
           <span class="h-px w-8 bg-hud/35"></span>

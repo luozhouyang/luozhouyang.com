@@ -1,8 +1,8 @@
 ---
 import '../../styles/scene.css';
-import { projects } from '../../data/projects';
+import type { Project } from '../../data/projects';
 import { site } from '../../data/site';
-import { getHomeCopy, getProjectCopy, type Locale } from '../../i18n/home';
+import { getHomeCopy, type Locale } from '../../i18n/home';
 import Astronaut from './Astronaut.astro';
 import PlanetKepler from './PlanetKepler.astro';
 import PlanetMoon from './PlanetMoon.astro';
@@ -10,20 +10,20 @@ import Starfield from './Starfield.astro';
 
 interface Props {
   locale?: Locale;
+  projects: Project[];
 }
 
-const { locale = 'zh' } = Astro.props;
+const { locale = 'zh', projects } = Astro.props;
 const copy = getHomeCopy(locale);
 
 const payload = projects.map((project, index) => {
-  const localized = getProjectCopy(locale, project.repoName);
   return {
   slug: project.slug,
   repo: project.repo,
   repoName: project.repoName,
   kicker: project.kicker,
-  tagline: localized.tagline,
-  summary: localized.summary,
+  tagline: project.tagline,
+  summary: project.summary,
   language: project.language,
   stars: project.stars,
   pushedAt: project.pushedAt,
@@ -33,7 +33,7 @@ const payload = projects.map((project, index) => {
   shape: project.shape,
   rockScale: project.rockScale,
   index,
-  url: `https://github.com/${project.repo}`,
+  url: `/${project.slug}/`,
   };
 });
 ---
@@ -198,8 +198,8 @@ const payload = projects.map((project, index) => {
       <div><dt>UPDATED</dt><dd data-field="updated"></dd></div>
     </dl>
     <div class="dossier-topics" data-field="topics"></div>
-    <a href="#" target="_blank" rel="noreferrer" class="dossier-link" data-field="link">
-      VIEW SOURCE
+    <a href="#" class="dossier-link" data-field="link">
+      {copy.scene.viewDocs}
       <span aria-hidden="true">↗</span>
     </a>
     <p class="dossier-foot font-mono">

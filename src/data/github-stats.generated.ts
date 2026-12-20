@@ -8,41 +8,41 @@ export interface GithubStat {
 }
 
 export const githubStats: Record<string, GithubStat> = {
-  "luozhouyang/python-string-similarity": {
-    "stars": 1014,
-    "language": "Rust",
-    "pushedAt": "2026-11-08T13:59:19Z",
-    "description": "A library implementing different string similarity and distance measures using Python."
+  "luozhouyang/amazon-sp-go": {
+    "stars": 0,
+    "language": "Go",
+    "pushedAt": "2026-12-20T03:45:54Z",
+    "description": "Go SDK for Amazon Selling Partner API (SP-API). Typed API clients for 73 API packages with automatic LWA authentication, AWS STS AssumeRole and SigV4 signing."
   },
-  "luozhouyang/larkline": {
-    "stars": 2,
-    "language": "TypeScript",
-    "pushedAt": "2026-11-06T17:10:11Z",
-    "description": "Bot that bridges Feishu/Lark messenger with a local Claude Code or Codex CLI. Streaming cards, per-chat sessions, multiple workspaces"
+  "luozhouyang/anyapi-go": {
+    "stars": 0,
+    "language": "Go",
+    "pushedAt": "2026-12-20T03:45:54Z",
+    "description": "Official Go SDK for AnyAPI. Access 622 scraping and data API endpoints across 107 platforms through one API key, with typed clients and pay-per-request pricing."
   },
-  "luozhouyang/coffer-desktop": {
-    "stars": 1,
-    "language": "TypeScript",
-    "pushedAt": "2026-11-05T08:30:04Z",
-    "description": "Local-first encrypted secrets manager for developers: API keys, .env fragments, and passwords, encrypted on your device. No cloud. No telemetry."
+  "luozhouyang/etsy-go": {
+    "stars": 0,
+    "language": "Go",
+    "pushedAt": "2026-12-20T03:45:54Z",
+    "description": "Idiomatic Go SDK for Etsy Open API v3 with type-safe API clients, OAuth 2.0 PKCE authentication and automatic token refresh."
   },
-  "luozhouyang/octra": {
+  "luozhouyang/fastcart": {
     "stars": 0,
     "language": "Rust",
-    "pushedAt": "2026-11-10T02:43:04Z",
-    "description": "Local-first unified gateway for API, LLM, and MCP services — standalone Rust daemon (Axum + SQLite), admin CLI, and cross-platform Tauri desktop app."
+    "pushedAt": "2026-11-10T02:42:24Z",
+    "description": "A lightweight, self-hosted, multi-store commerce platform built with Rust and React."
   },
-  "luozhouyang/AutoPhraseX": {
-    "stars": 177,
-    "language": "Python",
-    "pushedAt": "2021-05-23T05:55:42Z",
-    "description": "Automated Phrase Mining from Massive Text Corpora in Python."
+  "luozhouyang/fleet": {
+    "stars": 0,
+    "language": "Rust",
+    "pushedAt": "2026-11-27T02:03:09Z",
+    "description": "A unified web-ui for any remote coding agents"
   },
-  "luozhouyang/transformers-keras": {
-    "stars": 75,
-    "language": "Python",
-    "pushedAt": "2021-11-23T02:39:01Z",
-    "description": "Transformer-based models implemented in tensorflow 2.x(using keras)."
+  "luozhouyang/logs": {
+    "stars": 0,
+    "language": "MDX",
+    "pushedAt": "2026-12-07T05:29:32Z",
+    "description": "Notes on Cloudflare, Kong Gateway, Docker, and self-hosting."
   },
   "luozhouyang/minigateway": {
     "stars": 1,
@@ -50,10 +50,16 @@ export const githubStats: Record<string, GithubStat> = {
     "pushedAt": "2026-04-12T03:35:55Z",
     "description": "A mini API Gateway for LLMs, inspired by Kong."
   },
-  "luozhouyang/fastcart": {
+  "luozhouyang/openscout": {
     "stars": 0,
+    "language": "TypeScript",
+    "pushedAt": "2026-12-20T02:20:15Z",
+    "description": "Local-first product opportunity research workspace"
+  },
+  "luozhouyang/python-string-similarity": {
+    "stars": 1014,
     "language": "Rust",
-    "pushedAt": "2026-11-10T02:42:24Z",
-    "description": "A lightweight, self-hosted, multi-store commerce platform built with Rust and React."
+    "pushedAt": "2026-11-08T13:59:19Z",
+    "description": "A library implementing different string similarity and distance measures using Python."
   }
 };

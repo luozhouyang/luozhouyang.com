@@ -10,14 +10,14 @@ export const site = {
   url: 'https://luozhouyang.com',
   logs: '/logs/',
   nav: [
-    { label: '任务档案', href: '/#work' },
+    { label: '项目', href: '/#work' },
     { label: '日志', href: '/logs/' },
     { label: '关于', href: '/#about' },
   ],
   stats: [
     { value: '79', label: 'public repos' },
     { value: '1k+', label: 'stars on flagship' },
-    { value: '08', label: 'mission files' },
+    { value: '09', label: 'mission files' },
   ],
   focus: ['Rust', 'TypeScript', 'LLM infra', 'Developer tools'],
 } as const;

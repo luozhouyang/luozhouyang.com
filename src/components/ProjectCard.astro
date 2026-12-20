@@ -1,7 +1,7 @@
 ---
 import type { Project } from '../data/projects';
 import { formatCount, formatMonth, padIndex } from '../lib/format';
-import { getHomeCopy, getProjectCopy, type Locale } from '../i18n/home';
+import { getHomeCopy, type Locale } from '../i18n/home';
 
 interface Props {
   project: Project;
@@ -12,14 +12,11 @@ interface Props {
 
 const { project, index, featured = false, locale = 'zh' } = Astro.props;
 const copy = getHomeCopy(locale);
-const localized = getProjectCopy(locale, project.repoName);
-const repoUrl = `https://github.com/${project.repo}`;
+const docsUrl = `/${project.slug}/`;
 ---
 
 <a
-  href={repoUrl}
-  target="_blank"
-  rel="noreferrer"
+  href={docsUrl}
   class:list={['project-card group', featured && 'project-card--featured']}
   style={`--accent:${project.accent}`}
 >
@@ -32,8 +29,8 @@ const repoUrl = `https://github.com/${project.repo}`;
   <div class="project-card__body">
     <p class="project-card__kicker font-mono text-[0.7rem] tracking-[0.14em] text-white/60">{project.kicker}</p>
     <h3 class="project-card__title">{project.repoName}</h3>
-    <p class="project-card__tagline">{localized.tagline}</p>
-    {featured && <p class="project-card__summary">{localized.summary}</p>}
+    <p class="project-card__tagline">{project.tagline}</p>
+    {featured && <p class="project-card__summary">{project.summary}</p>}
     <div class="project-card__topics">
       {project.topics.slice(0, featured ? 4 : 3).map((topic) => <span>{topic}</span>)}
     </div>
@@ -48,7 +45,7 @@ const repoUrl = `https://github.com/${project.repo}`;
     </span>
     <span class="project-card__stat hidden sm:inline">{copy.project.updated} {formatMonth(project.pushedAt, locale)}</span>
     <span class="project-card__open font-mono">
-      {copy.project.github}
+      {copy.project.docs}
       <svg viewBox="0 0 12 12" class="size-2.5 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" fill="none" aria-hidden="true">
         <path d="M2.5 9.5 9.5 2.5M4 2.5h5.5V8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
       </svg>

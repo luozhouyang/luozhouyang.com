@@ -1,4 +1,5 @@
 import { githubStats } from './github-stats.generated';
+import { getProjectCopy, type Locale } from '../i18n/home';
 
 export type ProjectShape = 'angular' | 'round' | 'shard' | 'cluster';
 
@@ -21,149 +22,171 @@ export interface Project {
   featured: boolean;
 }
 
-interface CuratedProject {
-  slug: string;
-  repo: string;
+interface ProjectPresentation {
   kicker: string;
-  tagline: string;
-  summary: string;
   topics: string[];
   accent: string;
   glyph: string;
   shape: ProjectShape;
   rockScale: number;
   year: number;
-  featured?: boolean;
+  language: string;
 }
 
-const curated: CuratedProject[] = [
-  {
-    slug: 'python-string-similarity',
-    repo: 'luozhouyang/python-string-similarity',
-    kicker: 'LIBRARY // RUST + PYTHON',
-    tagline: '把「像不像」变成可计算的答案。',
-    summary:
-      '用 Rust 实现、面向 Python 的字符串相似度算法集合，覆盖编辑距离、Jaro-Winkler、余弦相似度等十余种度量。',
-    topics: ['string-similarity', 'rust', 'python', 'algorithms'],
-    accent: '#7DE3E0',
-    glyph: 'Σ',
-    shape: 'round',
-    rockScale: 1.32,
-    year: 2020,
-    featured: true,
-  },
-  {
-    slug: 'larkline',
-    repo: 'luozhouyang/larkline',
-    kicker: 'AGENT TOOL // TYPESCRIPT',
-    tagline: '在飞书里，远程驾驶你的编码代理。',
-    summary:
-      '把 Feishu/Lark 变成 Claude Code 与 Codex CLI 的遥控器：流式卡片、按会话隔离、多工作区切换。',
-    topics: ['feishu', 'claude-code', 'codex', 'local-first'],
-    accent: '#8FB8FF',
-    glyph: 'L',
-    shape: 'shard',
-    rockScale: 1.06,
-    year: 2026,
-  },
-  {
-    slug: 'coffer-desktop',
-    repo: 'luozhouyang/coffer-desktop',
-    kicker: 'LOCAL-FIRST // TAURI',
-    tagline: '密钥留在你的设备上，不上云。',
-    summary:
-      '开发者的本地优先保险箱：API Key、.env 片段和密码只加密在本地，无云同步、无遥测。',
-    topics: ['secrets', 'encryption', 'tauri', 'local-first'],
+interface DocsProjectEntry {
+  id: string;
+  data: {
+    title?: string;
+    description?: string;
+  };
+}
+
+const presentation: Record<string, ProjectPresentation> = {
+  'amazon-sp-go': {
+    kicker: 'SDK // GO',
+    topics: ['go', 'sdk', 'amazon', 'sp-api'],
     accent: '#FFB26B',
-    glyph: 'C',
-    shape: 'angular',
-    rockScale: 0.96,
-    year: 2026,
-  },
-  {
-    slug: 'octra',
-    repo: 'luozhouyang/octra',
-    kicker: 'GATEWAY // RUST',
-    tagline: '一个本地进程，收拢所有 API 流量。',
-    summary:
-      'Rust 守护进程统一 API、LLM 与 MCP 服务：Axum + SQLite 核心，配管理 CLI 和跨平台 Tauri 桌面端。',
-    topics: ['gateway', 'llm', 'mcp', 'rust'],
-    accent: '#C4A7FF',
-    glyph: 'O',
-    shape: 'cluster',
-    rockScale: 1.14,
-    year: 2026,
-  },
-  {
-    slug: 'AutoPhraseX',
-    repo: 'luozhouyang/AutoPhraseX',
-    kicker: 'NLP // PYTHON',
-    tagline: '从海量文本里，捞出真正重要的短语。',
-    summary:
-      '从大规模文本语料中自动挖掘高质量短语，支持多语言语料与远程监督，是 AutoPhrase 思路的 Python 实现。',
-    topics: ['nlp', 'phrase-mining', 'python'],
-    accent: '#9BE28F',
     glyph: 'A',
     shape: 'angular',
-    rockScale: 1.08,
-    year: 2021,
+    rockScale: 1.02,
+    year: 2025,
+    language: 'Go',
   },
-  {
-    slug: 'transformers-keras',
-    repo: 'luozhouyang/transformers-keras',
-    kicker: 'RESEARCH // KERAS',
-    tagline: '把 Transformer 拆开，再一块块拼回去。',
-    summary:
-      '用 TensorFlow 2.x / Keras 复现 Transformer 系列模型，保留清晰的模块边界，适合学习、实验和改造。',
-    topics: ['transformer', 'keras', 'tensorflow'],
-    accent: '#FF8FA3',
-    glyph: 'T',
+  'anyapi-go': {
+    kicker: 'SDK // GO',
+    topics: ['go', 'sdk', 'api', 'openapi'],
+    accent: '#8FB8FF',
+    glyph: 'Y',
     shape: 'shard',
-    rockScale: 0.9,
-    year: 2021,
+    rockScale: 1.08,
+    year: 2025,
+    language: 'Go',
   },
-  {
-    slug: 'minigateway',
-    repo: 'luozhouyang/minigateway',
-    kicker: 'INFRA // TYPESCRIPT',
-    tagline: '小，但该有的网关能力都有。',
-    summary:
-      '受 Kong 启发的轻量 LLM API 网关，负责路由、鉴权、限流和用量统计，适合本地与边缘场景。',
-    topics: ['api-gateway', 'llm', 'typescript'],
-    accent: '#66D9C0',
-    glyph: 'M',
+  'etsy-go': {
+    kicker: 'SDK // GO',
+    topics: ['go', 'sdk', 'etsy', 'oauth'],
+    accent: '#F7A072',
+    glyph: 'E',
     shape: 'round',
-    rockScale: 0.84,
-    year: 2026,
+    rockScale: 1.0,
+    year: 2025,
+    language: 'Go',
   },
-  {
-    slug: 'fastcart',
-    repo: 'luozhouyang/fastcart',
+  fastcart: {
     kicker: 'COMMERCE // RUST',
-    tagline: '独立商家也配得上一套轻量的店。',
-    summary:
-      'Rust + React 的自托管多店电商平台，目标是轻量、可掌控，把数据和店面的控制权还给商家。',
     topics: ['ecommerce', 'rust', 'react', 'self-hosted'],
     accent: '#FFD37A',
     glyph: 'F',
     shape: 'cluster',
     rockScale: 1.0,
     year: 2026,
+    language: 'Rust',
   },
-];
+  fleet: {
+    kicker: 'AGENTS // RUST',
+    topics: ['coding-agents', 'control-plane', 'rust', 'self-hosted'],
+    accent: '#C4A7FF',
+    glyph: 'F',
+    shape: 'cluster',
+    rockScale: 1.14,
+    year: 2025,
+    language: 'Rust',
+  },
+  logs: {
+    kicker: 'NOTES // DOCS',
+    topics: ['notes', 'cloudflare', 'kong', 'self-hosting'],
+    accent: '#9BE28F',
+    glyph: 'L',
+    shape: 'shard',
+    rockScale: 0.94,
+    year: 2025,
+    language: 'MDX',
+  },
+  minigateway: {
+    kicker: 'INFRA // TYPESCRIPT',
+    topics: ['api-gateway', 'llm', 'typescript'],
+    accent: '#66D9C0',
+    glyph: 'M',
+    shape: 'round',
+    rockScale: 0.84,
+    year: 2026,
+    language: 'TypeScript',
+  },
+  openscout: {
+    kicker: 'DESKTOP // ELECTRON',
+    topics: ['ai', 'research', 'typescript', 'electron'],
+    accent: '#7DE3E0',
+    glyph: 'O',
+    shape: 'cluster',
+    rockScale: 1.18,
+    year: 2026,
+    language: 'TypeScript',
+  },
+  'python-string-similarity': {
+    kicker: 'LIBRARY // RUST + PYTHON',
+    topics: ['string-similarity', 'rust', 'python', 'algorithms'],
+    accent: '#7DE3E0',
+    glyph: 'Σ',
+    shape: 'round',
+    rockScale: 1.32,
+    year: 2020,
+    language: 'Rust',
+  },
+};
 
-export const projects: Project[] = curated.map((project) => {
-  const stats = githubStats[project.repo];
+const fallbackPalette = ['#7DE3E0', '#8FB8FF', '#FFB26B', '#C4A7FF', '#9BE28F', '#FFD37A'];
+const fallbackShapes: ProjectShape[] = ['round', 'shard', 'angular', 'cluster'];
+
+function hashString(value: string): number {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
+  }
+  return hash;
+}
+
+function fallbackPresentation(slug: string): ProjectPresentation {
+  const hash = hashString(slug);
   return {
-    ...project,
-    repoName: project.repo.split('/')[1] ?? project.repo,
-    language: stats?.language ?? 'TypeScript',
-    stars: stats?.stars ?? 0,
-    pushedAt: stats?.pushedAt ?? '2026-01-01T00:00:00Z',
-    featured: project.featured ?? false,
+    kicker: `PROJECT // ${slug.toUpperCase()}`,
+    topics: [slug],
+    accent: fallbackPalette[hash % fallbackPalette.length]!,
+    glyph: slug.slice(0, 1).toUpperCase() || 'P',
+    shape: fallbackShapes[hash % fallbackShapes.length]!,
+    rockScale: 0.9 + ((hash % 40) / 100),
+    year: 2026,
+    language: 'Open Source',
   };
-});
+}
 
-export function getProject(slug: string): Project | undefined {
-  return projects.find((project) => project.slug === slug);
+export function buildProjects(entries: DocsProjectEntry[], locale: Locale): Project[] {
+  return entries
+    .filter((entry) => /^[^/]+$/.test(entry.id))
+    .map((entry) => {
+      const slug = entry.id.split('/')[0]!;
+      const meta = presentation[slug] ?? fallbackPresentation(slug);
+      const repo = `luozhouyang/${slug}`;
+      const stats = githubStats[repo];
+      const description = entry.data.description?.trim() || entry.data.title?.trim() || slug;
+      const localized = getProjectCopy(locale, slug, { tagline: description, summary: description });
+      return {
+        slug,
+        repo,
+        repoName: slug,
+        kicker: meta.kicker,
+        tagline: localized.tagline,
+        summary: localized.summary,
+        language: stats?.language ?? meta.language,
+        stars: stats?.stars ?? 0,
+        pushedAt: stats?.pushedAt ?? `${meta.year}-01-01T00:00:00Z`,
+        topics: meta.topics,
+        accent: meta.accent,
+        glyph: meta.glyph,
+        shape: meta.shape,
+        rockScale: meta.rockScale,
+        year: meta.year,
+        featured: false,
+      } satisfies Project;
+    })
+    .sort((a, b) => a.repoName.localeCompare(b.repoName));
 }

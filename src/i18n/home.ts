@@ -7,7 +7,7 @@ const zh = {
       '一个关于代码、工具与失重场景的个人主页。Rust、TypeScript 与 AI 工具链。',
   },
   nav: {
-    work: '任务档案',
+    work: '项目',
     writing: '日志',
     about: '关于',
     github: 'GITHUB',
@@ -21,7 +21,7 @@ const zh = {
     emphasis: '有用的东西',
     line2Suffix: '。',
     sub: '我是一名在杭州写代码的工程师。日常在 Rust、TypeScript 和 AI 工具链之间来回切换，喜欢把复杂系统拆成小而锋利的工具。',
-    primary: '查看任务档案',
+    primary: '查看项目',
     github: 'GitHub',
     focus: ['Rust', 'TypeScript', 'LLM infra', 'Developer tools'],
   },
@@ -36,7 +36,7 @@ const zh = {
     bumpLabel: '立即触发一次碰撞',
     complete: '任务完成',
     reset: '重置任务',
-    archive: '档案 ↓',
+    archive: '项目 ↓',
     hint: '拖拽宇航员 · 撞击带信标的岩石解锁项目',
     hintMobile: '轻点宇航员 · 等待岩石靠近解锁项目',
     tooltipHint: '点击查看档案',
@@ -44,14 +44,16 @@ const zh = {
     unlockedTemplate: '已解锁项目：{name}。{tagline}',
     completeMessage: '任务完成。所有项目档案已解锁。',
     astronautLabel: '戴着头盔的宇航员，面罩里是一张 GitHub 头像',
+    viewDocs: '查看文档',
   },
   project: {
     file: 'FILE //',
     updated: '更新',
     github: 'GITHUB',
+    docs: '查看文档',
     moreTitle: '还有更多实验、草稿和未命名的想法。',
     moreBody:
-      '主页只挑了 8 个项目放进轨道。完整的仓库列表、Issue 和正在进行的提交，都在 GitHub。',
+      '上面的项目与文档站保持一致。完整的仓库列表、Issue 和正在进行的提交，都在 GitHub。',
     moreLabel: 'OPEN SOURCE',
     repositories: '79 PUBLIC REPOSITORIES',
     snapshot: 'STAR / LANGUAGE DATA SNAPSHOT · 2026.11',
@@ -64,19 +66,19 @@ const zh = {
     paragraphs: [
       '我是一名在杭州写代码的工程师。日常在 Rust、TypeScript 和 LLM 工具链之间来回切换。',
       '做过字符串相似度库、NLP 工具、API 网关，也做过把飞书消息接到本地编码代理上的机器人。我关心的不只是「能不能跑」，还有边界是否清楚、失败时是否可解释、半年后还敢不敢改。',
-      '这个站点是一艘小小的飞船：岩石是项目，碰撞是相遇。你可以拖拽宇航员，也可以直接查看下面的任务档案。',
+      '这个站点是一艘小小的飞船：岩石是项目，碰撞是相遇。你可以拖拽宇航员，也可以直接查看下面的项目列表。',
     ],
     stats: [
       { value: '79', label: 'public repos' },
       { value: '1k+', label: 'stars on flagship' },
-      { value: '08', label: 'mission files' },
+      { value: '09', label: 'mission files' },
     ],
     telemetry: 'LIVE TELEMETRY',
     online: 'ONLINE',
     nowLabel: 'NOW',
     nowText: '构建本地优先的开发者工具，和会自己写代码的代理。',
     buildingLabel: 'BUILDING',
-    buildingText: 'larkline · coffer-desktop · octra',
+    buildingText: 'OpenScout · Fleet · Fastcart',
     baseLabel: 'BASE',
     baseText: 'Hangzhou, China · UTC+8',
     signalLabel: 'SIGNAL',
@@ -84,9 +86,9 @@ const zh = {
     channel: 'OPEN A CHANNEL',
   },
   work: {
-    eyebrow: 'MISSION ARCHIVE',
-    title: '八块岩石，八段工作记录。',
-    description: '都是公开仓库。有的已经跑了很多年，有的还在轨道上调整姿态。',
+    eyebrow: 'PROJECTS // DOCS',
+    title: '{count} 块岩石，{count} 段项目记录。',
+    description: '与文档站保持同步。每个项目都有对应文档页面，点击卡片即可进入。',
   },
   writing: {
     eyebrow: 'TRANSMISSIONS',
@@ -124,7 +126,7 @@ const en: typeof zh = {
       'A personal lab about code, tools, and a weightless space scene. Rust, TypeScript and AI tooling.',
   },
   nav: {
-    work: 'MISSIONS',
+    work: 'PROJECTS',
     writing: 'JOURNAL',
     about: 'ABOUT',
     github: 'GITHUB',
@@ -138,7 +140,7 @@ const en: typeof zh = {
     emphasis: 'ZERO GRAVITY',
     line2Suffix: '.',
     sub: "I'm an engineer in Hangzhou, moving between Rust, TypeScript and AI tooling. I like turning complex systems into small, sharp tools.",
-    primary: 'Explore missions',
+    primary: 'Explore projects',
     github: 'GitHub',
     focus: ['Rust', 'TypeScript', 'LLM infra', 'Developer tools'],
   },
@@ -153,7 +155,7 @@ const en: typeof zh = {
     bumpLabel: 'Trigger a collision now',
     complete: 'All files',
     reset: 'Reset',
-    archive: 'Archive ↓',
+    archive: 'Projects ↓',
     hint: 'Drag the astronaut · hit a beacon rock to unlock a project',
     hintMobile: 'Tap the astronaut · wait for a rock to drift closer',
     tooltipHint: 'Click to open file',
@@ -161,14 +163,16 @@ const en: typeof zh = {
     unlockedTemplate: 'Project unlocked: {name}. {tagline}',
     completeMessage: 'Mission complete. All project files unlocked.',
     astronautLabel: 'An astronaut wearing a helmet with a GitHub avatar inside the visor',
+    viewDocs: 'VIEW DOCS',
   },
   project: {
     file: 'FILE //',
     updated: 'UPDATED',
     github: 'GITHUB',
+    docs: 'DOCS',
     moreTitle: 'More experiments, drafts, and unnamed ideas.',
     moreBody:
-      'Only eight projects made it into orbit. The full repository list, issues, and work in progress live on GitHub.',
+      'The projects above mirror the docs site. The full repository list, issues, and work in progress live on GitHub.',
     moreLabel: 'OPEN SOURCE',
     repositories: '79 PUBLIC REPOSITORIES',
     snapshot: 'STAR / LANGUAGE DATA SNAPSHOT · 2026.11',
@@ -181,19 +185,19 @@ const en: typeof zh = {
     paragraphs: [
       'I am an engineer in Hangzhou, moving between Rust, TypeScript and the LLM toolchain.',
       'I have built string-similarity libraries, NLP tools, API gateways, and a bot that connects Feishu to local coding agents. I care not only about whether it runs, but whether the boundaries are clear, failures are explainable, and the code is still safe to change six months later.',
-      'This site is a small spaceship: rocks are projects, collisions are encounters. Drag the astronaut, or browse the mission archive below.',
+      'This site is a small spaceship: rocks are projects, collisions are encounters. Drag the astronaut, or browse the project list below.',
     ],
     stats: [
       { value: '79', label: 'public repos' },
       { value: '1k+', label: 'stars on flagship' },
-      { value: '08', label: 'mission files' },
+      { value: '09', label: 'mission files' },
     ],
     telemetry: 'LIVE TELEMETRY',
     online: 'ONLINE',
     nowLabel: 'NOW',
     nowText: 'Building local-first developer tools and agents that write code.',
     buildingLabel: 'BUILDING',
-    buildingText: 'larkline · coffer-desktop · octra',
+    buildingText: 'OpenScout · Fleet · Fastcart',
     baseLabel: 'BASE',
     baseText: 'Hangzhou, China · UTC+8',
     signalLabel: 'SIGNAL',
@@ -201,10 +205,10 @@ const en: typeof zh = {
     channel: 'OPEN A CHANNEL',
   },
   work: {
-    eyebrow: 'MISSION ARCHIVE',
-    title: 'Eight rocks. Eight missions.',
+    eyebrow: 'PROJECTS // DOCS',
+    title: '{count} rocks. {count} missions.',
     description:
-      'All public repositories. Some have been running for years; others are still adjusting their attitude.',
+      'Aligned with the docs site. Every project has its own documentation page.',
   },
   writing: {
     eyebrow: 'TRANSMISSIONS',
@@ -242,71 +246,79 @@ export const projectCopy: Record<
   Record<string, { tagline: string; summary: string }>
 > = {
   zh: {
-    'python-string-similarity': {
-      tagline: '把「像不像」变成可计算的答案。',
-      summary: '用 Rust 实现、面向 Python 的字符串相似度算法集合，覆盖编辑距离、Jaro-Winkler、余弦相似度等十余种度量。',
+    'amazon-sp-go': {
+      tagline: '亚马逊 SP-API 的 Go SDK。',
+      summary: '面向 Amazon Selling Partner API (SP-API) 的 Go SDK，包含类型化 API 包，自动处理 LWA、STS AssumeRole 与 SigV4 签名。',
     },
-    larkline: {
-      tagline: '在飞书里，远程驾驶你的编码代理。',
-      summary: '把 Feishu/Lark 变成 Claude Code 与 Codex CLI 的遥控器：流式卡片、按会话隔离、多工作区切换。',
+    'anyapi-go': {
+      tagline: '零依赖 Go SDK，一套接口访问 AnyAPI。',
+      summary: 'AnyAPI 的零依赖 Go SDK：覆盖 107 个平台、622 个 SKU 的类型化输入输出。',
     },
-    'coffer-desktop': {
-      tagline: '密钥留在你的设备上，不上云。',
-      summary: '开发者的本地优先保险箱：API Key、.env 片段和密码只加密在本地，无云同步、无遥测。',
-    },
-    octra: {
-      tagline: '一个本地进程，收拢所有 API 流量。',
-      summary: 'Rust 守护进程统一 API、LLM 与 MCP 服务：Axum + SQLite 核心，配管理 CLI 和跨平台 Tauri 桌面端。',
-    },
-    AutoPhraseX: {
-      tagline: '从海量文本里，捞出真正重要的短语。',
-      summary: '从大规模文本语料中自动挖掘高质量短语，支持多语言语料与远程监督。',
-    },
-    'transformers-keras': {
-      tagline: '把 Transformer 拆开，再一块块拼回去。',
-      summary: '用 TensorFlow 2.x / Keras 复现 Transformer 系列模型，保留清晰的模块边界，适合学习、实验和改造。',
-    },
-    minigateway: {
-      tagline: '小，但该有的网关能力都有。',
-      summary: '受 Kong 启发的轻量 LLM API 网关，负责路由、鉴权、限流和用量统计。',
+    'etsy-go': {
+      tagline: 'Etsy Open API v3 的 Go SDK。',
+      summary: '面向 Etsy Open API v3 的 Go SDK，提供类型化客户端、OAuth 2.0 PKCE 辅助与自动 token 刷新。',
     },
     fastcart: {
       tagline: '独立商家也配得上一套轻量的店。',
       summary: 'Rust + React 的自托管多店电商平台，目标是轻量、可掌控，把数据和店面的控制权还给商家。',
     },
+    fleet: {
+      tagline: '自己掌控编码代理的控制平面。',
+      summary: '自托管的编码代理控制平面，让你在自有机器上启动会话、浏览代码、审查 Git 变更并审批工具权限。',
+    },
+    logs: {
+      tagline: '关于 Cloudflare、Kong Gateway 与自托管的笔记。',
+      summary: 'Cloudflare、Kong Gateway、Docker、电商与自托管实践的技术笔记，包含中英文内容。',
+    },
+    minigateway: {
+      tagline: '小，但该有的网关能力都有。',
+      summary: '受 Kong 启发的轻量 LLM API 网关，负责路由、鉴权、限流和用量统计。',
+    },
+    openscout: {
+      tagline: '本地优先的 AI 选品工作台。',
+      summary: '本地优先的 AI 选品工作台，把采集、证据库、确定性引擎与可审计 Agent 放在同一台电脑上。',
+    },
+    'python-string-similarity': {
+      tagline: '把「像不像」变成可计算的答案。',
+      summary: '用 Rust 实现、面向 Python 的字符串相似度算法集合，覆盖编辑距离、Jaro-Winkler、余弦相似度等十余种度量。',
+    },
   },
   en: {
-    'python-string-similarity': {
-      tagline: 'Turn similarity into a computable answer.',
-      summary: 'A Rust-backed Python library of string similarity and distance measures, from edit distance to Jaro-Winkler and cosine.',
+    'amazon-sp-go': {
+      tagline: 'Typed Go SDK for Amazon SP-API.',
+      summary: 'Go SDK for the Amazon Selling Partner API (SP-API) with typed API packages and automatic LWA, STS AssumeRole, and SigV4 authentication.',
     },
-    larkline: {
-      tagline: 'Pilot your coding agents from Feishu.',
-      summary: 'Bridges Feishu/Lark with Claude Code and Codex CLI: streaming cards, per-chat sessions, and multiple workspaces.',
+    'anyapi-go': {
+      tagline: 'Zero-dependency Go SDK for AnyAPI.',
+      summary: 'Typed inputs and outputs for 622 SKUs across 107 platforms through one interface and one API key.',
     },
-    'coffer-desktop': {
-      tagline: 'Secrets stay on your device.',
-      summary: 'A local-first encrypted vault for API keys, .env fragments and passwords. No cloud, no telemetry.',
+    'etsy-go': {
+      tagline: 'Go SDK for the Etsy Open API v3.',
+      summary: 'Typed clients, OAuth 2.0 PKCE helpers, and automatic token refresh for the Etsy Open API v3.',
     },
-    octra: {
-      tagline: 'One local process for all API traffic.',
-      summary: 'A Rust gateway for API, LLM and MCP services: Axum + SQLite core, admin CLI, and a cross-platform Tauri app.',
+    fastcart: {
+      tagline: 'Independent shops deserve a light storefront.',
+      summary: 'A lightweight, self-hosted, multi-store commerce platform built with Rust and React.',
     },
-    AutoPhraseX: {
-      tagline: 'Mine the phrases that actually matter.',
-      summary: 'Automated phrase mining from large corpora, with multilingual data and remote supervision.',
+    fleet: {
+      tagline: 'A control plane for coding agents on your machines.',
+      summary: 'A self-hosted control plane for coding agents running on machines you own.',
     },
-    'transformers-keras': {
-      tagline: 'Take Transformers apart. Put them back together.',
-      summary: 'Transformer models reimplemented in TensorFlow 2.x / Keras, with clear module boundaries for learning and experiments.',
+    logs: {
+      tagline: 'Notes on Cloudflare, Kong Gateway, and self-hosting.',
+      summary: 'Technical notes on Cloudflare, Kong Gateway, Docker, e-commerce, and self-hosting, in English and Chinese.',
     },
     minigateway: {
       tagline: 'Small, but a real gateway.',
       summary: 'A lightweight LLM API gateway inspired by Kong: routing, auth, rate limits and usage stats.',
     },
-    fastcart: {
-      tagline: 'Independent shops deserve a light storefront.',
-      summary: 'A self-hosted multi-store commerce platform built with Rust and React.',
+    openscout: {
+      tagline: 'Local-first product research workbench.',
+      summary: 'Brings collection, an evidence store, deterministic engines, and auditable agents onto one local machine.',
+    },
+    'python-string-similarity': {
+      tagline: 'Turn similarity into a computable answer.',
+      summary: 'A Rust-backed Python library of string similarity and distance measures, from edit distance to Jaro-Winkler and cosine.',
     },
   },
 };
@@ -315,6 +327,10 @@ export function getHomeCopy(locale: Locale): typeof zh {
   return homeCopy[locale];
 }
 
-export function getProjectCopy(locale: Locale, slug: string): { tagline: string; summary: string } {
-  return projectCopy[locale][slug] ?? projectCopy.zh[slug]!;
+export function getProjectCopy(
+  locale: Locale,
+  slug: string,
+  fallback?: { tagline: string; summary: string },
+): { tagline: string; summary: string } {
+  return projectCopy[locale][slug] ?? projectCopy.zh[slug] ?? fallback ?? { tagline: slug, summary: '' };
 }
