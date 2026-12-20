@@ -1,0 +1,403 @@
+---
+title: 为独立电商在 Cloudflare Workers 上构建支付网关
+description: 在 Cloudflare Workers 上使用 D1、加密凭证和统一结账会话，设计一个可切换的 Stripe + PayPal 支付网关抽象层。
+tags: [payment, stripe, paypal, cloudflare, workers, e-commerce]
+sidebar:
+  order: 26
+---
+
+运营一个独立的电商网站（独立站）意味着你拥有整个技术栈——从商品页面到结账再到履约。其中最关键的环节之一就是支付网关。你需要支持多个服务商（Stripe、PayPal），在它们之间切换而不停机，安全地存储凭证，并且永不错失一笔订单。
+
+本文介绍一套生产级支付网关系统的架构，它完全运行在 **Cloudflare Workers** 上，使用 D1（边缘 SQLite）作为数据库、Web Crypto API 进行凭证加密，并以 TanStack Start 作为全栈框架。不需要传统服务器——整个结账流程、Webhook 处理和管理后台都运行在 Workers 中。
+
+## 朴素集成的问题
+
+大多数独立商店一开始都直接集成 Stripe。这没问题——直到你需要 PayPal。朴素的做法会导致：
+
+- 各服务商之间重复的结账逻辑
+- 业务上下文（购物车、用户、折扣）被塞进网关的 metadata
+- PayPal 的 `custom_id` 会丢失数据（字符串类型、有长度限制、Webhook 回退时不可靠）
+- 不重新部署就无法切换服务商
+
+解决方案：一个**网关抽象层**，以本地结账会话作为唯一事实来源。
+
+## 架构概览
+
+```
+src/lib/payments/
+  types.ts            # PaymentGateway interface + shared types
+  factory.ts          # Returns active gateway instance from DB settings
+  encryption.ts       # AES-256-GCM via Web Crypto API
+  stripe-gateway.ts   # Stripe implementation
+  paypal-gateway.ts   # PayPal implementation
+  order-creation.ts   # Shared post-payment order logic
+```
+
+核心原则：**永远不要依赖网关的 metadata 承载内部上下文**。相反，在调用网关之前，先在你自己的数据库中存储一行 `checkout_sessions` 记录。两个网关的确认路径都会通过 `gateway_session_id` 查找它。
+
+### 系统架构图
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                          客户端（浏览器）                            │
+└──────────────┬──────────────────────────────────┬───────────────────┘
+               │ POST /api/checkout               │ 重定向返回
+               ▼                                  ▼
+┌──────────────────────────┐       ┌──────────────────────────────────┐
+│     结账路由             │       │     /checkout/success             │
+│                          │       │  （Stripe：显示成功）             │
+│  1. 校验购物车           │       │  （PayPal：调用 /api/paypal/capture）│
+│  2. 插入会话行           │       └───────────────┬──────────────────┘
+│  3. getActiveGateway()   │                       │
+│  4. gateway.createCheckout│                      ▼
+│  5. 回填会话 id          │       ┌──────────────────────────────────┐
+└────────────┬─────────────┘       │   确认入口点                     │
+             │                     │                                  │
+             ▼                     │  Stripe: /api/stripe/webhook     │
+┌──────────────────────────┐       │  PayPal: /api/paypal/capture     │
+│      网关工厂            │       │  PayPal: /api/paypal/webhook     │
+│                          │       └───────────────┬──────────────────┘
+│  settings 表             │                       │
+│  → active_gateway        │                       ▼
+│                          │       ┌──────────────────────────────────┐
+│  gateway_credentials     │       │   createOrderFromPayment()       │
+│  → 解密（AES-256-GCM）   │       │                                  │
+│                          │       │  1. 查找 checkout_sessions       │
+│  环境变量（回退）        │       │  2. 幂等性检查                   │
+└────────────┬─────────────┘       │  3. 创建订单 + 明细              │
+             │                     │  4. 清空购物车                   │
+             ▼                     │  5. 标记会话已完成               │
+┌──────────────────────────┐       │  6. 副作用                       │
+│   PaymentGateway 实现    │       └──────────────────────────────────┘
+│                          │
+│  ┌────────┐  ┌────────┐ │       ┌──────────────────────────────────┐
+│  │ Stripe │  │ PayPal │ │       │         数据库（D1）             │
+│  └────────┘  └────────┘ │       │                                  │
+└──────────────────────────┘       │  settings                        │
+                                   │  gateway_credentials（已加密）   │
+                                   │  checkout_sessions               │
+                                   │  orders / order_items            │
+                                   │  carts / cart_items              │
+                                   └──────────────────────────────────┘
+```
+
+## 网关接口
+
+```typescript
+interface PaymentGateway {
+  readonly name: "stripe" | "paypal";
+  createCheckout(db: Database, params: CheckoutParams): Promise<CheckoutResult>;
+  verifyWebhook(request: Request, body: string): Promise<WebhookEvent | null>;
+}
+
+interface CheckoutResult {
+  sessionId: string;  // stripe session id / paypal order id
+  url: string;        // redirect URL for the customer
+  subtotalCents: number;
+  shippingCents: number;
+  taxCents: number;
+  totalCents: number;
+}
+
+interface WebhookEvent {
+  type: "payment.completed";
+  sessionId: string;  // used to look up checkout_sessions
+  paymentId: string;
+  email: string;
+  shippingDetails: ShippingDetails;
+  amountTotalCents: number;
+  shippingCostCents: number;
+}
+```
+
+注意 `WebhookEvent` 没有携带自由格式的 `metadata` map。内部上下文从数据库解析，而不是从网关获取。
+
+## 数据库设计
+
+### 设置表
+
+一个简单的键值存储，用于保存当前激活的网关：
+
+```sql
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+-- Seed: key='active_gateway', value='stripe'
+```
+
+### 加密凭证
+
+网关密钥使用 AES-256-GCM 进行静态加密：
+
+```sql
+CREATE TABLE gateway_credentials (
+  gateway TEXT PRIMARY KEY,
+  encrypted_json TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  auth_tag TEXT NOT NULL,
+  updated_at INTEGER DEFAULT (unixepoch()),
+  updated_by TEXT REFERENCES users(id)
+);
+```
+
+### 结账会话（关键洞察）
+
+这张表是业务逻辑与网关之间的桥梁：
+
+```sql
+CREATE TABLE checkout_sessions (
+  id TEXT PRIMARY KEY,
+  gateway TEXT NOT NULL,
+  gateway_session_id TEXT UNIQUE,
+  cart_id TEXT,
+  user_id TEXT REFERENCES users(id),
+  email TEXT,
+  discount_code_id TEXT,
+  discount_amount_cents INTEGER NOT NULL DEFAULT 0,
+  subtotal_cents INTEGER NOT NULL DEFAULT 0,
+  shipping_cents INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+状态转换：`pending` → `completed` | `failed`。只有在订单成功创建后，会话才会被标记为 `completed`。
+
+## 统一结账流程
+
+两个网关遵循相同的三阶段流程：
+
+### 阶段 1 —— 创建
+
+```typescript
+// 1. Validate cart, compute amounts
+// 2. Insert checkout_sessions row (status=pending)
+// 3. Call gateway.createCheckout()
+// 4. Backfill gateway_session_id
+// 5. Return { url, sessionId } to client
+```
+
+### 阶段 2 —— 确认
+
+- **Stripe：** `checkout.session.completed` Webhook
+- **PayPal：** 返回 URL 上的同步 `captureOrder`，外加 Webhook 作为回退
+
+两者都会归一化为 `WebhookEvent`，并调用共享的 `createOrderFromPayment`。
+
+### 阶段 3 —— 创建订单
+
+```typescript
+async function createOrderFromPayment(db, event, gatewayName, request) {
+  // 1. Look up checkout_sessions by event.sessionId
+  // 2. If not found → unknown session, return null
+  // 3. If status === 'completed' → idempotent no-op (dedup)
+  // 4. Read cart_id, user_id, discount from session row
+  // 5. Create order + line items, clear cart
+  // 6. Mark session completed (atomic with order insert)
+  // 7. Side effects: email, analytics, stock deduction, fulfillment
+}
+```
+
+幂等锚点是会话状态——而不是特定于网关的去重键。这对两个服务商都同样有效。
+
+### Stripe 结账时序
+
+```
+客户              /api/checkout        DB             Stripe API         /api/stripe/webhook
+   │                   │                │                  │                    │
+   │── POST checkout ─▶│                │                  │                    │
+   │                   │── 插入 ───────▶│                  │                    │
+   │                   │  （会话行，    │                  │                    │
+   │                   │   status=pending）                 │                    │
+   │                   │◀───────────────│                  │                    │
+   │                   │                │                  │                    │
+   │                   │── createCheckout ────────────────▶│                    │
+   │                   │◀── { sessionId, url } ───────────│                    │
+   │                   │                │                  │                    │
+   │                   │── 更新 ───────▶│                  │                    │
+   │                   │  （回填        │                  │                    │
+   │                   │   gateway_session_id）            │                    │
+   │                   │◀───────────────│                  │                    │
+   │                   │                │                  │                    │
+   │◀── { url } ──────│                │                  │                    │
+   │                   │                │                  │                    │
+   │── 重定向到 Stripe 托管页面 ────────────────────────▶│                    │
+   │                   │                │                  │                    │
+   │   （客户在 Stripe 页面付款）      │                  │                    │
+   │                   │                │                  │                    │
+   │                   │                │                  │── webhook POST ───▶│
+   │                   │                │                  │                    │
+   │                   │                │                  │    verifyWebhook() │
+   │                   │                │                  │    → WebhookEvent  │
+   │                   │                │                  │                    │
+   │                   │                │◀── 按 sessionId 查找会话 ───────────│
+   │                   │                │── 会话行 ──────────────────────────▶│
+   │                   │                │                  │                    │
+   │                   │                │◀── 插入订单 + 清空购物车 ───────────│
+   │                   │                │◀── 标记会话已完成 ─────────────────│
+   │                   │                │                  │                    │
+   │                   │                │                  │◀── 200 {received} ─│
+   │                   │                │                  │                    │
+   │◀── 重定向到 /checkout/success ─────────────────────│                    │
+```
+
+### PayPal 结账时序
+
+```
+客户           /api/checkout       DB          PayPal API      /checkout/success    /api/paypal/capture
+   │                │               │               │                  │                    │
+   │── POST ───────▶│               │               │                  │                    │
+   │                │── 插入 ──────▶│               │                  │                    │
+   │                │  （会话，     │               │                  │                    │
+   │                │   pending）   │               │                  │                    │
+   │                │◀──────────────│               │                  │                    │
+   │                │               │               │                  │                    │
+   │                │── createCheckout ───────────▶│                  │                    │
+   │                │◀── { orderId, approveUrl } ──│                  │                    │
+   │                │               │               │                  │                    │
+   │                │── 更新 ──────▶│               │                  │                    │
+   │                │  （回填       │               │                  │                    │
+   │                │   gateway_session_id）        │                  │                    │
+   │                │◀──────────────│               │                  │                    │
+   │                │               │               │                  │                    │
+   │◀── { url } ───│               │               │                  │                    │
+   │                │               │               │                  │                    │
+   │── 重定向到 PayPal 授权页面 ──────────────────▶│                  │                    │
+   │                │               │               │                  │                    │
+   │   （客户在 PayPal 上授权）    │               │                  │                    │
+   │                │               │               │                  │                    │
+   │◀── 重定向到 /checkout/success?token=<orderId> ──────────────────▶│                    │
+   │                │               │               │                  │                    │
+   │                │               │               │                  │── POST capture ───▶│
+   │                │               │               │                  │                    │
+   │                │               │               │◀── captureOrder ─────────────────────│
+   │                │               │               │── { COMPLETED, captureId } ─────────▶│
+   │                │               │               │                  │                    │
+   │                │               │               │                  │    verifyWebhook() │
+   │                │               │               │                  │    → WebhookEvent  │
+   │                │               │               │                  │                    │
+   │                │               │◀── 按 orderId 查找会话 ────────────────────────────│
+   │                │               │── 会话行 ──────────────────────────────────────────▶│
+   │                │               │               │                  │                    │
+   │                │               │◀── 插入订单 + 清空购物车 ──────────────────────────│
+   │                │               │◀── 标记会话已完成 ────────────────────────────────│
+   │                │               │               │                  │                    │
+   │                │               │               │                  │◀── { orderId } ───│
+   │                │               │               │                  │                    │
+   │◀── 显示成功页面 ─────────────────────────────────────────────────│                    │
+   │                │               │               │                  │                    │
+   │                │               │               │   （异步回退）                        │
+   │                │               │               │── PAYMENT.CAPTURE.COMPLETED webhook ─▶│
+   │                │               │               │                  │   （去重：会话     │
+   │                │               │               │                  │    已完成）
+```
+
+## 网关工厂
+
+工厂从数据库读取当前激活的网关，并按优先级链解析凭证：数据库（加密）> 环境变量。
+
+```typescript
+async function getActiveGateway(db: Database): Promise<PaymentGateway> {
+  const [row] = await db.select().from(settings)
+    .where(eq(settings.key, "active_gateway")).limit(1);
+
+  const name = row?.value ?? "stripe";
+  const creds = await getGatewayCredentials(db, name);
+
+  if (name === "paypal") {
+    return new PayPalGateway(creds.clientId, creds.clientSecret, creds.env, creds.webhookId);
+  }
+  return new StripeGateway(creds.secretKey, creds.webhookSecret);
+}
+```
+
+切换网关只需一次数据库更新——无需部署。已有订单不受影响。
+
+## 凭证加密
+
+密钥使用 Web Crypto API（Cloudflare Workers 原生支持）以 AES-256-GCM 加密：
+
+```typescript
+export async function encryptCredentials(plaintext: string, masterKeyHex: string) {
+  const key = await importKey(masterKeyHex);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plaintext);
+  const cipherBuffer = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+
+  const cipherBytes = new Uint8Array(cipherBuffer);
+  const ciphertext = cipherBytes.slice(0, cipherBytes.length - 16);
+  const authTag = cipherBytes.slice(cipherBytes.length - 16);
+
+  return {
+    ciphertext: bytesToHex(ciphertext),
+    iv: bytesToHex(iv),
+    authTag: bytesToHex(authTag),
+  };
+}
+```
+
+主密钥作为平台密钥（wrangler secret）存储，绝不存入数据库或代码。
+
+安全规则：
+- GET 端点绝不返回明文密钥（只返回掩码：`sk_l••••••••xxx`）
+- 前端输入使用 `type="password"`
+- `updated_by` 记录操作人
+- 所有凭证操作都要求管理员角色
+
+## PayPal 专属处理
+
+PayPal 的流程与 Stripe 的 Webhook 优先模式不同：
+
+1. `createCheckout` → 创建 PayPal 订单（intent=CAPTURE）→ 返回授权 URL
+2. 客户在 PayPal 上授权 → 重定向到 `/checkout/success?token=<orderId>`
+3. 成功页面带上订单 id 调用 `/api/paypal/capture`
+4. 捕获成功 → 由 `createOrderFromPayment` 创建订单
+5. PayPal Webhook（`PAYMENT.CAPTURE.COMPLETED`）作为回退对账
+
+捕获是同步的——客户会立即看到确认。Webhook 是应对边缘情况（浏览器关闭、网络超时）的安全网。
+
+## 失败处理
+
+核心原则：**只有在支付确认之后才创建订单**。任何失败路径都不会产生订单；购物车始终保留。
+
+| 场景 | Stripe | PayPal |
+| --- | --- | --- |
+| 取消 | 重定向到 `/checkout`，购物车不变 | 重定向到 `/checkout`，购物车不变 |
+| 支付失败 | 在 Stripe 页面处理，原地重试 | 捕获失败 → 带错误重定向，购物车不变 |
+| 创建订单？ | 仅在 Webhook 时 | 仅在捕获成功时 |
+| 会话状态 | 在 Webhook 前保持 `pending` | `pending` → `completed` / `failed` |
+
+## 管理后台 UI
+
+管理后台的设置页面提供：
+
+- 当前激活网关的单选切换（即时生效，只影响新订单）
+- 各网关的凭证表单，显示掩码
+- 测试连接按钮（调用服务商 API 验证凭证）
+- 所有操作都记录操作人身份
+
+## 向后兼容
+
+从仅 Stripe 的配置迁移时：
+
+- 保留现有的 `stripe_session_id` / `stripe_payment_intent_id` 列
+- 迁移用 `stripe_session_id` 回填 `gateway_session_id`
+- 旧订单默认 `gateway='stripe'`
+- 原来的 `src/lib/stripe.ts` 变成一个重新导出的兼容层
+
+## 关键要点
+
+1. **掌握你自己的结账状态。** 永远不要把网关 metadata 当作事实来源。本地的 `checkout_sessions` 表让确认流程在各服务商之间保持一致。
+
+2. **接口 + 工厂。** 一个 `PaymentGateway` 接口配合数据库驱动的工厂，让你无需部署即可在运行时切换。
+
+3. **静态加密。** 数据库中的网关凭证必须加密。使用平台管理的主密钥进行 AES-256-GCM 加密是最低要求。
+
+4. **设计即幂等。** 用会话状态作为去重锚点。Webhook 会多次触发——你的系统必须能优雅地处理这一点。
+
+5. **失败时保留购物车。** 支付失败的客户绝不应丢失购物车。订单只在支付确认之后才存在。

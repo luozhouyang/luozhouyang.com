@@ -1,0 +1,65 @@
+---
+title: python-string-similarity
+description: 基于 Rust 实现的 Python 字符串相似度与距离度量，提供纯 Rust 核心和稳定的 PyO3 API。
+sidebar:
+  order: 0
+---
+
+`python-string-similarity` 是面向 Python 的字符串相似度与距离度量集合。算法使用 Rust 实现，并通过 [PyO3](https://pyo3.rs/) 暴露，因此比较运算速度很快，同时公开的 Python API 仍与最初的纯 Python 版本保持兼容。
+
+## 安装
+
+```bash
+pip install -U strsimpy
+```
+
+支持 Python 3.10-3.13。预构建的 abi3 wheel 覆盖 Linux、macOS 和 Windows；平台与源码构建要求请参阅[安装](/python-string-similarity/getting-started/installation/)。
+
+## 第一次比较
+
+```python
+from strsimpy import JaroWinkler, Levenshtein
+
+Levenshtein().distance("kitten", "sitting")      # 3
+JaroWinkler().similarity("MARTHA", "MARHTA")     # 0.9611111111111111
+```
+
+所有公开类都可以从包根路径导入。历史上按模块导入的方式，例如 `from strsimpy.levenshtein import Levenshtein`，也仍然可用。
+
+## 功能族系
+
+| 族系 | 度量 | 用途 |
+| --- | --- | --- |
+| 编辑距离 | `Levenshtein`、`WeightedLevenshtein`、`Damerau`、`OptimalStringAlignment`、`LongestCommonSubsequence`、`MetricLCS` | 字符级编辑代价及其归一化变体 |
+| 归一化相似度 | `NormalizedLevenshtein`、`JaroWinkler`、`MLIPNS`、`RatcliffObershelp`，以及 Strcmp95 例程 | 范围在 `0.0` 到 `1.0` 的分数，用于候选排序 |
+| Shingle 与 token 度量 | `NGram`、`QGram`、`Cosine`、`Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky`、`Tanimoto`、`Bag`、`MongeElkan` | 面向单词和文档的集合、profile 与 token 比较 |
+| 序列对齐 | `NeedlemanWunsch`、`SmithWaterman`、`Gotoh` | 原始对齐分数和可选的对齐路径 |
+| 压缩 | `NormalizedCompressionDistance` | 基于压缩的距离，使用游程编码器 |
+| 实验性 | `SIFT4` | 面向人类的编辑距离，可选分词器 |
+
+## 为什么采用 Rust 核心？
+
+- **默认就很快。** 热点循环运行在编译后的 Rust 中，包括滚动行编辑距离和 shingle profile。
+- **部署简单。** 单个 abi3 扩展模块随预构建 wheel 一起提供，支持 CPython 3.10 及更新版本。
+- **API 熟悉。** 保留了纯 Python 包中的类名、构造函数选项、模块路径和方法名。
+- **感知 Unicode。** 算法基于 Unicode 标量值运行，与 Python 的 `len(str)` 和索引语义一致。
+
+<Aside type="note" title="语义可能与其他库不同">
+某些度量采用了有意与流行包不同的定义。例如，Tanimoto 是标准的基于集合的度量，Tversky 使用 shingle 集合，而对齐类返回的是分数而非距离。每个算法页面都记录了这些选择，[兼容性指南](/python-string-similarity/guides/compatibility/)则汇总了主要差异。
+</Aside>
+
+## 探索文档
+
+<CardGrid>
+  <Card title="快速开始" icon="ph:rocket-launch" href="/python-string-similarity/getting-started/quickstart/">
+    用几行 Python 运行代表性的距离、相似度、对齐和压缩度量。
+  </Card>
+  <Card title="算法" icon="ph:function" href="/python-string-similarity/algorithms/">
+    了解每种度量的工作原理、数值含义以及何时选用。
+  </Card>
+  <Card title="API 参考" icon="ph:book-open-text" href="/python-string-similarity/reference/api/">
+    查询类、构造函数、方法、返回类型和注意事项。
+  </Card>
+</CardGrid>
+
+源代码、问题和发布说明托管在 [GitHub](https://github.com/luozhouyang/python-string-similarity) 上。本项目采用 MIT 许可证。

@@ -1,0 +1,110 @@
+---
+title: 提供程序
+description: 了解 Fleet 智能体提供程序，检查可用性，并连接 Claude Code、Codex、OpenCode 或通用 PTY CLI。
+sidebar:
+  order: 3
+---
+
+提供程序是守护进程侧的适配器，用于启动和控制某一类编码智能体。每个提供程序都实现相同的会话接口，但它们在传输方式、工具上报以及 Fleet 能否路由权限审批方面有所不同。守护进程会向 admin 报告每个提供程序的能力，会话只能使用机器报告为可用的提供程序。
+
+## 可用性如何工作
+
+守护进程注册六个适配器：`mock`、`claude`、`claude-acp`、`codex`、`opencode`，以及配置后的 `generic`。当提供程序的可执行文件缺失时，它会报告 `available: false`。缺少二进制文件不会阻止守护进程运行；它只是将该提供程序从 UI 的可用集合中移除。
+
+列出本地守护进程检测到的内容：
+
+```bash
+fleet daemon providers
+```
+
+该命令以 JSON 形式打印提供程序描述符，包括 `available` 和 `capabilities`。对于远程机器，请使用 `fleet admin machines providers <machine-id>`。Machines 页面会在 UI 中显示相同的信息。
+
+## 能力矩阵
+
+| 提供程序 | 传输方式 | 流式输出 | 工具调用 | 审批 | 提问 | 恢复 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `mock` | 进程内 | 是 | 是 | 是 | 是 | 是 |
+| `claude` | CLI stream-json | 是 | 是 | 否 | 否 | 是，当支持 `--resume` 时 |
+| `claude-acp` | 基于 stdio 的 ACP v1 | 是 | 是 | 是 | 是 | 否 |
+| `codex` | 基于 stdio 的 app-server JSON-RPC | 是 | 是 | 是 | 是 | 是 |
+| `opencode` | HTTP + SSE | 是 | 是 | 是 | 是 | 是 |
+| `generic` | PTY | 是 | 否 | 否 | 否 | 否 |
+
+所有提供程序都支持中断。`mock`、`claude`、`claude-acp`、`codex` 和 `opencode` 发出结构化事件；`generic` 仅发出终端文本。
+
+## Mock 提供程序
+
+`mock` 在进程内运行，无需二进制文件、凭据或网络访问。它始终可用且具有确定性，因此是 UI 开发、冒烟测试和[第一个会话](/fleet/getting-started/first-session/)演练的默认选择。
+
+消息内容用于选择场景：
+
+| 内容包含 | 行为 |
+| --- | --- |
+| `/tool` | 为 `Bash` 工具调用请求权限 |
+| `/question` | 提出两个问题并等待一批回答 |
+| `/fail` | 以 `mock_failure` 使该轮失败 |
+| `/slow` | 以 100 毫秒延迟流式输出 50 个词 |
+| `/never` | 一直运行直到被中断或关闭 |
+| 其他任何内容 | 逐词流式输出 `Echo: <text>` |
+
+## Claude Code
+
+`claude` 适配器以 print 模式启动 Claude Code CLI：
+
+```text
+claude -p --input-format stream-json --output-format stream-json --include-partial-messages --verbose
+```
+
+该二进制文件必须为守护进程账户安装，并可在其 `PATH` 上解析。恢复会话时，适配器会添加 `--resume <session-id>`，并在二进制文件支持时报告恢复为可用。
+
+Fleet 为 Claude 报告 `permission_approval: false` 和 `user_questions: false`。此适配器在 print 模式下没有文档化的权限响应通道，因此请通过 Claude Code 自身的配置来批准或拒绝工具使用，而不是使用 Fleet 的审批对话框。
+
+## 通过 ACP 使用 Claude Code
+
+`claude-acp` 适配器启动 [`@agentclientprotocol/claude-agent-acp`](https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp)，并通过 stdio 使用 Agent Client Protocol v1：
+
+```text
+claude-agent-acp
+```
+
+请为守护进程账户安装它，或将 `agent.claude_acp_bin` 指向该可执行文件。此适配器支持结构化流式输出、工具调用、权限审批和用户提问。仅在二进制文件可用时，守护进程才会注册它；旧的 `claude` 适配器仍可用于 stream-json 模式。
+
+## Codex
+
+`codex` 适配器启动 Codex app server，并通过 stdio 使用换行分隔 JSON 的 JSON-RPC 2.0：
+
+```text
+codex app-server --listen stdio://
+```
+
+请为守护进程账户安装 `codex` CLI。Codex 支持结构化流式输出、工具调用、权限审批和恢复，因此其会话使用与 mock 提供程序相同的审批对话框和生命周期控制。
+
+## OpenCode
+
+`opencode` 适配器与 OpenCode v2 HTTP API 通信，并使用服务器发送事件端点进行流式传输。默认情况下，守护进程会在随机回环端口上启动一个私有的 `opencode serve` 进程，并为其会话复用该进程。
+
+改为设置 `OPENCODE_SERVER_URL` 以连接到现有服务器。如果该服务器需要基本认证，请同时设置 `OPENCODE_SERVER_PASSWORD`；适配器会将其附加到请求中。即使 `opencode` 二进制文件不在 `PATH` 上，配置的 URL 也会使提供程序可用。
+
+OpenCode 支持流式输出、工具调用、审批和恢复。
+
+## 通用 PTY 提供程序
+
+`generic` 适配器在伪终端内运行任意兼容终端的 CLI。仅当设置了 `FLEET_GENERIC_BIN` 时才会注册它：
+
+```bash
+export FLEET_GENERIC_BIN=my-agent
+export FLEET_GENERIC_ARGS="--interactive --color=never"
+```
+
+`FLEET_GENERIC_ARGS` 按空白字符拆分。该提供程序流式输出原始终端文本并支持中断，但它没有结构化事件、没有工具卡片、没有权限审批，也不支持恢复。当某个智能体除了终端之外没有任何机器接口时，可使用它。
+
+## 配置参考
+
+提供程序二进制路径和默认提供程序是守护进程设置。关于 `[agent]` 部分和环境变量，请参阅[配置](/fleet/reference/configuration/)；关于完整的逐字段矩阵，请参阅[提供程序参考](/fleet/reference/providers/)。
+
+## 后续步骤
+
+- [第一个会话](/fleet/getting-started/first-session/)——在 UI 中运行会话。
+- [会话指南](/fleet/guides/sessions/)——审批、中断和恢复。
+- [注册机器](/fleet/guides/enroll-a-machine/)——准备远程守护进程主机。
+- [CLI 参考](/fleet/reference/cli/)——从终端检查机器和提供程序。

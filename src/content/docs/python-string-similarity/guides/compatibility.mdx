@@ -1,0 +1,327 @@
+---
+title: 语义、限制与差异
+description: strsimpy 0.5.0 与 TextDistance 及其他实现不同行为的集中参考。
+sidebar:
+  order: 3
+---
+
+多种字符串度量都有不止一种被接受的定义。在必须做出选择的地方，`strsimpy` 0.5.0 遵循有文档记录的定义，以及上游 Java 库（如果存在）的行为。本页汇总了与 TextDistance 4.6.2 及其他常见实现之间有意保留的差异，以及最容易遗漏的边界情况。
+
+这些是语义选择，而非偶然。如果某个分数与其他包不同，请先检查下面的定义，再将其视为缺陷。
+
+## 摘要
+
+| 度量 | 本库 | 常见替代实现 | 实际影响 |
+| --- | --- | --- | --- |
+| `Tversky` | k-shingle 集合 | TextDistance 使用多重集 | 这里重复的 shingle 只计一次。 |
+| `Tanimoto` | 标准集合系数，等同于 Jaccard | TextDistance 应用 `log2` | 不会出现负相似度，也不会出现 `-inf`。 |
+| `RatcliffObershelp` | `difflib` 平局处理 | 其他库可能以不同方式处理平局 | 在重复模式上分数可能不对称。 |
+| `MLIPNS` | 二元产品名称启发式 | 通用相似度 | 对短字符串有意宽容。 |
+| `StrCmp95` | 仅 ASCII 的混淆表加分 | 更广泛的语音表 | 非 ASCII 字符对不会获得部分加分。 |
+| `MongeElkan` | 标准分母 | TextDistance 除以第一个 token 数量的平方 | 多 token 分数不同。 |
+| 对齐类 | 原始分数 | 距离或相似度 API | 分数可能为负，且未归一化。 |
+| `NormalizedCompressionDistance` | 仅 RLE | zlib、bz2 或 lzma 压缩器 | 值取决于压缩器，且不总是在 `[0, 1]` 内。 |
+| `Bag` | 仅字符多重集距离 | 相似度 API | 没有归一化相似度方法。 |
+
+## Shingle 度量共享同一个 profile 定义
+
+`QGram`、`Cosine`、`Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky` 和 `Tanimoto` 首先将字符串转换为 k-shingle。在生成 shingle 之前，每段连续的 Python 空白都会被折叠为单个 ASCII 空格。随后 profile 统计每个不同的 shingle；集合类度量则丢弃计数。
+
+由此产生两个结果：
+
+- `Jaccard(3).similarity("   ", "   ")` 为 `1.0`，因为原始字符串相等，但 `Jaccard(3).similarity("   ", "    ")` 为 `0.0`：字符串不同，并且在归一化后都无法产生 3-shingle。
+- `QGram(2).distance("aaaa", "aa")` 为 `2`，因为 profile 统计出现次数；而 `Jaccard(2).similarity("aaaa", "aa")` 为 `1.0`，因为两个集合都是 `{'aa'}`。
+
+`NGram` 是例外：它比较原始输入，不归一化空白。
+
+## Tversky：集合而非多重集
+
+Tversky 索引为：
+
+```text
+|A intersect B| / (|A intersect B| + alpha * |A - B| + beta * |B - A|)
+```
+
+此实现将两个输入转换为 k-shingle 的**集合**。重复的 shingle 只计一次。TextDistance 使用多重集，因此两个库在重复较多的输入上不一致，例如 `k=2` 时的 `("aaa", "aa")`；在这里相似度为 `1.0`。
+
+```python
+from strsimpy import Tversky
+
+print(Tversky(1, 1.0, 1.0).similarity("abc", "bcd"))
+print(Tversky(1, 1.0, 0.0).similarity("abc", "ab"))
+print(Tversky(1, 1.0, 0.0).similarity("ab", "abc"))
+```
+
+```text
+0.5
+0.6666666666666666
+1.0
+```
+
+当 `alpha = beta = 1.0` 时，该索引就是 Jaccard 索引。当 `alpha = beta = 0.5` 时，它是 Sorensen-Dice 系数。当 `alpha != beta` 时结果不对称，其距离 `1 - similarity` 也不对称。
+
+`alpha` 和 `beta` 必须是有限、非负且不能同时为零；否则构造函数会抛出 `ValueError`。
+
+## Tanimoto：标准集合系数
+
+对于二元向量或集合向量，标准 Tanimoto 相似度就是 Jaccard 索引：
+
+```text
+|A intersect B| / |A union B|
+```
+
+因此 `Tanimoto(k)` 与 `Jaccard(k)` 一致，其距离为 `1 - similarity`，是一个度量。
+
+```python
+from strsimpy import Tanimoto
+
+tanimoto = Tanimoto(2)
+print(tanimoto.similarity("night", "nacht"))
+print(tanimoto.distance("night", "nacht"))
+```
+
+```text
+0.14285714285714285
+0.8571428571428572
+```
+
+TextDistance 的 `Tanimoto` 则返回 `log2(Jaccard)`。这会在部分重叠时产生负相似度，在不相交输入时产生 `-inf`。本库有意使用标准集合定义，因此其相似度在 `[0, 1]` 内。这里只暴露二元/集合变体；扩展的实数值计数向量变体未实现。
+
+## Ratcliff-Obershelp：difflib 平局处理
+
+Ratcliff-Obershelp 反复查找最长公共子串，统计其长度，并对其左右两侧的部分递归处理：
+
+```text
+similarity = 2 * matched / (len(s0) + len(s1))
+distance   = 1 - similarity
+```
+
+等长公共子串之间的平局按 Python `difflib` 的方式解决：在第一个字符串中最先开始者优先，其次是在第二个字符串中最先开始者。该规则是确定性的但不对称，因此交换参数时重复模式可能产生不同的分数：
+
+```python
+from strsimpy import RatcliffObershelp
+
+print(RatcliffObershelp().similarity("bcd", "aadcbbddd"))
+print(RatcliffObershelp().similarity("aadcbbddd", "bcd"))
+```
+
+```text
+0.3333333333333333
+0.16666666666666666
+```
+
+其他性质：
+
+- 空白不会被归一化；空格作为普通字符计数。
+- 它不是度量，并且可能违反对称性。
+- 最坏情况成本为 `O(m*n*min(m,n))`。实现使用显式栈，因此长重复输入不会导致调用栈溢出。
+- 它是 `difflib.SequenceMatcher.ratio()` 背后的公式。在长输入上对照 `difflib` 时，请使用 `autojunk=False` 禁用其自动 junk 启发式，以避免与平局处理无关的差异。
+
+## MLIPNS：二元且对短字符串宽容
+
+MLIPNS 是一种产品名称启发式，而非通用相似度。它只返回 `0.0` 或 `1.0`，并且 `distance()` 为 `1 - similarity`。
+
+```python
+from strsimpy import MLIPNS
+
+print(MLIPNS().similarity("abcg", "abcdeg"))
+print(MLIPNS().similarity("abcg", "abcdefg"))
+print(MLIPNS().similarity("ab", "cd"))
+print(MLIPNS().similarity("abcd", "wxyz"))
+```
+
+```text
+1.0
+0.0
+1.0
+0.0
+```
+
+默认值为 `threshold=0.25` 和 `max_mismatches=2`。`threshold` 是仍被接受的最大不匹配比例，`max_mismatches` 是第一次之后额外比较的轮数。非有限的阈值或超出 `[0, 1]` 的阈值会抛出 `ValueError`。
+
+该度量对短输入有意宽容：`"ab"` 与 `"cd"` 会被认为相似。它不是度量。只有当应用专门用于产品名称匹配时才使用它。
+
+## Strcmp95：仅 ASCII 的混淆表加分
+
+Strcmp95 是美国人口普查局的字符串比较例程。它是带有语音和 OCR 混淆表的 Jaro-Winkler 变体。
+
+比较之前，两个输入都会去掉首尾的 Python 风格空白，并按码点转为大写。结果位于 `[0, 1]`，且 `distance()` 为 `1 - similarity`。
+
+```python
+from strsimpy import StrCmp95
+
+strcmp = StrCmp95()
+print(strcmp.similarity("MARTHA", "MARHTA"))
+print(strcmp.similarity("  martha  ", "marhta"))
+print(strcmp.similarity("Ä", "A"))
+print(strcmp.similarity("O", "0"))
+```
+
+```text
+0.9611111111111111
+0.9611111111111111
+0.0
+0.0
+```
+
+两个限制解释了最后两个值：
+
+- 混淆表的部分加分仅授予 ASCII 码点大于 0 且小于 91 的字符，这是原始 C 实现使用的范围。非 ASCII 字符仍可精确匹配，但永远不会获得部分加分，因此 `"Ä"` 与 `"A"` 得分为 `0.0`。
+- 只有当已经存在至少一个精确匹配时，才会应用混淆表。即使表中包含该字符对，`"O"` 与 `"0"` 的得分仍为 `0.0`。
+
+大写转换按码点使用 Rust 的 Unicode 表，对于少数特殊码点可能与 Python 的 `str.upper()` 不同。常见情况如 `ß` 转为 `SS` 行为一致。传入 `long_strings=True` 可启用原始算法中额外的长字符串调整。
+
+## Monge-Elkan：标准公式与空白分词
+
+标准的 Monge-Elkan 相似度为：
+
+```text
+ME(A, B) = (1 / |A|) * sum over a in A of max over b in B of sim_inner(a, b)
+```
+
+`similarity(s0, s1)` 使用 Python `str.split()` 语义拆分两个输入：连续的 Unicode 空白分隔 token；首尾空白被忽略。标点与大小写会保留。要使用自定义分词，请先自行拆分文本，然后用单个空格连接 token 再调用。
+
+```python
+from strsimpy import MongeElkan
+
+print(MongeElkan().similarity("Niall", "Neal"))
+print(MongeElkan().similarity("a b", "b c"))
+print(MongeElkan().similarity("a b", "a"))
+print(MongeElkan(symmetric=True).similarity("a b", "a"))
+```
+
+```text
+0.8049999999999999
+0.5
+0.5
+0.75
+```
+
+内部相似度默认为 `"jaro_winkler"`；也可以使用 `"normalized_levenshtein"`。默认方向是不对称的，因为平均是在第一个 token 列表上进行的。使用 `symmetric=True` 时，会取正向和反向分数的平均值。
+
+TextDistance 的多 token 实现将聚合值除以第一个 token 数量的平方，而不是除以第一个 token 数量。这在单 token 输入上恰好一致，但会使多 token 分数偏低。对于 `("a b", "b c")`，标准分数是 `0.5`；将同一聚合值除以四会得到 `0.25`。
+
+两个 token 列表都为空时相似度为 `1.0`；恰好一个列表为空时为 `0.0`。这些约定在不对称和对称模式下都适用。
+
+## 对齐：原始分数而非距离
+
+`NeedlemanWunsch`、`SmithWaterman` 和 `Gotoh` 暴露的是对齐**分数**：
+
+- `score(s0, s1)` 返回原始 `float`。分数可能为负。
+- `alignment(s0, s1)` 返回 `(op, source, target)` 元组，其中 `op` 为 `"match"`、`"substitute"`、`"insert"` 或 `"delete"`；空位使用 `""`。
+
+对于 Needleman-Wunsch 和 Smith-Waterman，默认值为 `match_score=1.0`、`mismatch_score=-1.0` 和 `gap_cost=1.0`。Gotoh 使用 `gap_open=1.0` 和 `gap_extend=0.5`。
+
+这些类都没有 `distance()` 或 `similarity()`，也都未注册为 `StringDistance`。不要比较用不同参数计算出的分数，也不要将其解释为百分比。
+
+### Smith-Waterman 返回最大单元格
+
+Smith-Waterman 局部对齐忽略不相关的前缀和后缀。分数是动态规划矩阵中任意位置的最大单元格，而不是右下角单元格，因此始终非负。
+
+```python
+from strsimpy import SmithWaterman
+
+print(SmithWaterman().score("AGACTAGTTAC", "CGAGACGT"))
+print(SmithWaterman().score("abc", "xyz"))
+```
+
+```text
+4.0
+0.0
+```
+
+一些参考实现（包括 TextDistance）返回的是右下角单元格，因此对第一个字符串对报告 `1.0`。本库报告正确的局部对齐分数 `4.0`。当不存在正分局部对齐时，分数为 `0.0`，且 `alignment()` 返回空列表。
+
+### Gotoh：空输入与 `gap_extend=0`
+
+Gotoh 使用仿射空位罚分：长度为 `L` 的空位段成本为 `gap_open + (L - 1) * gap_extend`。空字符串会被显式处理，因此非空输入会成为单个空位段：
+
+```python
+from strsimpy import Gotoh, NeedlemanWunsch
+
+print(Gotoh().score("", "abc"))
+print(Gotoh(gap_open=1.0, gap_extend=0.0).score("a", "aaaa"))
+print(NeedlemanWunsch(gap_cost=1.0).score("a", "aaaa"))
+```
+
+```text
+-2.0
+0.0
+-2.0
+```
+
+TextDistance 在 Gotoh 遇到空输入时会抛出 `IndexError`；本库不会。设置 `gap_extend=0` **不会**将 Gotoh 退化为 Needleman-Wunsch 的线性空位：此时整个空位段只支付一次 `gap_open`，而线性对齐会为每个空位字符收取 `gap_cost`。在上面的第二个示例中，Gotoh 支付一次匹配和一个空位段，得到 `0.0`；Needleman-Wunsch 支付一次匹配和三个空位列，得到 `-2.0`。在这些参数下，两个模型只有在每个空位段长度都为一时才一致。
+
+`alignment()` 为每个空位字符输出一个操作；连续的插入或删除不会合并为空位段。平局以确定性方式解决：Needleman-Wunsch 优先对角线，然后是删除，然后是插入；Smith-Waterman 从按行优先顺序的第一个最大单元格开始；Gotoh 优先配对状态，然后是目标中的空位，然后是源中的空位。其他库可能选择具有相同分数的不同最优对齐。
+
+## 归一化压缩距离：仅 RLE
+
+NCD 比较压缩后的大小：
+
+```text
+NCD(s0, s1) = (C(s0 + s1) - min(C(s0), C(s1))) / max(C(s0), C(s1))
+```
+
+两种拼接顺序都会被计算，并使用较小的压缩大小，因此结果在构造上是对称的。如果两个压缩大小都为零（两个输入都为空），距离为 `0.0`。
+
+```python
+from strsimpy import NormalizedCompressionDistance
+
+ncd = NormalizedCompressionDistance()
+print(ncd.distance("aaaa", "aaab"))
+print(ncd.distance("abc", "abc"))
+print(ncd.distance("aaa", "aaa"))
+print(ncd.distance("", "abc"))
+```
+
+```text
+0.3333333333333333
+1.0
+0.0
+1.0
+```
+
+实现限制很重要：
+
+- 只提供 `"rle"` 压缩器。`zlib`、`bz2` 和 `lzma` 不可用；未知的压缩器名称会抛出 `ValueError`。
+- 值取决于压缩器。相同字符串不保证得分为 `0`：RLE 对 `"abc"` 与 `"abc"` 给出 `1.0`，但对 `"aaa"` 与 `"aaa"` 给出 `0.0`。
+- 值不保证落在 `[0, 1]` 内。
+- RLE 基于 Unicode 码点运行，并以字符而非字节计量压缩后的大小。超过两个相同字符的连续段会编码为该长度的十进制数字后跟该字符（`"3a"`）；长度为 1 或 2 的连续段原样输出。
+- 只提供 `distance()`。该类未注册为 `StringDistance`。
+
+## Bag：仅字符多重集距离
+
+Bag 距离是两个字符串字符袋之间较大的多重集差：
+
+```text
+Bag(A, B) = max(|A - B|, |B - A|)
+          = max(len(s0), len(s1)) - |A intersect B|
+```
+
+它是对称的，满足三角不等式，并且是一个度量。字符顺序和位置被忽略，因此变位词的距离为 `0`。
+
+```python
+from strsimpy import Bag
+
+print(Bag().distance("qwe", "ewq"))
+print(Bag().distance("qwe", "rtys"))
+print(Bag().distance("", "abc"))
+```
+
+```text
+0
+4
+3
+```
+
+`Bag` 只提供 `distance()`。它没有 `similarity()`，也没有归一化形式；如果你需要 `[0, 1]` 内的值，在较长字符串非空的情况下自行除以 `max(len(s0), len(s1))`。它操作字符而非单词，并且不归一化空白。
+
+## 本静态站点上的文档访问
+
+这个 Nimbus 文档站点作为静态资源部署在 GitHub Pages 上。没有请求时服务器，因此站点不会为浏览器或 agent 执行服务端 Markdown 协商，也不暴露远程 MCP 端点。替代表示仍然作为静态文件发布：每个页面都有直接的 `index.md` 渲染和编写的 `index.mdx` 源文件，站点级的 `llms.txt`（以及各章节级文件和 `llms-full.txt`）仍可供偏好纯文本的 agent 使用。
+
+## 相关
+
+- [选择算法](/python-string-similarity/guides/choosing-an-algorithm/)：对归一化、原始、度量与非度量方法进行任务优先的比较。
+- [性能](/python-string-similarity/guides/performance/)：复杂度和内存以及码点语义。
+- [API 参考](/python-string-similarity/reference/api/)：构造函数、返回类型、ABC 注册和 pickle。

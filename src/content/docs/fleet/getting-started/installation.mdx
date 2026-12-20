@@ -1,0 +1,363 @@
+---
+title: 安装
+description: 使用跨平台发行版安装程序安装 Fleet，或在 Linux、macOS 或 Windows 上从源代码构建 admin、守护进程、CLI 和 Web UI。
+sidebar:
+  order: 0
+---
+
+Fleet 以三个二进制文件的形式发布——`fleet-admin`、`fleet-daemon` 和 `fleet` CLI——外加由 admin 提供的 Web UI。有两条受支持的安装路径：
+
+1. **发行版安装程序（推荐）。** 一条命令即可下载适用于你所在平台的已验证归档，安装二进制文件和 Web 资源，配置两个角色，并安装开机自启的系统服务。
+2. **源代码构建。** 自行构建工作区和 Web UI，准备与发行版归档相同的目录布局，然后运行 `fleet install --from-dir`。
+
+## 一种部署配置
+
+Fleet 恰好只有一种部署配置：**server**。调用方用户拥有所有存放数据的内容，主机的服务管理器在启动时启动这些进程：
+
+| 项目 | 位置 |
+| --- | --- |
+| 配置、密钥、数据库、日志 | `~/.fleet/<role>/` |
+| 已安装的二进制文件 | `~/.local/bin/`（使用 `--prefix` 覆盖） |
+| Web 资源 | `<prefix>/share/fleet/web` |
+| macOS 服务定义 | `/Library/LaunchDaemons/dev.fleet.<role>.plist` |
+| Linux 服务定义 | `/etc/systemd/system/fleet-<role>.service` |
+| Windows 服务定义 | Task Scheduler 任务 `fleet-admin` 和 `fleet-daemon` |
+
+这些服务**以调用方用户身份**运行，而非 root 或 LocalSystem。这样可以让守护进程保持在拥有仓库、编码智能体和凭据的账户之内。配置和状态绝不会以 root 身份写入，Fleet 也绝不会执行 `sudo fleet`。
+
+提权只会请求一次，并且仅用于写入服务定义的固定命令（`/Library/LaunchDaemons`、`/etc/systemd/system` 或 Task Scheduler）。`fleet install --yes` 在 Unix 上使用免密码 sudo，在 Windows 上仍会显示 UAC 提示；如果没有免密码 sudo，安装程序会打印确切的高权限命令并以非零状态退出，而不是反复提示。
+
+## 使用发行版安装程序安装
+
+<Steps>
+
+1. **审查脚本。** 将远程脚本通过管道传入 shell 会以你的权限执行它。如果你想先阅读它，请先下载：
+
+   ```bash
+   curl -fsSLO https://luozhouyang.com/fleet/install.sh
+   less install.sh
+   sh install.sh
+   ```
+
+   或者直接运行：
+
+   ```bash
+   curl -fsSL https://luozhouyang.com/fleet/install.sh | sh
+   ```
+
+2. **选择前缀。** 默认值为 `~/.local`，安装程序拒绝以 root 身份运行：
+
+   ```bash
+   curl -fsSL https://luozhouyang.com/fleet/install.sh | \
+     sh -s -- --prefix "$HOME/.local"
+   ```
+
+3. **固定版本**（当你不需要最新发行版时）：
+
+   ```bash
+   curl -fsSL https://luozhouyang.com/fleet/install.sh | \
+     sh -s -- --version v0.2.2
+   ```
+
+4. **将二进制文件添加到你的 `PATH`**（如果该前缀尚未在其中）：
+
+   ```bash
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+   将该行添加到你的 shell 配置文件中以长期保留。
+
+</Steps>
+
+安装程序会检测 `linux` / `darwin` 和 `x86_64` / `arm64`，从 [GitHub releases](https://github.com/luozhouyang/fleet/releases) 下载 `fleet-<os>-<arch>.tar.gz`，依据该发行版的 `SHA256SUMS` 进行校验，然后安装：
+
+| 路径 | 内容 |
+| --- | --- |
+| `<prefix>/bin/fleet` | 管理 CLI |
+| `<prefix>/bin/fleet-admin` | 控制平面 |
+| `<prefix>/bin/fleet-daemon` | 机器守护进程 |
+| `<prefix>/share/fleet/web` | 由 `fleet-admin` 提供的已构建 Web UI |
+| `<prefix>/share/fleet/install.json` | 安装清单（版本、端口、文件、服务） |
+| `~/Applications/Fleet.app`（macOS） | 在 Login Items & Extensions 中命名 launchd 任务的应用程序包 |
+
+Linux 归档针对 musl 进行静态链接。它们不依赖主机的 glibc 版本，因此同一个归档可同时用于当前和较旧的发行版。
+
+<Aside type="note" title="安装程序需要已发布的发行版">
+  发行版在推送 `v*` 标签时由 `Release` GitHub Actions 工作流生成。如果尚不存在适用于你平台的发行版，请使用[源代码构建](#build-and-install-from-source)。
+</Aside>
+
+### 平台说明
+
+<Tabs>
+<TabItem label="Linux">
+
+安装程序将 systemd 单元写入 `/etc/systemd/system`，并请求一次 sudo。这些单元使用 `User=<you>`、`Environment=HOME=<your home>` 和 `ProtectHome=false`；没有专用服务用户，也没有环境文件。admin 和守护进程只读写 `~/.fleet`。
+
+```bash
+curl -fsSL https://luozhouyang.com/fleet/install.sh | sh
+```
+
+如果 sudo 不可用，安装程序会暂存单元文件，打印确切的 `sudo install …` 和 `systemctl enable --now` 命令，并以非零状态退出。运行这些命令，然后运行 `fleet status`。
+
+</TabItem>
+<TabItem label="macOS">
+
+相同的安装程序会检测 `darwin`，并默认安装到 `~/.local`。它还会将 `Fleet.app` 复制到 `~/Applications` 并注册到 LaunchServices。正是这个包使 macOS 在 **System Settings → General → Login Items & Extensions** 中显示 **Fleet**，而不是 Developer ID 证书名称；仅有签名的二进制文件没有显示名称，因此 macOS 会回退到签名者名称。使用 `--no-app` 跳过该包，或使用 `--app-dir DIR` 将其安装到其他位置。
+
+Fleet 使用 launchd 管理 macOS 进程。它会将 LaunchDaemons 写入 `/Library/LaunchDaemons`，在开机时、登录前以你的账户运行：
+
+```bash
+curl -fsSL https://luozhouyang.com/fleet/install.sh | sh
+```
+
+守护进程在注销后仍能存活，并且不依赖 GUI 会话。仍有两条 macOS 限制适用：
+
+- **TCC：** 受保护的文件夹（Desktop、Documents、Downloads、可移动卷）按可执行文件授予访问权限。安装后在 **System Settings → Privacy & Security** 中为 `fleet-daemon` 授予访问权限；开机时启动的守护进程本身无法显示 TCC 提示。
+- **FileVault：** 重启后首次解锁之前，数据卷尚未挂载，因此在有人解锁磁盘之前 Fleet 无法启动。这是平台限制，而非 Fleet 服务故障。
+
+日志写入 `~/.fleet/<role>/logs/<role>.log`，并以 10 MiB 轮转，保留一份备份。launchd 自身的 `.out.log`/`.err.log` 文件仅捕获早期的 panic。状态位于 `~/.fleet` 下。
+
+可通过 Homebrew 获取隧道客户端：
+
+```bash
+brew install cloudflared
+brew install --cask tailscale
+```
+
+Tailscale 仍需要 GUI 批准 VPN/网络扩展。请参阅[远程访问](/fleet/guides/remote-access/)。
+
+<Aside type="caution" title="macOS 签名取决于发行版密钥">
+  当仓库配置了 Apple 签名密钥时，macOS 归档（包括 `Fleet.app`）会使用 Developer ID 签名并公证；应用程序的票据会被钉扎（stapled），以便离线通过 Gatekeeper 检查。未签名的构建可能会被 Gatekeeper 阻止；请在 **System Settings → Privacy & Security** 中允许它们，或者如果你的策略要求本地构建的产物，则从源代码构建。
+</Aside>
+
+</TabItem>
+<TabItem label="WSL2">
+
+在发行版内使用 Linux 安装程序。在 WSL2 中，如果已启用 systemd 则使用 systemd；否则仅安装文件，并以前台方式或通过回退监督程序运行这些进程。
+
+- 将仓库放在 WSL 文件系统中（例如 `~/code` 下），不要放在 `/mnt/c` 上；跨文件系统访问速度慢，且可能破坏文件监视。
+- 启用 systemd 时，常规安装程序可以工作。未启用 systemd 时，运行 `sh install.sh --no-service`，然后运行 `fleet admin setup --no-install-service` 和 `fleet daemon setup --no-install-service` 以使用监督程序。
+- 在 Windows 浏览器中打开 `http://127.0.0.1:8787`。WSL2 会转发回环地址，因此无需发布端口即可访问 admin。
+
+</TabItem>
+<TabItem label="Windows">
+
+从普通的非提权提示符中运行 PowerShell 安装程序：
+
+```powershell
+irm https://luozhouyang.com/fleet/install.ps1 | iex
+```
+
+引导程序会下载并验证 zip，然后运行 `fleet.exe install`。Fleet 默认安装到 `%LOCALAPPDATA%\Fleet`，并通过 UAC 请求一次提权。提权后的进程会注册两个 Task Scheduler 任务：
+
+- `fleet-admin` 和 `fleet-daemon` 在开机时使用存储的凭据启动，并以你的账户而非 `LocalSystem` 身份运行。
+- `LogonType=Password` 意味着密码的更改或过期会破坏存储的凭据；请重新运行安装程序以刷新它。
+- 空密码、仅使用 Windows Hello 的账户或某些联合账户可能不支持凭据存储式启动任务。
+- 这些任务使用 `LeastPrivilege`，并且没有执行时间限制。Task Scheduler 不捕获 stdout，因此两个二进制文件都会以相同的 10 MiB 轮转方式记录到 `%USERPROFILE%\.fleet\<role>\logs\<role>.log`。
+
+```powershell
+# Add the CLI to PATH for this session, or set it permanently in
+# System Properties -> Environment Variables.
+$env:PATH = "$env:LOCALAPPDATA\Fleet\bin;$env:PATH"
+
+# Check the installed tasks
+schtasks /Query /TN fleet-admin /V
+schtasks /Query /TN fleet-daemon /V
+
+# Open the admin
+Start-Process http://127.0.0.1:8787
+```
+
+配置、密钥、数据库和日志全部位于 `%USERPROFILE%\.fleet` 下。server 配置没有 `%ProgramFiles%` 或 `%ProgramData%` 安装。
+
+如果 `fleet uninstall` 无法删除某个任务，请从提权的 PowerShell 中运行一次；任务删除遵循通常的 Task Scheduler ACL。
+
+<Aside type="note" title="Windows 看门狗状态">
+  Linux 和 macOS 安装包含由 root 拥有的看门狗。此构建尚未注册 Windows 的 SYSTEM 任务看门狗；Windows 依赖任务的 `RestartOnFailure` 策略以及启动恢复。`fleet doctor` 仅在其已安装的平台上报告看门狗。
+</Aside>
+
+</TabItem>
+</Tabs>
+
+### 安装程序选项
+
+| 选项 | 默认值 | 效果 |
+| --- | --- | --- |
+| `--version VERSION` | `latest` | 要安装的发行版，例如 `v0.2.2` |
+| `--prefix DIR` | `~/.local`（Windows：`%LOCALAPPDATA%\Fleet`） | 二进制文件和 Web 资源的安装前缀 |
+| `--port PORT` | `8787` | Admin 回环端口；安装程序拒绝已被绑定的端口 |
+| `--yes` | 关 | 绝不提示输入 sudo；需要免密码 sudo |
+| `--no-service` | 关 | 仅复制文件；不安装服务定义 |
+| `--no-app` | 关 | macOS：跳过 `Fleet.app` 包装 |
+| `--app-dir DIR` | `~/Applications` | macOS：应用程序包位置 |
+| `--force` | 关 | 替换现有二进制文件 |
+| `--dry-run` | 关 | 打印解析后的计划并退出 |
+
+环境变量 `FLEET_VERSION`、`FLEET_PREFIX` 和 `FLEET_BASE_URL` 可为镜像或本地测试覆盖版本、前缀和下载基础地址。
+
+### 修复
+
+`fleet install --repair` 会基于已安装的配置重新渲染并重新加载服务定义和看门狗，而不替换二进制文件。在更改 `PATH` 后、macOS TCC 变更后，或 `fleet doctor` 报告缺少服务或看门狗时使用它。
+
+```bash
+fleet install --repair
+```
+
+## 要求
+
+发行版安装程序需要：
+
+| 要求 | 原因 |
+| --- | --- |
+| `curl` | 下载发行版归档和校验和 |
+| `tar` | 解压归档 |
+| `sha256sum` 或 `shasum` | 当 `SHA256SUMS` 可用时验证归档 |
+| `sudo`（Linux、macOS） | 安装一次固定的服务定义 |
+| systemd（Linux）或 launchd（macOS） | 在开机时承载进程 |
+
+看门狗在 Unix 上运行时需要 `curl`，在 Windows 上需要 PowerShell 5.1。它作为 root/SYSTEM 运行以便重启系统服务，但只执行固定命令：不进行 eval、不进行 source，也不调用 Fleet 二进制文件。
+
+源代码构建额外需要：
+
+| 要求 | 版本 |
+| --- | --- |
+| Rust | 1.89 或更新版本 |
+| Node.js | 22 |
+| pnpm | 12.23 |
+| Git | 较新的发行版 |
+
+## 从源代码构建并安装
+
+<Steps>
+
+1. **安装 JavaScript 依赖。** 在仓库根目录执行：
+
+   ```bash
+   pnpm install
+   ```
+
+2. **构建发行版二进制文件。** 这些脚本会从你的 `PATH` 中调用 `cargo`：
+
+   ```bash
+   pnpm build:release
+   ```
+
+   这会将 `fleet-admin`、`fleet-daemon` 和 `fleet` 构建到 `target/release/`。如果只需构建 CLI，请运行 `pnpm build:cli`。
+
+3. **构建 Web UI。**
+
+   ```bash
+   pnpm build:web
+   ```
+
+   输出会落在 `apps/web/dist`，由 admin 提供。
+
+4. **准备发行版形态的目录并安装它。**
+
+   ```bash
+   rm -rf target/fleet-dist
+   mkdir -p target/fleet-dist/bin
+   cp target/release/fleet target/release/fleet-admin target/release/fleet-daemon \
+     target/fleet-dist/bin/
+   cp -R apps/web/dist target/fleet-dist/web
+
+   ./target/release/fleet install --from-dir target/fleet-dist
+   ```
+
+   `fleet install` 会在无需提权的情况下写入用户文件，然后请求一次 sudo（Windows 上为 UAC）以安装服务定义。传入 `--no-service` 可在文件复制后停止，或传入 `--dry-run` 打印计划。
+
+</Steps>
+
+在 macOS 上，构建并安装应用程序包，使 Login Items 显示 **Fleet**：
+
+```bash
+scripts/release/package-macos.sh \
+  --bin-dir target/release --web-dir apps/web/dist --output-dir dist
+cp -R dist/Fleet.app ~/Applications/Fleet.app
+```
+
+## 路径
+
+server 配置在无论哪个平台上都使用同一组路径：
+
+| 项目 | 位置 |
+| --- | --- |
+| Admin 配置 | `~/.fleet/admin/config.toml` |
+| Admin 数据库 | `~/.fleet/admin/fleet-admin.db` |
+| 守护进程配置 | `~/.fleet/daemon/config.toml` |
+| 守护进程数据库 | `~/.fleet/daemon/fleet-daemon.db` |
+| 机器密钥 | 位于守护进程状态目录下 |
+| 机器令牌 | 位于机器密钥旁边 |
+| 日志 | `~/.fleet/<role>/logs/<role>.log` |
+| Web 资源 | `<prefix>/share/fleet/web` |
+| 安装清单 | `<prefix>/share/fleet/install.json` |
+
+`~/.fleet` 必须归你所有且权限为 `0700`；安装程序文件有自己的权限（配置和令牌为 `0600`，服务定义为 `0644`，二进制文件和看门狗脚本为 `0755`）。安装程序拒绝在归 root 所有的 `~/.fleet` 上继续，并打印用于修复的 `chown` 命令。
+
+<Aside type="caution" title="不支持从 server 配置之前的安装迁移">
+  此发行版不提供向后兼容性。安装前请移除旧的归 root 所有的服务单元、`/etc/fleet`、`/var/lib/fleet`、`%ProgramData%\fleet` 以及归 root 所有的 `~/.fleet`。安装程序不会导入它们的数据库、密钥或令牌。
+</Aside>
+
+## 验证安装
+
+先运行只读检查。如果你安装到了 `~/.local`，请确保 `~/.local/bin` 在 `PATH` 上：
+
+```bash
+fleet status
+fleet doctor
+```
+
+`fleet status` 报告两个角色：两者都健康时退出码为 `0`，某个角色已停止时为 `1`，某个角色降级或不健康时为 `2`。`fleet doctor` 运行只读的配置、服务和看门狗检查，任何检查失败时退出码为 `1`。
+
+直接探测就绪状态：
+
+```bash
+curl -fsS http://127.0.0.1:8787/api/v1/ready
+```
+
+仅当数据库可达、迁移为最新且 Web 索引存在时，`/api/v1/ready` 才返回 `200`。启动期间，它会返回 `503` 并附带失败的检查项。`/api/v1/health` 仍是存活探测端点。
+
+然后在浏览器中打开 `http://127.0.0.1:8787`。生产构建不嵌入默认令牌，因此在输入令牌之前，UI 会显示认证门。admin 令牌存储在 `~/.fleet/admin/config.toml` 中，可通过 `fleet admin config show --reveal` 读取。在 UI 中铸造的用户令牌使用 `flu_` 前缀。
+
+如果 admin 健康但守护进程尚未配对，请按照[注册机器](/fleet/guides/enroll-a-machine/)操作，或继续[快速开始](/fleet/getting-started/quick-start/)。
+
+## 升级
+
+`fleet upgrade --yes` 会从经过验证的发行版归档替换二进制文件和 Web 资源，重启原生服务，并在宣布成功之前检查 `/api/v1/ready`。如果某个服务未达到就绪状态，则恢复之前的二进制文件和 Web 资源，并用它们重启服务。不承诺数据库模式在主要版本之间保持向后兼容；升级生产数据前请先备份。
+
+```bash
+fleet upgrade --yes
+```
+
+非交互式的 `--yes` 升级会使用 `sudo -n` 重启系统服务，因此在 Linux 和 macOS 上需要免密码 sudo；请从不带 `--yes` 的终端运行以只获得一次提示。如果重启或就绪检查失败，升级会恢复之前的二进制文件和 Web 资源并重启它们。
+
+如果要改为通过发行版安装程序重新安装，请使用 `--force` 重新运行它：
+
+```bash
+curl -fsSL https://luozhouyang.com/fleet/install.sh | \
+  sh -s -- --force
+```
+
+重新运行安装程序会刷新服务定义、看门狗和 macOS 应用程序包。从较旧布局升级后，请运行一次 `fleet install --repair`，以便 launchd 采纳文件日志和看门狗。
+
+## 卸载
+
+```bash
+fleet uninstall --yes
+```
+
+这会移除两个原生服务、看门狗、已安装的二进制文件、Web 资源以及 macOS 应用程序包。除非传入 `--purge`，否则 `~/.fleet` 下的配置和数据会保留：
+
+```bash
+fleet uninstall --yes --purge
+```
+
+在 macOS 和 Linux 上，移除过程使用与安装程序相同的固定 sudo 命令。在 Windows 上，它会移除 Task Scheduler 任务。
+
+## 后续步骤
+
+- [快速开始](/fleet/getting-started/quick-start/)——在同一台主机上运行两个角色。
+- [提供程序](/fleet/getting-started/providers/)——安装并验证智能体。
+- [配置参考](/fleet/reference/configuration/)——检查每一项设置和环境变量。
+- [CLI 参考](/fleet/reference/cli/)——查找命令和标志。
+- [项目状态](/fleet/project/status/)——查看当前已实现的内容。

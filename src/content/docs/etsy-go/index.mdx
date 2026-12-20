@@ -1,0 +1,82 @@
+---
+title: etsy-go
+description: 适用于 Etsy Open API v3 的 Go SDK，提供类型化客户端、OAuth 2.0 PKCE 辅助工具以及自动刷新令牌功能。
+sidebar:
+  order: 0
+---
+
+`etsy-go` 是一个小巧、符合 Go 习惯的 SDK，用于
+[Etsy Open API v3](https://developers.etsy.com/documentation/)。
+
+- 完整的类型化客户端与模型，由 Etsy 官方 OpenAPI 3.0.0 规范生成（覆盖 77 条路径下的全部 107 个操作），使用
+  [`oapi-codegen`](https://github.com/oapi-codegen/oapi-codegen) 生成。
+- 基于 `golang.org/x/oauth2` 的 OAuth 2.0 PKCE 辅助工具：授权 URL、授权码交换、刷新令牌，以及自动刷新的 `TokenSource`。
+- 简洁的客户端配置，支持必需的 `x-api-key` 请求头、静态 bearer 令牌或令牌源、自定义基础 URL、HTTP 客户端和 User-Agent。
+- 仓库不内置原始 OpenAPI JSON，发布的 Go 模块也不包含它。
+
+<Aside>
+本项目不隶属于 Etsy, Inc.，也未获得其认可。使用 Etsy API 须遵守 Etsy 的 API 开发者使用条款。
+</Aside>
+
+## 安装
+
+```sh
+go get github.com/luozhouyang/etsy-go@latest
+```
+
+需要 Go 1.26+（与 `go.mod` 中生成的客户端依赖版本保持一致）。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	etsy "github.com/luozhouyang/etsy-go"
+)
+
+func main() {
+	client, err := etsy.NewClient(etsy.Config{
+		APIKey:      os.Getenv("ETSY_API_KEY"),
+		AccessToken: os.Getenv("ETSY_ACCESS_TOKEN"), // optional for public endpoints
+		UserAgent:   "my-app/1.0",
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	resp, err := client.GetMeWithResponse(context.Background())
+	if err != nil {
+		panic(err)
+	}
+	if resp.JSON200 != nil && resp.JSON200.UserId != nil {
+		fmt.Println("user id:", *resp.JSON200.UserId)
+	}
+}
+```
+
+`etsy.Client` 内嵌了 `*etsyapi.ClientWithResponses`，因此所有生成的操作和响应类型都可直接在 `*etsy.Client` 上使用。生成的包也可以直接以 `github.com/luozhouyang/etsy-go/etsyapi` 导入。
+
+## 文档导航
+
+<CardGrid>
+  <Card title="快速开始" icon="ph:rocket" href="/etsy-go/quickstart/">
+    安装 SDK、创建客户端，并处理生成的类型化响应。
+  </Card>
+  <Card title="OAuth 2.0 PKCE" icon="ph:key" href="/etsy-go/oauth/">
+    构建授权 URL、交换授权码、刷新令牌，并创建自动刷新的令牌源。
+  </Card>
+  <Card title="客户端配置" icon="ph:sliders-horizontal" href="/etsy-go/configuration/">
+    所有 `Config` 字段、默认值以及认证请求头行为。
+  </Card>
+  <Card title="生成的操作" icon="ph:list-bullets" href="/etsy-go/operations/">
+    完整列出生成的 API 操作和方法签名。
+  </Card>
+  <Card title="代码生成" icon="ph:code" href="/etsy-go/codegen/">
+    根据 Etsy 官方 OpenAPI schema 重新生成 `etsyapi/etsy.gen.go`。
+  </Card>
+</CardGrid>

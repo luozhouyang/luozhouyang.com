@@ -1,0 +1,62 @@
+---
+title: 客户端配置
+description: etsy-go 的每个 Config 字段、默认值以及请求头行为。
+sidebar:
+  order: 3
+---
+
+## 配置
+
+```go
+type Config struct {
+	APIKey      string               // required, sent as x-api-key
+	AccessToken string               // static OAuth bearer token (optional)
+	TokenSource oauth2.TokenSource   // optional, takes precedence over AccessToken
+	BaseURL     string               // optional, defaults to https://openapi.etsy.com
+	HTTPClient  *http.Client         // optional, defaults to a 30s timeout client
+	UserAgent   string               // optional
+}
+```
+
+| 字段 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `APIKey` | 是 | — | 会去除首尾空白；作为 `x-api-key` 请求头发送。为空时 `NewClient` 返回错误。 |
+| `AccessToken` | 否 | — | 静态 OAuth 2.0 bearer 令牌。设置 `TokenSource` 时忽略。 |
+| `TokenSource` | 否 | — | 提供并刷新 OAuth 令牌。可使用 `OAuthConfig.TokenSource` 构建。 |
+| `BaseURL` | 否 | `https://openapi.etsy.com` | 仅主机名；生成的操作路径已包含 `/v3/application`。末尾斜杠会被去除。 |
+| `HTTPClient` | 否 | `&http.Client{Timeout: 30s}` | 用于生成的 API 请求。 |
+| `UserAgent` | 否 | — | 非空时作为 `User-Agent` 发送。 |
+
+## 常量
+
+| 常量 | 值 |
+| --- | --- |
+| `DefaultBaseURL` | `https://openapi.etsy.com` |
+| `DefaultHTTPTimeout` | `30s` |
+
+## 请求头
+
+对于每个生成的 API 请求，`NewClient` 都会安装一个请求编辑器（request editor），用于设置：
+
+- `Accept: application/json`
+- `x-api-key: <APIKey>`
+- `User-Agent: <UserAgent>`（在已配置时）
+- `Authorization: <tokenType> <accessToken>`（在令牌可用时）
+
+如果 `TokenSource` 为 nil 且 `AccessToken` 非空，客户端会把静态令牌包装为令牌类型为 `Bearer` 的 `oauth2.StaticTokenSource`。两者都未提供时，调用公开接口不会携带 `Authorization` 请求头。
+
+如果令牌源返回错误，请求会在发送前失败，并返回包装后的 `etsy: get access token: ...` 错误。
+
+## 查看解析后的基础 URL
+
+```go
+client, err := etsy.NewClient(etsy.Config{APIKey: key})
+if err != nil {
+	panic(err)
+}
+fmt.Println(client.BaseURL()) // https://openapi.etsy.com
+```
+
+## 测试与代理
+
+`Config.BaseURL` 可让生成的操作指向本地测试服务器或代理；`Config.HTTPClient` 可让你提供自定义传输层、超时或带监控埋点的客户端。SDK 自身的测试使用 `net/http/httptest`，不会发起真实的 Etsy 网络请求。

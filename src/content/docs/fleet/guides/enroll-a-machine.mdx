@@ -1,0 +1,194 @@
+---
+title: 注册机器
+description: 使用一次性代码将守护进程与管理端配对，将注册拆分到不同主机，并管理密钥轮换与吊销。
+sidebar:
+  order: 0
+---
+
+注册是一次性握手，为机器赋予其自己的身份和令牌。完成后，守护进程会自行重新连接，管理端便可向其发送工作。
+
+## 目标
+
+将一台机器与管理端配对，确认其已注册且在线，并了解之后如何轮换其密钥或吊销它。
+
+## 前提条件
+
+- 一个正在运行且可从机器访问的 `fleet-admin`，并且 `fleet admin health` 返回成功。
+- 一个管理端令牌：引导管理端令牌或角色为 `admin` 的用户令牌。该令牌通过 `--admin-token` 或 `FLEET_ADMIN_TOKEN` 传入。
+- 机器上已安装 `fleet` 和 `fleet-daemon`。请参阅[安装](/fleet/getting-started/installation/)。
+- 机器可发起出站 HTTPS/WSS。不需要入站端口。
+- 对于远程管理端，需要一个 TLS 主机名，例如 `wss://admin.example.com/ws/machine`。
+
+## 步骤
+
+<Steps>
+  <Step title="确认管理端可访问">
+    从将托管守护进程的机器运行健康检查。
+
+    ```bash
+    fleet --admin-url http://127.0.0.1:8787 \
+      --admin-token "$FLEET_ADMIN_TOKEN" \
+      admin health
+    ```
+
+    对于远程管理端，改用其 HTTPS 源。如果失败，请在注册前修复 URL 或令牌；配对代码无法挽救不可达的管理端。
+  </Step>
+
+  <Step title="在仪表板中创建代码（拆分主机）">
+    当守护进程运行在不同机器上时，在仪表板中打开 **Machines → Pair machine**。输入可选的机器名称，然后复制一次性代码和 `fleet daemon pair --server ... --code ...` 命令。在守护进程主机上运行该命令。代码在 `auth.pair_code_ttl_secs`（默认十分钟）后过期，并且只显示一次。
+
+    同样的流程也可通过 `POST /api/v1/pairing/codes` API 完成。`admin` 或 `owner` 可以为其自己的组织创建代码；引导令牌必须通过 `org_id` 指定组织。
+  </Step>
+
+  <Step title="运行守护进程设置">
+    在与管理端相同的主机上，一条命令即可创建配对代码、完成握手并写入守护进程配置。
+
+    ```bash
+    fleet --admin-url http://127.0.0.1:8787 \
+      --admin-token "$FLEET_ADMIN_TOKEN" \
+      daemon setup \
+      --org org_default \
+      --server ws://127.0.0.1:8787/ws/machine \
+      --config ~/.fleet/daemon/config.toml \
+      --name build-01
+    ```
+
+    设置过程使用 `POST /api/v1/pairing/codes` 创建代码，兑换它，然后写入：
+
+    - `config.toml` 中的 `connection.server_url` 以及机器 ID 和名称。
+    - 每台机器的令牌位于 `<key_file>.token`，权限模式为 `0600`。
+    - 机器密钥和 ID 位于密钥文件旁边。
+
+    它还会移除旧版的 `connection.token` 和 `connection.pairing_code` 键。配置中不会保留共享令牌。
+
+    <Aside type="caution" title="明文 WebSocket 仅限回环">
+      任何非回环管理端都应使用 `wss://`。`fleet daemon setup` 拒绝对非回环主机使用 `ws://`，除非传入 `--allow-insecure`；该选项仅适用于受信任的 LAN。
+    </Aside>
+  </Step>
+
+  <Step title="启动守护进程">
+    启动该角色并检查它将呈现的身份。
+
+    ```bash
+    fleet daemon start --config ~/.fleet/daemon/config.toml
+    fleet daemon identity show --config ~/.fleet/daemon/config.toml
+    ```
+
+    身份输出包含机器 ID、密钥指纹、令牌路径和 `paired` 标志。为 `daemon setup` 添加 `--start` 可在设置后启动该角色，添加 `--install-service` 可安装平台服务。
+  </Step>
+
+  <Step title="确认注册">
+    询问管理端看到了什么。
+
+    ```bash
+    fleet --admin-url http://127.0.0.1:8787 \
+      --admin-token "$FLEET_ADMIN_TOKEN" \
+      admin machines list
+    ```
+
+    机器应以名称、状态、主机、工作区数量和守护进程版本出现。`fleet status` 汇总两个角色的状态，并在有角色停止或降级时以非零状态退出。
+  </Step>
+</Steps>
+
+## 跨主机注册
+
+当管理端和机器位于不同主机时，在管理端创建代码并在机器上兑换它。代码是机密，且只显示一次。
+
+<Steps>
+  <Step title="在管理端主机上创建配对代码">
+    ```bash
+    fleet --admin-url https://admin.example.com \
+      --admin-token "$FLEET_ADMIN_TOKEN" \
+      admin machines pair-code \
+      --org org_default \
+      --name build-01
+    ```
+
+    该命令打印代码、其过期时间和组织。代码一次性使用，默认 10 分钟后过期，并允许五次失败的握手尝试。
+  </Step>
+
+  <Step title="在机器上兑换代码">
+    使用独立的守护进程助手：
+
+    ```bash
+    fleet-daemon pair \
+      --server wss://admin.example.com/ws/machine \
+      --code ABCD-EFGH-JKMN \
+      --name build-01
+    ```
+
+    或使用 `fleet` 包装器，它会读取守护进程配置以查找密钥文件。如果配置不在默认路径，请传入 `--config`。
+
+    ```bash
+    fleet daemon pair \
+      --server wss://admin.example.com/ws/machine \
+      --code ABCD-EFGH-JKMN \
+      --name build-01
+    ```
+
+    然后启动守护进程，并在 `fleet admin machines list` 下确认它。
+  </Step>
+</Steps>
+
+## 轮换、重新配对和吊销
+
+这些操作会改变信任关系。当命令要求时，请先停止守护进程。组织管理员还可以在仪表板的机器详情页中轮换令牌；密钥按钮仅在守护进程在线时启用。
+
+| 任务 | 命令 | 说明 |
+| --- | --- | --- |
+| 轮换机器密钥 | 先 `fleet daemon stop`，再 `fleet daemon rotate-key` | 停止时轮换，写入证明，并将先前密钥保留在当前密钥旁边。启动守护进程以完成轮换。 |
+| 轮换机器令牌 | `fleet admin machines rotate-token <id>` | 需要守护进程在线。守护进程在确认前保存新令牌；一旦轮换被记录，旧令牌即停止工作。 |
+| 取消令牌轮换 | `fleet admin machines rotate-token <id> --cancel` | 仅当轮换从未被确认时使用。当前令牌保持有效；如果守护进程确实保存了新令牌，请改为重新配对。 |
+| 使用相同密钥重新配对 | `fleet daemon pair --server <url> --code <code> --name <name>` | 替换存储的令牌。请先创建新代码。 |
+| 替换密钥 | `fleet daemon rotate-key` | 下一次握手携带由先前固定密钥签名的证明。没有该证明的新密钥会以 `machine_key_mismatch` 被拒绝。 |
+| 吊销机器 | `fleet admin machines delete <id> --yes` | 机器被永久吊销，无法重新连接。 |
+| 列出已吊销的机器 | `fleet admin machines revoked` | 显示机器 ID、吊销时间和原因。 |
+| 取消吊销机器 | `fleet admin machines unrevoke <id>` | 清除吊销状态，但机器必须重新配对后才能连接。 |
+
+<Aside type="danger" title="丢失的密钥无法在线恢复">
+  管理端不会接受无证明的替换密钥。如果密钥文件丢失，请吊销该机器并注册新身份，而不是尝试在线恢复旧身份。
+</Aside>
+
+将配对代码和机器令牌视为凭据。不要将它们粘贴到共享日志、工单或 shell 历史记录中，也不要将机器令牌复制到另一台主机。管理端为每台机器签发一个身份。
+
+## 验证
+
+```bash
+fleet admin machines list
+fleet daemon identity show
+fleet status
+fleet doctor
+```
+
+当机器显示为在线、`identity show` 报告 `"paired": true`，且 `fleet doctor` 没有 `FAIL` 发现项时，该机器即已完成注册。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| `pairing_code_invalid` | 代码已使用、已过期，或为另一个组织创建 | 在机器所属组织中创建新代码并重试。 |
+| `machine_not_paired` | `<key_file>.token` 缺失 | 再次运行 `fleet daemon pair` 或 `fleet daemon setup`。 |
+| `machine_token_required` | 连接没有机器令牌 | 重新配对该机器；不要配置共享令牌。 |
+| `machine_key_mismatch` | 密钥已更改但没有轮换证明 | 恢复先前的密钥并运行 `fleet daemon rotate-key`，或吊销并重新注册。 |
+| `machine_org_mismatch` | 代码属于不同的组织 | 使用机器所属组织创建代码。 |
+| 409 `machine_token_rotation_pending` | 先前的轮换从未被确认 | 重启守护进程，使其重新连接并提升或丢弃待处理令牌，然后重试。仅当你确定守护进程从未收到新令牌时才取消轮换。 |
+| 502 `machine_token_rotation_failed` | 守护进程拒绝或无法写入其令牌文件 | 检查守护进程日志以及 `<key_file>.token` 是否可写，然后重试；重试会重新发送同一个令牌。 |
+| `rotate-token` 返回 503 | 守护进程离线 | 启动守护进程，并等待其显示在线后再轮换。 |
+| CLI 返回 401 | 将机器令牌用作管理端令牌，或管理端令牌错误 | REST 调用使用管理端或用户令牌；机器令牌仅用于 `/ws/machine`。 |
+| 已吊销的机器无法连接 | 吊销在清除前是永久的 | 运行 `fleet admin machines unrevoke <id>`，然后再次配对该机器。 |
+
+完整错误列表请参阅[错误](/fleet/reference/errors/)。关于握手和密钥固定模型，请参阅[注册](/fleet/how-it-works/enrollment/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="暴露管理端" icon="ph:globe" href="/fleet/guides/remote-access/">
+    通过隧道或私有 tailnet 发布管理端，然后重新指向远程守护进程。
+  </Card>
+  <Card title="注册工作区" icon="ph:folders" href="/fleet/guides/workspaces/">
+    在已注册的机器上添加仓库根目录，以便会话有代码可供处理。
+  </Card>
+  <Card title="CLI 参考" icon="ph:terminal-window" href="/fleet/reference/cli/">
+    查阅所有机器、守护进程和设置标志。
+  </Card>
+</CardGrid>

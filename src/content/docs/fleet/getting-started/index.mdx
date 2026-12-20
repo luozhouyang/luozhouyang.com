@@ -1,0 +1,27 @@
+---
+title: 快速开始
+description: 安装 Fleet，启动 admin 和守护进程，并运行你的第一个智能体会话。
+sidebar:
+  order: 1
+  group:
+    label: 快速开始
+---
+
+Fleet 以两个进程运行。**admin** 提供 Web UI 和 REST API；**守护进程**运行在拥有你的代码的机器上，并向 admin 发起出站连接。你可以将两者运行在同一台主机上以试用 Fleet，也可以将 admin 安装在服务器上，并为每台开发机器注册一个守护进程。
+
+从安装开始，然后按照快速开始配对一台机器并打开你的第一个会话。
+
+<CardGrid>
+  <Card title="安装" icon="ph:download-simple" href="/fleet/getting-started/installation/">
+    从源代码构建 Fleet，安装服务，并在 Linux、macOS 或 WSL2 上验证部署。
+  </Card>
+  <Card title="快速开始" icon="ph:rocket-launch" href="/fleet/getting-started/quick-start/">
+    用几条命令在同一台主机上运行 admin 和守护进程、配对机器并连接 UI。
+  </Card>
+  <Card title="第一个会话" icon="ph:chat-circle-dots" href="/fleet/getting-started/first-session/">
+    注册工作区，启动智能体会话，发送提示词并批准工具调用。
+  </Card>
+  <Card title="提供程序" icon="ph:plugs-connected" href="/fleet/getting-started/providers/">
+    安装并验证 Claude Code、Codex、OpenCode 或通用 PTY 提供程序。
+  </Card>
+</CardGrid>

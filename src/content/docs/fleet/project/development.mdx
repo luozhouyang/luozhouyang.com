@@ -1,0 +1,314 @@
+---
+title: 开发
+description: 为 Fleet 贡献代码所需的工具链、仓库布局、本地开发、构建、检查、端到端测试、迁移和安全约定。
+sidebar:
+  order: 0
+---
+
+Fleet 在一个仓库中同时包含 Cargo workspace 和 pnpm workspace。Rust crate 承载控制平面、机器守护进程和共享契约；TypeScript workspace 构建浏览器 UI。本页涵盖同时开发两者时的日常工作流程。
+
+如果你只想构建并运行 Fleet，请从[安装指南](/fleet/getting-started/installation/)开始。
+
+## 工具链
+
+| 工具 | 版本 | 说明 |
+| --- | --- | --- |
+| Rust | 1.89+ | workspace 清单中的 `rust-version` |
+| Node.js | 22 | Vite 和 Playwright 工具链所需 |
+| pnpm | 12.23 | 由根 `package.json` 中的 `packageManager` 声明 |
+
+根 `package.json` 的脚本会从你的 `PATH` 调用 `cargo`，因此标准的 rustup 或发行版工具链无需额外配置：
+
+```bash
+pnpm build:rust   # cargo build --workspace
+pnpm test         # cargo test --workspace + web checks
+pnpm lint         # clippy -D warnings + eslint
+```
+
+CI 直接运行相同的命令。如果你维护多个工具链，请按通常方式选择（`rustup override`、同级的 `rust-toolchain.toml` 或不同的 `PATH`），而不是通过项目脚本选择。
+
+## 仓库布局
+
+| 路径 | 内容 |
+| --- | --- |
+| `apps/fleet-admin` | 控制平面服务器：REST API、机器网关、浏览器事件流、SPA 托管 |
+| `apps/fleet-daemon` | 机器守护进程：连接客户端、会话投递、本地服务 |
+| `apps/fleet-cli` | `fleet` 管理 CLI、安装设置流程、systemd 委托、备用监督程序 |
+| `apps/web` | React 19、TanStack Router/Query、Tailwind 与 Monaco UI |
+| `apps/docs` | 本文档站点 |
+| `crates/*` | 共享 Rust 库；参见 [Crate 架构](/fleet/project/crates/) |
+| `packages/*` | 共享 TypeScript 包：`api-client`、`protocol-types` 和 `ui` |
+| `packaging/systemd` | 由 CLI 和安装程序渲染的单元模板 |
+
+依赖方向从 `core-common` 经 `core-protocol` 流向领域 crate，再流向两个服务器应用。CLI 不链接服务器 crate；它运行并监督它们的二进制文件。新代码应放在该边界的正确一侧，而不是跨边界导入。
+
+## 本地开发
+
+开发时运行单个提供 Web 服务的进程：`pnpm dev` 构建 UI 并启动 `fleet-admin`，后者在 8787 端口上同时提供 `/api` 和 SPA。
+
+<Steps>
+  <Step title="安装工作区依赖">
+    运行一次 `pnpm web:install`。这会安装 pnpm workspace，包括 Web 应用和共享 TypeScript 包。
+  </Step>
+  <Step title="启动管理端与 UI">
+    运行 `pnpm dev`。它构建 `apps/web/dist` 并在 `http://127.0.0.1:8787` 启动 `fleet-admin`。除非设置了 `FLEET_ADMIN_TOKEN`，否则脚本会传入开发令牌 `dev-token`。
+  </Step>
+  <Step title="配对机器">
+    在第二个终端中，通过 pnpm 运行 `fleet daemon setup`。它会创建一次性配对码，完成挑战-响应握手，写入 `~/.fleet/daemon/config.toml`，并以 `0600` 权限将每机器令牌存储在 `~/.fleet/daemon/machine.key.token` 中。
+  </Step>
+  <Step title="启动守护进程">
+    运行 `pnpm dev:daemon`。守护进程在 18080 端口提供回环健康端点，并向外连接管理端。
+  </Step>
+  <Step title="打开 UI">
+    访问 `http://127.0.0.1:8787`，选择机器，注册工作区，然后创建会话。`mock` 提供程序不需要凭据。
+  </Step>
+</Steps>
+
+```bash
+pnpm web:install
+
+pnpm dev
+
+pnpm run fleet -- --admin-url http://127.0.0.1:8787 --admin-token dev-token daemon setup \
+  --org org_default \
+  --server ws://127.0.0.1:8787/ws/machine \
+  --config ~/.fleet/daemon/config.toml \
+  --name dev-machine
+
+pnpm dev:daemon
+```
+
+`fleet daemon setup` 必须在管理端可达时运行。使用相同密钥重新运行是安全的；它会签发新的配对码并轮换每机器令牌。没有需要配置的共享机器令牌。
+
+如需前端热重载，请运行 `pnpm dev:web`，而不是使用管理端提供的 SPA。Vite 监听 `http://127.0.0.1:5173`，并将 `/api` 和 `/ws` 代理到 8787 端口。`pnpm dev` 和 `pnpm dev:web` 都会从 `FLEET_ADMIN_TOKEN` 注入 `VITE_DEFAULT_API_TOKEN`，仅用于本地认证；生产构建不会内嵌默认令牌。
+
+<Aside type="caution" title="从干净状态开始">
+  此迭代没有向后兼容性。开发状态位于 `~/.fleet` 下，重新品牌化之前的配置和数据库不会被迁移。删除该目录以重置，然后重新配对机器。
+</Aside>
+
+## 构建
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm build:rust` | 为每个 workspace crate 进行调试构建 |
+| `pnpm build:release` | 使用 thin LTO 并剥离调试信息的发布构建 |
+| `pnpm build:web` | 对 Web UI 进行类型检查并打包到 `apps/web/dist` |
+| `pnpm build:cli` | 在 `target/debug/fleet` 构建 `fleet` 二进制文件 |
+
+当 `apps/web/dist` 位于二进制文件旁边时，管理端会自动检测它。手动运行生产环境时，请显式传入 `--web-dir`，并将 `--db` 保持在稳定的 SQLite 路径上。CLI 也可以直接通过 pnpm 构建和运行：`pnpm run fleet -- --help`。
+
+发布归档由 `.github/workflows/release.yml` 在推送 `v*` 标签时生成。工作流会构建 Linux x86_64/arm64 的静态 musl 二进制、包含 Web UI 和 `Fleet.app` 包装的 macOS arm64/x86_64，以及用于前台运行的 Windows x86_64 zip。它发布 `fleet-<os>-<arch>.tar.gz`、`fleet-windows-x86_64.zip` 和 `SHA256SUMS`。在发布之前，工作流会针对上一个已发布版本运行 `scripts/test/upgrade-smoke.sh`，因此损坏的升级路径会阻止发布。公共安装程序是 `apps/docs/public/install.sh`，由 `https://luozhouyang.com/fleet/install.sh` 提供。
+
+macOS 归档布局由 `scripts/release/package-macos.sh` 组装：
+
+```bash
+scripts/release/package-macos.sh --version 0.2.2 \
+  --bin-dir target/release --web-dir apps/web/dist --output-dir pkg
+```
+
+它写出 `pkg/bin`、`pkg/web` 和 `pkg/Fleet.app`。应用的 `Info.plist` 来自 `packaging/macos/Info.plist.in`；`CFBundleDisplayName` 是“登录项与扩展”为 launchd 作业显示的名称。
+
+Linux 发布二进制静态链接 musl，因此不依赖主机的 glibc 版本。在本地构建它们：
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+sudo apt-get install musl-tools
+CC_x86_64_unknown_linux_musl=musl-gcc \
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+  cargo build --release --target x86_64-unknown-linux-musl \
+  -p fleet-admin -p fleet-daemon -p fleet-cli
+```
+
+在 arm64 主机上构建 arm64 归档时，请使用 `aarch64-unknown-linux-musl` 和 `musl-gcc`。
+
+### macOS 签名与公证
+
+macOS 作业会调用 `scripts/release/sign-macos.sh`。该作业将证书导入临时钥匙串，使用强化运行时（hardened runtime）和安全时间戳对每个二进制文件及 `Fleet.app` 包签名，验证签名，并将临时 zip 提交给 `notarytool`。被接受的 app 包会被附加公证票据（staple），以便 Gatekeeper 离线验证它们。`check-signing` 作业同时需要证书和 App Store Connect API 密钥。
+
+在 **Settings → Secrets and variables → Actions** 中添加以下仓库密钥：
+
+| 密钥 | 是否必需 | 含义 |
+| --- | --- | --- |
+| `APPLE_CERTIFICATE_P12` | 用于签名 | **Developer ID Application** `.p12` 的 Base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | 与证书一起 | 导出 `.p12` 时使用的密码 |
+| `APPLE_TEAM_ID` | 用于公证 | 十字符的 Apple Developer 团队 ID |
+| `APPLE_API_KEY_P8` | 用于公证 | App Store Connect `AuthKey_<KEY_ID>.p8` 的 Base64 |
+| `APPLE_API_KEY_ID` | 用于公证 | App Store Connect API 密钥 ID |
+| `APPLE_API_ISSUER` | 用于公证 | App Store Connect 签发者 ID（UUID） |
+| `APPLE_SIGNING_IDENTITY` | 可选 | 完整身份名称；省略时自动检测 |
+
+辅助脚本会导出证书、验证证书，并写入所有密钥而不打印其值：
+
+```bash
+scripts/release/configure-signing.sh --issuer <app-store-connect-issuer-id>
+```
+
+密钥 ID 和签发者 ID 可在 App Store Connect 的 **Users and Access → Integrations → App Store Connect API** 下查看。如需手动配置：
+
+1. 在 Apple Developer 门户中创建 **Developer ID Application** 证书，下载并将其导入“钥匙串访问”。
+2. 将证书和私钥导出为受密码保护的 `.p12`。
+3. 对其进行 Base64 编码，并将结果存储为 `APPLE_CERTIFICATE_P12`：
+
+   ```bash
+   base64 -i DeveloperID.p12 | pbcopy
+   ```
+
+4. 创建具有 **Developer** 角色的 App Store Connect API 密钥，下载 `AuthKey_<KEY_ID>.p8`，并将其 Base64 编码到 `APPLE_API_KEY_P8`。该密钥只能下载一次。
+5. 将密钥 ID 和签发者 UUID 复制到 `APPLE_API_KEY_ID` 和 `APPLE_API_ISSUER`。
+6. 可选择将 `APPLE_SIGNING_IDENTITY` 设置为精确身份，例如 `Developer ID Application: Your Name (TEAMID1234)`。否则脚本会选择钥匙串中的第一个 Developer ID Application 身份。
+
+公证需要网络连接，可能需要数分钟；工作流会等待结果，并在失败时打印公证日志。被接受的 `Fleet.app` 包会附加公证票据，因此 Gatekeeper 可以离线验证应用。归档中的裸命令行二进制文件无法保存票据，因此 Gatekeeper 会在线检查它们的公证状态。
+
+在本地验证下载的发布包：
+
+```bash
+codesign --verify --strict --verbose=2 ./bin/fleet-admin
+xcrun stapler validate ./Fleet.app
+spctl --assess --type execute --verbose=2 ./Fleet.app
+```
+
+如果配置了签名但任何步骤失败，发布作业会失败，而不是发布未签名的 macOS 归档。
+
+### Windows 签名
+
+Windows 作业在构建后调用 `scripts/release/sign-windows.ps1`。当设置了 `WINDOWS_CERTIFICATE_PFX` 时，脚本会将证书写入临时文件，使用 SHA-256 Authenticode 和 RFC 3161 时间戳对每个 `.exe` 签名，并通过 `signtool verify /pa /all` 验证结果。未设置该密钥时，它会打印一条提示，zip 中包含未签名的二进制文件。
+
+添加以下仓库密钥：
+
+| 密钥 | 是否必需 | 含义 |
+| --- | --- | --- |
+| `WINDOWS_CERTIFICATE_PFX` | 用于签名 | 包含私钥的代码签名 `.pfx` 的 Base64 |
+| `WINDOWS_CERTIFICATE_PASSWORD` | 与证书一起 | 导出 `.pfx` 时使用的密码 |
+| `WINDOWS_TIMESTAMP_URL` | 可选 | RFC 3161 时间戳服务器；默认为 `http://timestamp.digicert.com` |
+
+证书必须是来自公共 CA 的 Authenticode 代码签名证书（OV 或 EV）。将其连同私钥导出为 `.pfx`，然后从已通过 `gh` 认证的机器写入密钥：
+
+```bash
+# macOS
+base64 -i codesign.pfx | tr -d '\n' > codesign.pfx.b64
+# Linux
+base64 -w0 codesign.pfx > codesign.pfx.b64
+
+gh secret set WINDOWS_CERTIFICATE_PFX --repo luozhouyang/fleet < codesign.pfx.b64
+
+read -rsp 'PFX password: ' WINDOWS_CERTIFICATE_PASSWORD; echo
+printf '%s' "$WINDOWS_CERTIFICATE_PASSWORD" | \
+  gh secret set WINDOWS_CERTIFICATE_PASSWORD --repo luozhouyang/fleet
+unset WINDOWS_CERTIFICATE_PASSWORD
+```
+
+Windows 二进制使用 MSVC 工具链构建，目标机器上需要 Microsoft Visual C++ Redistributable。如果配置了签名但签名或验证失败，作业会失败，而不是发布未签名的可执行文件。
+
+## 服务管理
+
+`fleet install` 和 `fleet admin|daemon install-service` 选择一种后端：
+
+| 平台 | 后端 | 安装的产物 |
+| --- | --- | --- |
+| 带 systemd 的 Linux | `systemd` | `/etc/systemd/system/fleet-<role>.service` |
+| macOS | `launchd` | `/Library/LaunchDaemons/dev.fleet.<role>.plist` |
+| Windows 管理端 | 任务计划程序 | 带有已存储凭据的 `fleet-admin` 启动任务 |
+| Windows 守护进程 | 任务计划程序 | 带有已存储凭据的 `fleet-daemon` 启动任务 |
+| 其他 Unix 主机 | 备用监督程序 | `~/.fleet/<role>/run/supervisor.json` |
+
+所有后端暴露相同的命令：`start`、`stop`、`restart`、`status`、`logs`、`install-service` 和 `uninstall-service`。使用 `--mode service` 强制使用原生服务，或使用 `--mode supervisor` 强制使用回退方案。不存在 `--user` / `--system` 的区分：服务定义始终位于系统管理器中并以调用用户身份运行，而配置和状态始终位于 `~/.fleet` 下。
+
+### launchd
+
+plist 以调用用户身份运行 `fleet <role> run --config <config>`，并设置 `UserName`、`GroupName` 以及 `HOME`/`USER`/`LOGNAME` 环境变量。它使用 `RunAtLoad` 和 `KeepAlive`，并设置 `FLEET_LOG_FILE`，使进程写入轮转的 `~/.fleet/<role>/logs/<role>.log`。`PATH` 在安装时捕获，以便守护进程能找到智能体 CLI；更改后请使用 `fleet install --repair` 重新安装。LaunchDaemons 在启动时运行且需要 root 权限安装，但作业本身以用户身份运行。
+
+### Windows 任务
+
+两个角色都是任务计划程序任务。Session 0 服务无法看到已登录用户的配置文件、仓库或智能体 CLI，因此 Fleet 不为服务器配置使用服务控制管理器。
+
+- 任务 XML 使用 `BootTrigger`、将 `<UserId>` 设为调用用户，以及 `<LogonType>Password</LogonType>`，因此任务计划程序会存储凭据并在启动时启动任务。
+- `fleet install` 以普通用户身份运行，写入用户文件，然后通过 UAC 重新启动自身以注册任务和看门狗。
+- 每个任务运行 `fleet-<role> --config <config> serve --windows-task`，允许单个实例，在可用时启动，以一分钟间隔重启三次，并且没有执行时间限制。
+- `--windows-task` 将跟踪输出切换到轮转的 `<state_dir>/logs/<role>.log`；任务计划程序会丢弃 stdout。
+- 密码更改或过期会破坏已存储的凭据。请重新运行 `fleet install --repair` 来刷新它。
+
+任务 XML 渲染器、状态解析器和凭据引用都是纯函数，并由单元测试覆盖，因此可以在非 Windows 主机上检查。TCC（macOS）和已存储凭据行为（Windows）仍需要真实主机验收运行。
+
+## 检查
+
+在本地运行与 CI 相同的门禁：
+
+```bash
+pnpm fmt      # cargo fmt --all plus workspace formatters
+pnpm lint     # clippy with -D warnings plus ESLint
+pnpm test     # cargo test --workspace plus web typecheck and lint
+```
+
+使用 `pnpm test:rust` 或 `pnpm test:web` 只运行其中一半。Clippy 会检查所有目标，因此仅测试代码也会被检查。Web 部分运行严格 TypeScript 和 ESLint。
+
+在没有 Windows 工具链的 Linux 或 macOS 主机上，`scripts/test/windows-cross-check.sh` 会在 Docker 中使用 `cargo-xwin` 编译 MSVC 目标。它仅是编译检查；运行时任务计划程序行为在 `windows-latest` CI 作业或 Windows VM 上运行。
+
+## 端到端测试
+
+黑盒测试套件位于 `crates/e2e-tests`。它使用隔离的临时 `HOME`、数据库和 Git 仓库，在临时回环端口上启动真实的 `fleet-admin`、`fleet-daemon` 和 `fleet` 二进制文件。该套件直接启动主机进程，因此不需要容器运行时、固定端口或 `jq`。
+
+| 命令 | 覆盖范围 |
+| --- | --- |
+| `pnpm e2e` | 冒烟、安装设置、监督程序生命周期和 Git 写入 |
+| `pnpm e2e:ui` | 针对实时技术栈的 Playwright 浏览器场景 |
+| `pnpm e2e:stress` | 三个守护进程、六个工作区，以及离线和重启恢复 |
+
+`pnpm e2e` 会先构建三个二进制文件。测试套件标记为 `#[ignore]`，因此 `cargo test --workspace` 保持快速且从不启动服务器。测试失败时会保留产物；设置 `FLEET_E2E_KEEP=1` 可在成功时也保留它们。运行 UI 套件前请先安装一次 Chromium。压力套件是连接隔离和恢复的回归覆盖；它不是受支持的多机部署模型。参见[指南](/fleet/guides/operations/)了解如何运维运行中的部署。
+
+## 数据库迁移
+
+两个存储 crate 都在编译时通过 SQLx 的 `migrate!` 内嵌其迁移。它们是相互独立的迁移集：
+
+- `crates/admin-storage/migrations/` —— 组织、用户、机器、配对码、工作区和会话元数据，以及审计。
+- `crates/daemon-storage/migrations/` —— 工作区、目录索引、会话、权威转录记录表、权限、事件发件箱和确认记录。
+
+每个迁移集都是只追加的。SQLx 在 `_sqlx_migrations` 中存储 SHA-384 校验和；编辑已应用的迁移会使现有数据库无法启动。请添加新的编号文件，而不是修改旧文件，即使只是为了修复注释。
+
+两个数据库都带有一个 `storage_meta` 行，其 `role` 值为 `admin` 或 `daemon`。打开错误角色的数据库会在任何写入之前被拒绝，因此将管理端指向守护进程数据库不会破坏数据。不存在跨角色打开，也不存在共享 schema。管理端拥有元数据；守护进程拥有转录记录。完整模型参见[存储](/fleet/how-it-works/storage/)。
+
+## 提供程序冒烟检查
+
+默认提供程序是 `mock`：确定性的、进程内的，并由 E2E 套件使用。真实提供程序适配器会对照 fixture 进行检查，因此测试从不消耗模型配额，也不依赖开发者已安装的 CLI。
+
+| 提供程序 | 本地集成 |
+| --- | --- |
+| `claude` | `claude -p --input-format stream-json --output-format stream-json --verbose` |
+| `codex` | `codex app-server --listen stdio://` |
+| `opencode` | 守护进程在私有回环端口上启动 `opencode serve`；设置 `OPENCODE_SERVER_URL` 以复用已有的服务器 |
+| `generic` | 围绕任意终端兼容 CLI 的 PTY |
+
+适配器 fixture 位于每个适配器旁边的 `crates/daemon-runtime/src/<provider>/fixtures/` 下。当上游协议变化时请刷新它们。一个被忽略的测试会在不发送提示词的情况下运行真实的 `opencode serve`；所有其他测试必须远离真实 CLI。默认值在 `[agent] default_provider` 中设置，参见[配置](/fleet/reference/configuration/)。
+
+## 数据目录
+
+| 路径 | 用途 |
+| --- | --- |
+| `~/.fleet/daemon/fleet-daemon.db` | 守护进程数据库：工作区、转录记录、发件箱 |
+| `~/.fleet/daemon/machine.key` | Ed25519 机器密钥，权限 `0600` |
+| `~/.fleet/daemon/machine.key.id` | 跨密钥轮换保持稳定的机器 ID |
+| `~/.fleet/daemon/machine.key.token` | 每机器令牌，权限 `0600` |
+| `~/.fleet/admin/fleet-admin.db` | 管理端数据库：元数据、用户、审计、配对 |
+
+守护进程数据库是权威的转录记录存储。管理端保存会话元数据并代理来自守护进程的历史记录；它不镜像轮次、消息或工具调用。删除这些文件会得到干净的状态，但机器必须重新配对。通过 API 删除的机器会记录永久撤销，并且在管理端取消撤销之前无法重新配对。
+
+## 开发安全说明
+
+- 管理端二进制没有内置默认凭据。`pnpm dev` 脚本会显式传入 `dev-token`；对于任何共享环境，请设置 `FLEET_ADMIN_TOKEN`。
+- 管理端令牌用于 REST API。它绝不在机器 WebSocket 上被接受。守护进程使用其每机器令牌加 Ed25519 挑战。
+- 生产 Web 构建不会内嵌令牌。缺少令牌或收到 `401` 时会显示 SPA 认证门，而不是发送未认证请求。
+- 创建会话时请传入 `workspace_id`。仅当裸 `cwd` 规范化后位于该机器已注册的工作区内时，才会被接受。
+- 机器身份是密钥对加令牌。更换密钥需要由先前固定密钥签名的轮换证明；同时丢失两种凭据需要管理端撤销并获取新的配对码。
+- 每个工作区路径都会经过 `PathPolicy`。绝对路径、`..` 以及逃逸工作区根目录的符号链接都会被拒绝。
+- 删除机器会记录撤销、断开活跃 socket 并停止重连。再次配对前请显式取消撤销。
+
+<CardGrid>
+  <Card title="Crate 架构" icon="ph:cube" href="/fleet/project/crates/">
+    哪个 crate 拥有哪个边界，以及为何应用保持轻量。
+  </Card>
+  <Card title="配对与注册" icon="ph:key" href="/fleet/how-it-works/enrollment/">
+    配对码、每机器令牌和 Ed25519 握手的详细说明。
+  </Card>
+  <Card title="配置参考" icon="ph:sliders" href="/fleet/reference/configuration/">
+    管理端和守护进程的 TOML 键、环境变量覆盖以及文件位置。
+  </Card>
+</CardGrid>

@@ -1,0 +1,33 @@
+---
+title: 'LOST IN ORBIT: Turning a Personal Homepage into a Zero-Gravity Scene'
+description: 'An experiment with a personal homepage: Astro, Tailwind, Canvas physics, and an astronaut wearing a GitHub avatar.'
+date: 2026-11-12
+tags: ['Astro', 'Creative Coding', 'Personal Site']
+sidebar:
+  order: 40
+---
+
+A personal homepage is usually a web version of a résumé: a title, a list of projects, contact information. This time I wanted to do something different—turn the homepage into a scene where you can float, collide, and discover projects.
+
+## Why zero gravity
+
+"Zero gravity" doesn't mean no gravity; it means continuous free fall. This physical fact makes a fitting metaphor for a personal homepage: you are always moving, pulled along by a larger system, yet you can still choose your own direction.
+
+The scene contains two planets and eight rocks with beacons. Each rock corresponds to a GitHub project. The astronaut floats in the gravitational field; after colliding with a rock, the two bounce apart, and a repo card drifts away attached to the rock, fading out a few seconds later.
+
+## Technical choices
+
+- **Astro**: static output, content generated at build time, hosted directly on GitHub Pages.
+- **Tailwind CSS**: navigation, buttons, project cards, and the profile panel are all built with utility classes.
+- **Canvas 2D**: only handles rocks, particles, and shockwaves; text and UI remain in the DOM, so they stay accessible and selectable.
+- **Vanilla TypeScript**: no React, and no Three.js. The physics engine is only a few hundred lines, which is enough control.
+
+The avatar is cropped into a "pilot CRT screen" inside the visor, with scan lines, a cyan tint, and a glass highlight added. The GitHub avatar becomes the visual anchor of the entire floating scene.
+
+## Collisions are not random
+
+If everything were left to the physics engine, you might go several minutes without a single collision. So I added a director: every dozen seconds or so, it picks an unlocked rock and gives it a velocity toward the astronaut's predicted position, gently correcting it if it misses. This preserves the natural feel of orbital motion while guaranteeing a steady pace.
+
+## Next steps
+
+There is still plenty to polish: finer planet textures, switchable color schemes, and interplay between project cards and rocks. But let's ship it first, then iterate in orbit.

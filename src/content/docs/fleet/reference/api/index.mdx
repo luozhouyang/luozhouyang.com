@@ -1,0 +1,179 @@
+---
+title: REST API
+description: Fleet admin REST API 的约定、认证、状态码、分页和端点分组。
+sidebar:
+  order: 2
+  group:
+    label: REST API
+---
+
+admin 在其 HTTP 监听器上于 `/api/v1` 公开一个带版本的 JSON API。Web UI 和 `fleet` CLI 都使用它。除健康检查外，每个端点都需要认证。
+
+<CardGrid>
+  <Card title="机器" icon="ph:desktop-tower" href="/fleet/reference/api/machines/">
+    机器清单、吊销、重连、组织分配、提供程序和配对码。
+  </Card>
+  <Card title="工作区和文件" icon="ph:folder-open" href="/fleet/reference/api/workspaces-and-files/">
+    工作区注册、目录树、文件读取和文本搜索。
+  </Card>
+  <Card title="Git" icon="ph:git-branch" href="/fleet/reference/api/git/">
+    状态、分支、日志、差异、暂存、取消暂存、提交和检出。
+  </Card>
+  <Card title="会话和权限" icon="ph:chat-circle-dots" href="/fleet/reference/api/sessions-and-permissions/">
+    智能体会话、消息、中断、恢复、关闭、删除和权限决策。
+  </Card>
+  <Card title="用户、组织、审计和配对" icon="ph:users-three" href="/fleet/reference/api/users-orgs-audit/">
+    用户和令牌、组织、审计追踪以及配对码。
+  </Card>
+</CardGrid>
+
+## 认证
+
+在每个受保护的请求上发送 bearer 凭据：
+
+```http
+Authorization: Bearer flu_...
+```
+
+接受三种凭据类型：
+
+| 凭据 | 签发方 | 作用域 |
+| --- | --- | --- |
+| `fla_...` | Admin 设置 | 旧版引导令牌。可查看并管理每个组织；用于初始设置和 CLI 恢复。 |
+| `flu_...` | `POST /api/v1/users` 或令牌轮换 | 全局用户账户。其角色和资源来自成员关系，因此同一账户可在不同组织中拥有不同角色。 |
+| 浏览器会话 cookie | `POST /api/v1/auth/session` | 一个用户账户，是在其 bearer 令牌被交换为 HttpOnly cookie 之后。不安全的方法还需要 CSRF 令牌。 |
+| `flm_...` | 机器配对 | 按机器的凭据，由 `/ws/machine` 上的守护进程 WebSocket 使用，而非 REST API。 |
+
+角色有 `owner`、`admin`、`member` 和 `viewer`。`viewer` 只能使用安全方法（`GET`、`HEAD`、`OPTIONS`），只有一处例外：它们可以轮换自己的令牌。仅限 admin 的路由会执行额外的角色检查。以用户为范围的调用方只能看到其所属组织拥有的资源。
+
+## OAuth 登录
+
+`GET /api/v1/auth/providers` 列出已配置的提供程序，以及该部署是否仍需要其第一个账户：
+
+```json
+{ "providers": ["github", "google"], "bootstrap_required": false, "bootstrap_email_configured": true }
+```
+
+`GET /api/v1/auth/login/{provider}` 创建一个一次性的 state 和 PKCE verifier，将其保存十分钟，然后重定向到提供程序。提供程序返回到：
+
+```text
+GET /api/v1/auth/callback/{provider}?code=...&state=...
+```
+
+state 仅会被消费一次。服务器交换 code，要求提供已验证的邮箱，先通过关联身份再通过邮箱解析账户，并为新账户创建一个个人组织。在部署中尚无任何用户之前，该邮箱必须出现在 `auth.bootstrap_admin_emails` 中；此后新账户均为自助创建，仅附带个人组织。每次登录时，针对已验证邮箱的待接受邀请都会被接受。
+
+成功时重定向到 `/` 并设置会话 cookie。失败时重定向到 `/?auth_error=<code>`，以便登录页面能够解释错误，同时不暴露提供程序的响应或存储细节。
+
+## 浏览器会话
+
+`POST /api/v1/auth/session` 用用户 bearer 令牌换取会话：
+
+```http
+POST /api/v1/auth/session
+Authorization: Bearer flu_...
+```
+
+响应会设置一个 HttpOnly 会话 cookie 和一个可读的 CSRF cookie，并返回调用方的 `Me` 对象。旧版 admin 令牌会以 `403` 被拒绝：它不能拥有浏览器会话。会话在 `auth.session_ttl_days` 内有效，并在无活动达到 `auth.session_idle_ttl_days` 后被撤销。
+
+每个由 cookie 认证的不安全方法都必须回显 CSRF 值：
+
+```http
+X-CSRF-Token: <value of the fleet_csrf cookie>
+```
+
+通过 bearer 认证的请求不受此限制，因为跨站页面无法设置 authorization 头。会话创建、注销和事件票据端点还会拒绝外来的 `Origin`。
+
+`POST /api/v1/auth/logout` 撤销所提交的会话，清除两个 cookie，并返回 `204`。它接受已过期的会话，以便浏览器总能清除过期的 cookie；只要存在会话 cookie，就必须提供 CSRF 头。
+
+`GET /api/v1/health` 是公开的，返回服务器版本以及实时机器连接数：
+
+```json
+{ "ok": true, "version": "0.1.0", "machines_online": 2 }
+```
+
+## 错误
+
+失败响应使用稳定的封装结构：
+
+```json
+{ "code": "machine_offline", "message": "machine m_123 is offline" }
+```
+
+`details` 是可选的。`code` 是稳定的 API；不要解析 `message`。完整映射与补救措施见[错误](/fleet/reference/errors/)。
+
+## 响应约定
+
+- JSON 是默认表示形式。文件读取返回带 `ETag` 的 JSON 内容；条件读取可以返回 `304 Not Modified`。
+- 某些删除路由返回 `204 No Content`；会话和命令路由返回 JSON 结果，通常是 `{ "ok": true }`。
+- 跨组织访问返回 `404 Not Found` 而非 `403 Forbidden`，因此 API 不会确认另一个组织的资源是否存在。
+- 未连接的机器返回 `503 Service Unavailable`，代码为 `machine_offline`。
+- 状态冲突返回 `409 Conflict`，例如移除仍有活动会话的工作区。
+- 请求体会被严格解析：格式错误的 JSON 或缺少必填字段会返回 `400`，代码为 `invalid_request`。
+
+## 组织范围
+
+请求通过以下方式选择其活动组织：
+
+```http
+X-Fleet-Org: org_...
+```
+
+没有该头时，服务器会选择一个调用方所属的团队组织，回退到个人空间。每个请求都会校验成员关系；指定调用方不属于的组织会返回 `403`，而对象路由对属于另一组织的资源会返回 `404`。旧版 admin 令牌不受范围限制，在授权时会忽略该头。
+
+## 事件 WebSocket
+
+浏览器无法在 WebSocket 升级时附加 authorization 头，因此浏览器会签发一次性票据：
+
+```http
+POST /api/v1/realtime/ticket?org_id=org_...
+```
+
+响应是 `{ "ticket": "...", "org_id": "org_...", "expires_in": 60 }`。使用该票据连接；票据绑定到调用方和组织，60 秒后过期，并在首次使用时被消费。已消费或过期的票据会在一小时后清理：
+
+```text
+GET /api/v1/events?ticket=...
+```
+
+非浏览器客户端仍可使用 `Authorization: Bearer flu_...` 认证升级；旧版 `fla_...` 引导令牌会以 `403` 被拒绝。`?token=` 查询形式会被拒绝，因为 URL 会泄漏到日志和历史记录中。套接字每 15 秒重新认证一次，因此被删除的用户、被撤销的会话和已轮换的令牌会停止接收事件。它每 25 秒发送一次 ping，并每 15 秒发出一个 `platform.heartbeat` 事件；如果客户端在 45 秒内未收到任何帧，应关闭套接字并重连，因为半开连接可能永远不传递 `close` 事件。如果订阅者落后，它会发出 `platform.lagged`；看到该事件时请重新获取当前状态。当浏览器恢复在线或标签页变为可见时，Web 客户端也会重新获取实时视图。
+
+## 幂等重试
+
+变更请求可以携带客户端生成的键：
+
+```http
+Idempotency-Key: retry-1
+```
+
+守护进程会将第一个成功响应缓存 24 小时，并在相同的键再次到达相同方法时重放它，因此重试的变更只执行一次。键为 1 到 200 个可打印 ASCII 字符。对同一动作的重试应复用该键，对不同动作应使用新键：一个键到达不同方法会返回 `409 conflict`，而如果重复请求在第一个请求仍在运行时到达，也会返回 `409 conflict`，直到第一个请求完成。执行失败会释放该键，因此修正后的重试可以运行。支持的变更包括会话创建、发送消息、中断与关闭、权限批准/拒绝、问题回答/拒绝，以及 Git 提交/检出。
+
+## Git 写入令牌
+
+Git 写入路由由普通 bearer 令牌授权。当设置了 `git.write_token` 时，它们还要求：
+
+```http
+x-fleet-git-token: <write token>
+```
+
+缺少或错误的写入令牌会返回 `403`，且不会使用户会话失效。设置 `git.allow_writes = false` 可完全禁用写入。
+
+## 分页与限制
+
+| 端点 | 参数 | 默认值 | 范围 |
+| --- | --- | --- | --- |
+| `GET /api/v1/audit` | `limit` | `100` | `1`-`500` |
+| `GET /api/v1/workspaces/{id}/tree` | `limit`, `cursor` | `200` | `1`-`1000` |
+| `GET /api/v1/workspaces/{id}/search` | `max_results` | `200` | `1`-`1000` |
+| `GET /api/v1/workspaces/{id}/git/log` | `limit` | `50` | `1`-`500` |
+
+目录列表使用游标分页：传递返回的游标以获取下一页。搜索和 Git 日志将结果上限设为请求的最大值。审计按最新条目优先返回。
+
+## 相关页面
+
+- [CLI](/fleet/reference/cli/)：用于封装这些端点的命令。
+- [协议](/fleet/reference/protocol/)：了解守护进程连接和事件封装。
+- [工作原理](/fleet/how-it-works/)：了解系统概览。
+- [工作原理：事件](/fleet/how-it-works/events/)：了解事件管道。
+- [工作原理：工作区](/fleet/how-it-works/workspace/)：了解目录树和文件语义。
+- [工作原理：Git](/fleet/how-it-works/git/)：了解读写操作。
+- [指南](/fleet/guides/)：了解端到端工作流。
+- [故障排查](/fleet/guides/troubleshooting/)：请求意外失败时参考。

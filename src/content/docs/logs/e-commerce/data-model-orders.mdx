@@ -1,0 +1,192 @@
+---
+title: "数据库设计：订单模型，以及为什么金额始终用整数分"
+description: 设计一张能经受支付网关切换、履约失败以及那个永恒的浮点金额 bug 的订单表。
+sidebar:
+  order: 21
+---
+
+订单表是电商系统的核心。其他每张表的存在要么是为了给它供数据（商品、购物车），要么是为了扩展它（货件、邮件）。订单模型做错了，你会花几个月修补边界情况。
+
+本文介绍一个订单模型的设计：它支持多个支付网关、安全地存储金额，并支撑一套与 Amazon FBA 对接的履约流水线。
+
+## 金额问题：为什么用整数分？
+
+在看 schema 之前，先敲定最重要的设计决策：如何存储金额。
+
+```typescript
+subtotalCents: integer("subtotal_cents").notNull(),
+taxCents: integer("tax_cents").notNull().default(0),
+shippingCents: integer("shipping_cents").notNull().default(0),
+discountCents: integer("discount_cents").notNull().default(0),
+totalCents: integer("total_cents").notNull(),
+```
+
+每个金额字段都是以分为单位的整数。绝不用浮点。绝不用 decimal。原因如下：
+
+```javascript
+// The floating-point money bug
+0.1 + 0.2 === 0.3  // false. It's 0.30000000000000004
+
+// In a real order:
+const subtotal = 19.99;
+const tax = subtotal * 0.08;  // 1.5992000000000002
+const total = subtotal + tax;  // 21.589200000000002
+
+// What do you charge the customer? $21.58? $21.59?
+// The answer depends on when and where you round.
+// Different code paths will round differently. Bugs ensue.
+```
+
+改用整数分：
+
+```javascript
+const subtotalCents = 1999;
+const taxCents = Math.round(subtotalCents * 0.08);  // 160
+const totalCents = subtotalCents + taxCents;  // 2159
+
+// Always $21.59. No ambiguity. No rounding disagreement.
+```
+
+规则是：**金额以分进入系统，在数据库中以分保存，只在展示层格式化为美元。** 前端中的 `Intl.NumberFormat` 调用是唯一发生除以 100 的地方。
+
+## Schema
+
+```sql
+CREATE TABLE orders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  stripe_session_id TEXT UNIQUE,
+  stripe_payment_intent_id TEXT,
+  gateway TEXT NOT NULL DEFAULT 'stripe',
+  gateway_session_id TEXT,
+  gateway_payment_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  subtotal_cents INTEGER NOT NULL,
+  tax_cents INTEGER NOT NULL DEFAULT 0,
+  shipping_cents INTEGER NOT NULL DEFAULT 0,
+  discount_cents INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  shipping_address_json TEXT NOT NULL,
+  amazon_order_id TEXT,
+  fulfillment_error TEXT,
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+
+CREATE INDEX idx_orders_gateway_session ON orders(gateway_session_id);
+```
+
+## 网关字段：一段迁移的故事
+
+订单表同时承载旧的和新的网关字段：
+
+```typescript
+stripeSessionId: text("stripe_session_id").unique(),
+stripePaymentIntentId: text("stripe_payment_intent_id"),
+gateway: text("gateway").notNull().default("stripe"),
+gatewaySessionId: text("gateway_session_id"),
+gatewayPaymentId: text("gateway_payment_id"),
+```
+
+为什么两者都有？因为这张表在支付网关抽象层之前就已存在。旧订单填充了 `stripe_session_id`。新订单使用通用的 `gateway_*` 字段。迁移时为历史行从 `stripe_session_id` 回填了 `gateway_session_id`。
+
+我们能删掉 Stripe 专用列吗？不能。现有的查询、管理工具和对账脚本都在引用它们。删除它们会破坏向后兼容，却没有任何面向用户的收益。多两个可空列的成本可以忽略不计。
+
+`gateway` 字段默认是 `"stripe"`，这样旧行（在该列存在之前插入的）无需回填就能被正确归属。
+
+为什么在 `gateway_session_id` 上建索引？因为 webhook 处理器的第一条查询永远是“按网关会话 ID 查找订单”。这是系统中最热的读路径——每次支付确认都会运行。没有索引，它就是全表扫描。
+
+## 状态：状态机
+
+```typescript
+status: text("status").notNull().default("pending"),
+```
+
+订单状态是字符串，而不是整数枚举。为什么？
+
+1. **可读性。** `WHERE status = 'shipped'` 不言自明。`WHERE status = 3` 需要你在脑子里查表。
+2. **可扩展性。** 新增状态不需要迁移。新增整数值则需要更新每一个 switch 语句。
+3. **调试。** 凌晨两点读原始数据库行时，`"fulfillment_failed"` 告诉你发生了什么。`5` 不能。
+
+合法转换：
+
+```
+pending → paid → fulfilling → shipped → delivered
+                     ↓
+              fulfillment_failed
+                      
+paid → cancelled（管理员操作，履约之前）
+```
+
+状态只会向前推进（除取消外）。不存在“取消发货”操作。如果履约失败，订单进入终止的错误状态，必须由管理员介入。
+
+## 地址：为什么用 JSON？
+
+```typescript
+shippingAddressJson: text("shipping_address_json").notNull(),
+```
+
+收货地址以 JSON 字符串存储，而不是规范化的列（address_line1、city、state、zip、country）。为什么？
+
+1. **一次写入，少量读取。** 地址在创建订单时写入，在履约和订单详情页时读取。它从不按城市查询，也不按州筛选。
+2. **它是一份快照。** 顾客可能搬家。订单的地址绝不能改变。JSON blob 一旦写入，本质上就是不可变的。
+3. **它避免了一次 join。** 规范化地址意味着要一张 `addresses` 表和一次外键关联。对于一个总是整体读取的字段，join 只会增加延迟，却毫无查询灵活性。
+4. **各网关格式不同。** Stripe 返回的 `shipping_details` 是一种结构。PayPal 返回的 `purchase_units[0].shipping` 是另一种。把两者规范化到相同列终究需要映射逻辑。直接存储规范化后的 JSON 是同样的工作量，却少了 schema 的僵硬约束。
+
+JSON 结构：
+
+```json
+{
+  "fullName": "Jane Doe",
+  "addressLine1": "456 Oak Ave",
+  "addressLine2": "",
+  "city": "Portland",
+  "state": "OR",
+  "zipCode": "97201",
+  "country": "US",
+  "phone": "555-9876"
+}
+```
+
+## 与 Amazon 的关联：履约上下文
+
+```typescript
+amazonOrderId: text("amazon_order_id"),
+fulfillmentError: text("fulfillment_error"),
+```
+
+当订单通过 Amazon FBA（SP-API）履约时，生成的 Amazon 订单 ID 就存在这里。这是“我们的订单”与“Amazon 的订单”之间的链接。没有它，你无法跟踪履约状态或核对货件。
+
+`fulfillment_error` 存储 SP-API 拒绝履约请求时的最后一条错误信息。它是一个调试辅助——管理后台会显示它，让运营者判断是重试还是取消。
+
+为什么不单独建一张带历史的 `fulfillment_errors` 表？因为我们只重试一次。如果两次都失败，人工介入。对于管理员直接看同步日志就能解决的系统，完整的错误历史属于过度设计。
+
+## 订单条目：行项目
+
+```sql
+CREATE TABLE order_items (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  product_id TEXT NOT NULL REFERENCES products(id),
+  amazon_asin TEXT NOT NULL,
+  quantity INTEGER NOT NULL,
+  unit_price_cents INTEGER NOT NULL
+);
+```
+
+为什么在商品上已有 `amazon_asin` 还要反规范化？因为商品的 ASIN 理论上可能改变（重新上架、更正）。订单条目的 ASIN 是实际履约时使用的那个。它像地址一样，是一份快照。
+
+为什么存储 `unit_price_cents` 而不是根据商品当前价格计算？因为价格会变。订单必须记录顾客实际支付了什么，而不是商品今天值多少。这与地址遵循同样的快照原则。
+
+为什么没有按行项目的 `discount_cents`？因为我们的折扣作用于整张订单，而不是单个商品。订单级的 `discount_cents` 就足够了。如果将来需要按商品折扣（买一送一），到时再加。
+
+## 思考框架
+
+三条原则驱动了这个模型中的每一个决策：
+
+1. **金额是整数分。** 没有例外。没有“我们会用浮点，但会小心”。你小心不了。语言不会允许你小心。
+
+2. **快照优于引用。** 地址、价格、ASIN——全部在订单时刻冻结。订单是一份历史记录。底层数据变化时，它绝不能改变。
+
+3. **向后兼容是一种特性。** 旧的 Stripe 列保留不花什么成本，删掉却代价高昂。Schema 演进是增量式的。你添加列，而不是删除列。

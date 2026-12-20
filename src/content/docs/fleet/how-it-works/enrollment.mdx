@@ -1,0 +1,349 @@
+---
+title: 注册与身份
+description: 完整的机器生命周期——配对码、每机器 token、Ed25519 challenge-response、密钥固定、轮换、撤销、注册和组织绑定。
+sidebar:
+  order: 2
+---
+
+注册与身份（Enrollment）在 admin 把任何工作路由到机器之前回答两个问题：这是哪台机器，以及它是否可以充当该身份？未配对的机器兑换一次性配对码。之后的每次连接都会出示每机器 token，并用 Ed25519 密钥对新的 challenge 签名。使用新配对码重新配对会轮换 token；更换密钥则需要旧密钥提供的证明。不存在共享机器 token、仅密钥模式，也没有首次使用即信任（trust-on-first-use）路径。
+
+## 机器生命周期
+
+<pre class="mermaid">{`
+stateDiagram-v2
+  [*] --> Unpaired
+  Unpaired --> Pairing: 签发配对码
+  Pairing --> Enrolled: 配对码已消费、密钥已固定、token 已签发
+  Pairing --> Unpaired: 配对码无效、过期、已使用或已锁定
+  Enrolled --> Enrolled: 使用 token 和签名重连
+  Enrolled --> Enrolled: 使用相同密钥重新配对，轮换 token
+  Enrolled --> Enrolled: 使用旧密钥证明轮换密钥
+  Enrolled --> Revoked: admin 撤销
+  Revoked --> Unpaired: admin 取消撤销，需要重新配对
+`}</pre>
+
+`Enrolled` 是一种持久状态：机器 id、已固定的公钥、组织绑定和 token 哈希都由 admin 存储。私钥永远不会离开机器。配对后，token 存储在机器上，而在 admin 上仅以哈希形式存储。重连不会创建新机器。
+
+## 工作方式
+
+<Steps>
+  <Step title="创建配对码">
+    admin 调用 `POST /api/v1/pairing/codes`、`fleet admin machines pair-code`
+    或 `fleet daemon setup`（后者会执行双方操作）。请求指定一个组织以及可选的机器名提示。
+    admin 生成 12 个 Crockford Base32 符号，显示为 `XXXX-XXXX-XXXX`，在
+    `pairing_codes.code_hash` 中仅存储 `SHA-256(normalized code)`，并一次性返回明文。
+    配对码在 `auth.pair_code_ttl_secs`（默认 600 秒）后过期，并允许
+    `auth.pair_code_max_attempts` 次失败（默认 5 次）。
+  </Step>
+  <Step title="加载或创建身份">
+    daemon 加载 `~/.fleet/daemon/machine.key`，如果不存在则创建它。密钥文件是
+    包含 Ed25519 私钥和公钥的 JSON，权限为 `0600`；组或其他用户可读的文件会被拒绝。
+    稳定的机器 id 从 `<key_file>.id` 读取，或根据密钥指纹创建为 `m_` 加一个 SHA-256
+    值。将 id 保存在独立文件中意味着密钥轮换不会创建新机器。
+  </Step>
+  <Step title="打开 socket 并发送 hello">
+    在配对模式下，daemon 不发送 `Authorization` 头。它的第一帧必须是方法为
+    `connection.hello` 的 `request`，携带 `machine_id`、名称、主机名、操作系统、
+    架构、daemon 版本、协议版本、base64 Ed25519 公钥、可选的 `pairing_code`，以及可选的
+    `capabilities` 数组（`durable_events`、`idempotency`、`token_rotation`）。在
+    token 模式下，它在升级请求中发送 `Authorization: Bearer <machine-token>` 并省略
+    配对码，因为过期配对码绝不能覆盖有效 token。
+  </Step>
+  <Step title="在发起 challenge 前校验模式">
+    admin 会在发出任何 challenge 之前拒绝已撤销的机器 id。它还会以协议错误拒绝：
+    空机器 id 或公钥、不在 N−2 窗口内的协议版本、过大的 capability 列表，以及长度
+    超过 32 个字符的 `pairing_code`。
+    未知、已过期、已使用或尝试次数耗尽的配对码返回 `pairing_code_invalid`；调用方
+    无法区分这些情况。已固定机器既未出示 token 也未出示配对码时会得到
+    `machine_token_required`，未配对且没有配对码的机器会得到 `machine_not_paired`。
+  </Step>
+  <Step title="Challenge 与签名">
+    admin 生成新的 32 字节 nonce、一个 `challenge_id` 和 60 秒过期时间，并以
+    `type: request` 帧发送 `connection.auth_challenge`。daemon 使用其私钥对原始
+    nonce 字节签名，并发送包含 base64 签名的 `connection.auth`。如果它轮换过密钥，
+    还会发送由先前固定密钥签名的 `KeyRotationProof`。
+  </Step>
+  <Step title="原子地验证、固定并消费">
+    admin 使用严格的 Ed25519 验证，对照 `hello` 中的公钥校验签名。密钥发生变化时还
+    需要有效的轮换证明，否则连接会被拒绝并返回 `machine_key_mismatch`，固定记录保持不变。
+    在配对模式下，签名错误会记录一次尝试和一条 `machine.pair_denied` 审计行，但不会
+    消费配对码。只有所有检查都通过后，单个事务才会消费配对码、upsert 机器行、固定密钥、
+    写入 `machine_orgs`，并追加一条 `machine.paired` 审计行。
+  </Step>
+  <Step title="接受并存储 token">
+    admin 以 `type: request` 帧发送 `connection.accepted`，包含
+    `connection_id`、`server_version`、`protocol_version`、
+    `heartbeat_interval_ms` 以及协商后的 `capabilities`。在配对模式下，它还会返回
+    新的 `machine_token`（`flm_` 加 64 个十六进制字符）以及配对码的 `org_id`。
+    daemon 将 token 写入权限为 `0600` 的 `<key_file>.token`，并丢弃配对码。
+    admin 在 `machines.token_hash` 中只存储 `SHA-256(token)`。
+  </Step>
+  <Step title="注册并刷新">
+    网关注册活跃连接并发出 `GatewayEvent::MachineConnected`。admin 确保组织绑定存在，
+    upsert 机器元数据，将机器标记为在线，发布 `machine.status` 和 `connection.state`，
+    然后在后台刷新 provider 和工作区快照。参见下文的
+    [注册与组织绑定](#registration-and-organization-binding)。
+  </Step>
+  <Step title="使用 token 重连">
+    之后的每次连接都在升级请求中出示机器 token，并且仍会对新的 challenge 签名。仅凭
+    被盗的 token 无法冒充机器。只要 token 存在，配置中遗留的配对码就会被忽略，因此
+    重启无法重放已消费的配对码。
+  </Step>
+  <Step title="轮换或撤销">
+    更换密钥需要旧密钥提供的证明。撤销会写入永久封禁、清除 token 哈希、断开 socket，
+    并移除活跃行。取消撤销后，机器会恢复其组织和已固定密钥，但绝不会恢复 token，
+    因此它必须重新配对。
+  </Step>
+</Steps>
+
+### 配对时序
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant O as 运维人员或 CLI
+  participant A as fleet-admin
+  participant D as fleet-daemon
+  participant DB as Admin 数据库
+
+  O->>A: POST /api/v1/pairing/codes（仅 admin）
+  A->>DB: 存储 SHA-256 配对码、组织、TTL、尝试次数
+  A-->>O: 一次性显示明文配对码
+  Note over O,D: 通过带外方式传递配对码
+  D->>D: 加载或创建 Ed25519 密钥和机器 id
+  D->>A: WebSocket 升级，无凭据
+  D->>A: connection.hello<br/>machine_id, public_key, pairing_code
+  A->>DB: 检查撤销、配对码、组织、尝试次数
+  A->>D: connection.auth_challenge<br/>challenge_id, 32 字节 nonce
+  D->>D: 对原始 nonce 签名
+  D->>A: connection.auth<br/>签名和可选轮换证明
+  A->>A: verify_strict 签名
+  alt 签名有效且为新机器
+    A->>DB: BEGIN IMMEDIATE<br/>消费配对码、upsert 机器、固定密钥、<br/>写入 machine_orgs、审计
+    A-->>D: connection.accepted<br/>connection_id, machine_token, org_id,<br/>heartbeat_interval_ms
+    D->>D: 写入权限 0600 的 token 文件
+  else 签名错误
+    A->>DB: 增加尝试次数，审计 machine.pair_denied
+    A-->>D: 错误 pairing_code_invalid<br/>配对码未被消费
+  end
+`}</pre>
+
+### 注册与组织绑定
+
+<pre class="mermaid">{`
+flowchart TD
+  A["GatewayEvent::MachineConnected"] --> B{"机器已撤销？"}
+  B -->|"是"| X["断开并忽略"]
+  B -->|"否"| C["ensure_machine_org<br/>默认组织 org_default"]
+  C --> D["缓存机器到组织的映射"]
+  D --> E["register_or_update<br/>校验 id 和密钥、upsert、缓存、Online"]
+  E --> F["发布 machine.status<br/>和 connection.state"]
+  F --> G["启动快照刷新<br/>providers.list 和 workspaces.list<br/>超时 500 到 5000 ms"]
+  G --> H{"仍是同一活跃连接？"}
+  H -->|"否"| I["丢弃迟到的快照"]
+  H -->|"是"| J["upsert 工作区<br/>更新机器元数据"]
+  J --> K["重新发布 machine.status"]
+`}</pre>
+
+握手完成后，`MachineConnected` 启动注册流程：
+
+- admin 确保存在机器到组织的行。配对会在固定密钥的同一事务中写入配对码所属组织；没有先前配对的连接会以“不存在则插入”的语义回退到 `org_default`。
+- `register_or_update` 校验 id 和密钥，拒绝与固定记录不同的密钥，upsert 机器行，更新热缓存，并将机器标记为 `Online`，同时记录 `connected_at` 和 `last_seen_at`。
+- 它发布包含机器记录的 `machine.status`，以及包含机器 id、连接 id 和 `online` 的 `connection.state`。
+- 后台任务在超时被限制在 500 ms 到 5,000 ms 之间的情况下调用 `providers.list` 和 `workspaces.list`，upsert 工作区行，并刷新机器元数据。注册本身会复用先前的快照，因此重连风暴不会阻塞事件消费者。
+- 如果产生快照的连接不再是当前连接，迟到的快照会被丢弃。同一规则也保护断开处理：被替换的 socket 无法将活跃的替换连接标记为离线。
+
+心跳会更新 `last_seen_at`。当 socket 结束且没有替换连接时，机器会被标记为 `Offline`，并发布新的 `machine.status` 事件。
+
+组织绑定是持久策略，而不是机器偏好。来自不同组织的配对码会以 `machine_org_mismatch` 失败。管理员可以使用 `PUT /api/v1/machines/{id}/org` 移动机器；该路由会检查目标组织存在且调用方有权管理它。取消撤销机器会恢复撤销时记录的组织。
+
+### 密钥轮换
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant D as fleet-daemon
+  participant A as fleet-admin
+
+  Note over D: daemon 已停止
+  D->>D: rotate-key 写入新密钥<br/>并保留旧密钥
+  D->>A: 使用机器 token 进行 WebSocket 升级
+  D->>A: connection.hello 携带新公钥
+  A->>A: 固定密钥不同，需要证明
+  A->>D: connection.auth_challenge nonce
+  D->>A: connection.auth<br/>新密钥签名和轮换证明
+  A->>A: 验证新密钥对 nonce 的签名
+  A->>A: 验证旧固定密钥对<br/>轮换声明的签名
+  A->>A: 固定新密钥
+  A-->>D: connection.accepted
+  D->>D: 删除旧密钥文件
+`}</pre>
+
+轮换声明是规范化的，绑定机器 id、新公钥和新的 nonce：
+
+```text
+agent-fleet-key-rotation-v1
+machine_id=<id>
+new_public_key=<base64 key>
+nonce=<base64 nonce>
+```
+
+`agent-fleet-key-rotation-v1` 前缀是历史性的线协议常量。它是被签名字节的一部分，绝不能随产品或二进制重命名。由于每次握手都会使用新的 nonce，捕获的证明无法被重放。证明失败会保持现有固定记录不变，也不会消耗尝试次数或配对码。`<key_file>.id` 中的机器 id 保持不变，每机器 token 在轮换后仍然有效。
+
+如果旧密钥丢失，则没有在线恢复路径。取消撤销会恢复已固定的密钥，因此管理员必须先通过带外方式清除固定记录，替换密钥才能完成注册。请在旧密钥仍可用时进行轮换。
+
+### Token 轮换
+
+密钥轮换替换持有证明；token 轮换替换 bearer 凭据。daemon 必须在线，因为新 token 通过已认证的连接投递，并且在 admin 激活它之前需由 daemon 确认。
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant D as fleet-daemon
+  participant A as fleet-admin
+  participant O as 运维人员
+
+  O->>A: POST /api/v1/machines/{id}/rotate-token
+  A->>A: 存储 pending_token_hash
+  A->>D: connection.rotate_token<br/>新的 flm_ token
+  D->>D: 写入 <key_file>.token，权限 0600
+  D-->>A: 响应 {"ok": true}
+  A->>A: token_hash = pending_token_hash
+  A-->>O: {"machine_id": ..., "rotated_at": ...}
+`}</pre>
+
+轮换分为两个阶段，因此丢失一帧不会将 daemon 锁在外面：
+
+1. admin 在发送新 token **之前**将其哈希存储在 `pending_token_hash` 中。在此窗口期间，当前哈希和待处理哈希都可认证。
+2. daemon 写入权限为 `0600` 的 `<key_file>.token`，之后才回复。写入失败会保留旧 token 并返回错误。
+3. 当 admin 记录确认后，待处理哈希变为 `token_hash`，先前 token 停止工作。token 本身绝不会由 admin 以明文持久化，也不会由 API 返回。
+4. 如果确认丢失，待处理哈希仍可接受。已保存 token 的 daemon 会用它重连；握手在 Ed25519 challenge 之后提升待处理哈希。重试会发送**同一个** token，因为替换待处理 token 可能会使已经保存第一个 token 的 daemon 陷入困境。`DELETE /api/v1/machines/{id}/rotate-token` 会放弃未确认的轮换，并保持当前 token 有效。
+
+提升发生在签名验证之后，因此持有泄露的待处理 token 不足以使活跃凭据失效。没有 token 文件的 daemon 会拒绝请求，而不是接受一个重启后无法保留的 token。
+
+## 凭据
+
+| 凭据 | 格式 | 签发方 | admin 存储方式 | 客户端或机器存储方式 | 有效期与范围 |
+| --- | --- | --- | --- | --- | --- |
+| 配对码 | 12 个 Crockford Base32 符号，显示为 `XXXX-XXXX-XXXX`，约 60 位 | Admin 通过 `POST /api/v1/pairing/codes` 或 CLI 设置流程 | `pairing_codes.code_hash` 中的 `SHA-256` | 不存储 | 一次性；默认 600 s；5 次失败尝试；绑定到一个组织 |
+| 机器 token | `flm_` 加 64 个十六进制字符 | Admin 在配对或 token 轮换期间 | `machines.token_hash` 中的 `SHA-256`，唯一（轮换待处理哈希位于 `pending_token_hash`） | `<key_file>.token`，权限 `0600` | 直至轮换、重新配对或撤销；绑定到一个机器 id |
+| Admin token | 通常为 `fla_` 加 64 个十六进制字符；配置值按字面接受 | 运维人员或引导配置 | 配置值，不哈希 | 仅在显式保存时存入 CLI 配置，权限 `0600` | 长期有效的超级管理员 REST 凭据；绝不在 `/ws/machine` 上接受 |
+| 用户 token | `flu_` 加 64 个十六进制字符 | Admin 通过 `POST /api/v1/users` | `users.token_hash` 中的 `SHA-256` | 浏览器或 CLI 存储 | 直至过期（默认 30 天）、轮换或用户删除；一个组织和一个角色 |
+
+机器 token 和配对码的提交方式不同。token 放在 WebSocket 升级请求的 `Authorization` 头中。配对码放在 `connection.hello.pairing_code` 中，并且在创建响应中出现一次。二者都会在调试输出和日志中被脱敏。
+
+## 身份文件
+
+| 文件 | 内容 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `~/.fleet/daemon/machine.key` | JSON Ed25519 私钥和公钥 | `0600` | 拒绝组或其他用户可读的文件 |
+| `~/.fleet/daemon/machine.key.id` | 稳定的机器 id | `0600` | 如果不存在，则根据密钥指纹创建；轮换后仍保留 |
+| `~/.fleet/daemon/machine.key.token` | 每机器 token | `0600` | 配对后写入；绝不写入 TOML |
+| `~/.fleet/daemon/machine.key.previous` | 先前私钥 | `0600` | 仅在轮换期间存在；接受后删除 |
+| `~/.fleet/daemon/config.toml` | `server_url`、机器名称、本地设置 | 由运维人员控制 | 设置完成后不包含 token 和配对码 |
+
+admin 仅保留公钥和 token 哈希。私钥永远不会离开机器，token 签发后无法从 admin 恢复。
+
+## 撤销与取消撤销
+
+`DELETE /api/v1/machines/{id}` 是永久撤销，而不是删除行：
+
+- 在一个事务中，admin 将机器 id、时间戳、原因、所属组织和已固定公钥写入 `machine_revocations`，然后清除 `machines.token_hash` 和 `token_created_at`。
+- 它断开活跃 socket，并删除机器及其依赖行（工作区、会话、权限、组织映射）。
+- 使用已撤销 id 重连的 daemon 会在 `hello` 处、任何 challenge 之前被拒绝，客户端会停止重连，而不是进入退避。
+- 在 admin 取消撤销之前，被撤销的机器无法使用新配对码再次配对。撤销检查会在固定前后立即重复进行，因此与握手竞争的撤销操作会胜出。
+
+`POST /api/v1/machines/{id}/unrevoke` 移除撤销记录，并恢复记录的组织和已固定密钥。它绝不会恢复 token：撤销销毁了 token 哈希，因此机器必须使用新配对码重新配对。在此之前，旧的 `<key_file>.token` 会以 HTTP 401 被拒绝。
+
+## 失败码
+
+| 错误码 | 何时出现 | 处理方式 |
+| --- | --- | --- |
+| `protocol_error` | 空机器 id 或密钥、不支持的协议版本、配对码超过 32 个字符、第一帧格式错误 | 修复 daemon 身份或协议；不要重试同一帧 |
+| `machine_not_paired` | 没有 token、没有配对码且没有已固定密钥 | 运行 `fleet daemon setup` 或配对机器 |
+| `machine_token_required` | 已固定机器连接时既没有 token 也没有配对码 | 恢复 `<key_file>.token` 或重新配对 |
+| `pairing_code_invalid` | 未知、已过期、已使用、已锁定或签名错误的配对码 | 创建新配对码；旧配对码不可复用 |
+| `machine_key_mismatch` | 密钥在没有有效旧密钥证明的情况下发生变化，或 token 解析到另一个机器 id | 使用正确的密钥和证明重新配对 |
+| `machine_org_mismatch` | 配对码属于与机器不同的组织 | 在机器所属组织中创建配对码 |
+| `forbidden` | 机器 id 已被撤销 | 仅当机器应当恢复时才取消撤销；然后重新配对 |
+| `unauthorized` | 升级请求中缺少或格式错误的 bearer token | 修复凭据；不要将其作为配对重试 |
+
+无效、过期、已使用和已锁定的配对码有意共用一个错误码，以便调用方无法枚举有效配对码。签名失败是唯一计入每配对码尝试次数上限的配对失败。
+
+## 配置与限制
+
+| 设置或边界 | 默认值 | 说明 |
+| --- | --- | --- |
+| `[auth] pair_code_ttl_secs` | 600 | `FLEET_PAIR_CODE_TTL`；启动时拒绝零值 |
+| `[auth] pair_code_max_attempts` | 5 | 仅统计签名失败；启动时拒绝零值 |
+| `[auth] admin_token` | 空 | `FLEET_ADMIN_TOKEN`；旧的超级管理员 REST 凭据 |
+| `[connection] pairing_code` | 无 | `FLEET_PAIR_CODE`；仅在没有 token 时使用 |
+| `[connection] server_url` | 无 | `FLEET_SERVER_URL`；没有它时 daemon 仅本地运行 |
+| `[machine] name` | 无 | `FLEET_MACHINE_NAME`；`hello` 中的显示名称 |
+| `[machine] key_file` | `~/.fleet/daemon/machine.key` | `FLEET_DATA_DIR` 推导默认值 |
+| 配对码长度 | 12 个符号 | 规范化会转大写、去除空白和连字符、将 `I`/`L` 映射为 `1`、`O` 映射为 `0`；超过 32 个字符属于协议错误 |
+| Challenge nonce | 32 字节 | 60 秒过期；握手读取截止时间为 10 秒 |
+| 机器 token | 256 位 | `flm_` 加 64 个十六进制字符；仅存储其 SHA-256 哈希 |
+| 未认证升级限流器 | 每个源 IP 每 600 s 30 次 | 内存中；重启时重置；已认证的重连不受限流 |
+| 密钥和 token 文件权限 | `0600` | daemon 拒绝组或其他用户可读的文件 |
+
+<Aside type="caution" title="目前注册仅限同主机和同 LAN">
+daemon 必须直接访问 admin HTTP API 和机器 WebSocket。通过隧道进行远程注册，只有在你提供相同的可达 URL 并通过带外方式提供配对码时才能工作。QR 引导、OAuth 设备流、浏览器批准，以及延迟或离线注册均未实现。面向非回环主机的明文 `ws://` 会被拒绝，除非设置流程显式允许在受信任 LAN 上使用不安全传输。参见[注册机器](/fleet/guides/enroll-a-machine/)和[远程访问](/fleet/guides/remote-access/)。
+</Aside>
+
+## 设计决策
+
+| 决策 | 备选方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 组合使用配对码、每机器 token 和 Ed25519 密钥 | 一个共享机器 token；仅 token；仅密钥 | 无需全 fleet 共享密钥即可引导信任，且被盗 token 无法替换密钥 | 注册是多步骤流程，需要管理两种凭据 |
+| 仅在 challenge 证明之后固定密钥 | 从 `hello` 固定密钥；首次使用即信任 | 未认证的 hello 无法污染机器 id | 注册期间多一次往返 |
+| 配对码、机器 token 和用户 token 仅存储哈希 | 存储明文以便恢复 | 读取数据库无法获得可用凭据 | 丢失的凭据无法恢复；需重新配对或轮换 |
+| 在一个事务中消费配对码，同时完成固定、机器行、组织和审计 | 先消费再写入 | 两台机器竞争同一配对码时只有一个胜出；被拒绝的配对不会消耗配对码 | 事务更长，并且会预先占用写锁 |
+| 将机器 id 保存在 `<key_file>.id` | 每次启动时从公钥推导 | 轮换会保留工作区、会话和组织绑定 | 多一个需要备份和保护的本地文件 |
+| 轮换需要旧密钥签名 | 接受任意新密钥；admin 批准 | 无需在线审批者即可保证密钥连续性；nonce 阻止重放 | 丢失旧密钥需要管理员重置固定记录 |
+| 将撤销作为墓碑记录 | 仅删除行 | 被撤销的 id 无法悄悄重新配对或重连 | 取消撤销是单独操作，且 token 永不恢复 |
+| 在配对时绑定组织，通过 admin 路由移动 | 让机器选择组织 | 租户由管理员控制，而不是 daemon | 不匹配时需要新配对码或显式移动 |
+
+## 故障模式与保证
+
+| 故障模式 | 行为 | 保证 |
+| --- | --- | --- |
+| 配对码无效 | 未知、过期、已使用或已锁定均返回 `pairing_code_invalid` | 调用方无法枚举配对码状态 |
+| challenge 签名错误 | 记录尝试、审计 `machine.pair_denied`，不消费配对码 | 攻击者无法在没有有效签名的情况下耗尽配对码 |
+| 两台机器竞争同一配对码 | 一个事务胜出；失败方得到 `pairing_code_invalid` | 一个配对码恰好配对一台机器 |
+| 固定污染尝试 | 在固定前因 challenge 未满足而被拒绝 | 存储的密钥绝不会来自未认证的 hello |
+| 密钥变化但无证明 | 返回 `machine_key_mismatch`；现有固定记录不变 | 新密钥无法悄悄取代旧密钥 |
+| 撤销与握手竞争 | 固定前后都会检查撤销；撤销胜出 | 被撤销的机器无法通过时序竞争复活 |
+| token 文件组可读 | daemon 拒绝加载 | 本地凭据不会被悄悄暴露 |
+| 被撤销的机器重连 | 在 `hello` 处被拒绝；客户端停止重连 | 撤销是终态，直到显式取消 |
+| 组织不匹配 | 在配对完成前返回 `machine_org_mismatch` | 配对码无法将机器移入另一个租户 |
+| 单个 IP 的升级洪泛 | 600 s 内 30 次未认证升级后返回 HTTP 429 | 已认证的机器重连不会受罚 |
+
+## 相关内容
+
+<CardGrid>
+  <Card title="连接与传输" icon="ph:arrows-left-right" href="/fleet/how-it-works/connection/">
+    稳态 socket、信封、心跳和重连。
+  </Card>
+  <Card title="安全" icon="ph:shield-check" href="/fleet/how-it-works/security/">
+    信任边界、角色、组织范围与工作区隔离。
+  </Card>
+  <Card title="存储" icon="ph:database" href="/fleet/how-it-works/storage/">
+    机器、配对码、token 和撤销记录的存储位置。
+  </Card>
+  <Card title="注册机器" icon="ph:key" href="/fleet/guides/enroll-a-machine/">
+    可直接复制粘贴的设置、分主机配对、轮换和撤销。
+  </Card>
+  <Card title="线协议参考" icon="ph:code" href="/fleet/reference/protocol/">
+    精确的握手帧和 payload 字段。
+  </Card>
+  <Card title="错误" icon="ph:warning-circle" href="/fleet/reference/errors/">
+    配对、认证和 HTTP 状态映射。
+  </Card>
+  <Card title="远程访问指南" icon="ph:globe" href="/fleet/guides/remote-access/">
+    保持注册可用的可达性方案。
+  </Card>
+  <Card title="核心概念" icon="ph:book-open" href="/fleet/concepts/">
+    机器、组织、凭据和已固定密钥。
+  </Card>
+</CardGrid>

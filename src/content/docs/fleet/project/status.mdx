@@ -1,0 +1,123 @@
+---
+title: 状态与路线图
+description: 单机版本交付了什么、每个阶段的证据、刻意延后的内容，以及从 v0.1 到 v1.0 的路径。
+sidebar:
+  order: 3
+---
+
+当前版本支持的范围是**单机版本**：一个 `fleet-admin` 实例管理一个 `fleet-daemon`，该守护进程主机可以运行多个工作区和智能体会话。该版本功能完整，正处于加固阶段。多机器机群、远程注册、高可用和多租户运维属于路线图工作，而非当前产品承诺。
+
+<Aside type="caution" title="多机器代码是基础工作，而非受支持的拓扑">
+  组织与角色模型、多机器压力测试套件以及连接隔离测试作为后续工作的回归覆盖而存在。它们并不意味着今天支持运维机群。配对、多端点故障转移、覆盖每种事件类别的可恢复流以及连接租约尚未产品化。
+</Aside>
+
+## 状态一览
+
+| 项目 | 当前状态 |
+| --- | --- |
+| 里程碑 | `v0.2.2` 单机加固 |
+| 支持的拓扑 | 一个 `fleet-admin` 加一个 `fleet-daemon` |
+| 工作区与会话 | 每个守护进程可有多个工作区，每个工作区可有多个会话 |
+| 持久化 | 仅 SQLite；无 Redis、NATS 或外部数据库 |
+| 默认提供程序 | `mock`，确定性的，由端到端测试使用 |
+| 真实提供程序 | Claude Code CLI、Claude Code ACP、Codex app-server、OpenCode server、通用 PTY |
+| Web UI | 由 `fleet-admin` 通过 REST 和 WebSocket 提供的 SPA |
+| 管理入口 | 浏览器 SPA、`fleet` CLI 和管理端 REST API |
+| 部署 | 本地主机或局域网；生产环境在管理端前终止 TLS |
+
+<pre class="mermaid">{`
+flowchart LR
+  U["浏览器 / fleet CLI"] -->|"HTTPS + WSS"| A["fleet-admin<br/>单个实例"]
+  A -->|"反向 WSS<br/>/ws/machine"| D["fleet-daemon<br/>单个进程"]
+  D --> W["工作区 1..N"]
+  D --> S["智能体会话 1..N"]
+  D --> G["Git / 本地文件系统"]
+`}</pre>
+
+单机并不意味着单工作区。一个守护进程可以注册多个工作区，每个工作区可以承载多个会话。它们共享主机的文件系统、Git 仓库和智能体进程。
+
+## 阶段交付
+
+所有代码都在 `main` 上。证据指向覆盖相应声明的 crate、测试或命令。
+
+| 阶段 | 已交付 | 证据 |
+| --- | --- | --- |
+| 0 — Monorepo 与工具链 | Cargo workspace、pnpm workspace、根脚本、rustfmt、clippy、CI | `Cargo.toml`、`package.json`、`.github/workflows/ci.yml` |
+| 1 — 协议 | 智能体、工作区、Git、机器、连接和配对 DTO；RPC 契约；授权类型；serde 测试 | `crates/core-protocol` |
+| 2 — 守护进程基础 | 分层配置、SQLite 与迁移、带管道和 PTY 的进程管理器、Ed25519 身份 | `core-config`、`daemon-storage`、`daemon-process`、`core-auth` 测试 |
+| 3 — 智能体运行时 | 统一会话状态机、事件发射器、权限与问题中枢、六个适配器（mock、Claude CLI、Claude ACP、Codex、OpenCode、通用 PTY）、持久化转录记录、重启恢复、事务性发件箱、如实声明可用性 | `crates/daemon-runtime` 测试和提供程序 fixture |
+| 4 — 工作区 | 注册表、路径策略、惰性列表、分页、忽略规则、ETag 读取、搜索、防抖监视器 | `crates/daemon-workspace` 测试，包括路径穿越和符号链接用例 |
+| 5 — Git | 仓库发现、porcelain v2 状态、统一差异和未跟踪文件差异、摘要、分支、日志 | `crates/daemon-git` 单元测试和真实仓库测试 |
+| 6 — 反向连接 | 配对码注册、每机器令牌、Ed25519 挑战认证、轮换证明、心跳、重连、请求路由 | `crates/core-connection` 回环网关测试 |
+| 7 — 智能体管理端 | REST 代理、配对 API、机器注册表与撤销、会话归档与删除、转录记录代理、事件管道、浏览器 WebSocket、SPA 托管、bearer 认证 | `crates/admin-*` 和 `apps/fleet-admin` 测试 |
+| 8 — Web UI | 机器仪表盘、工作区资源管理器、Monaco 查看器与差异视图、Git 面板、带流式传输的会话、工具卡片、批准、重连、Git 写入 | 严格 TypeScript、ESLint、Vite 构建、Playwright 场景 |
+| 9 — 端到端 | 从机器上线到工作区、Git、mock 聊天、权限和中断的 API 冒烟测试与浏览器流程 | `crates/e2e-tests/tests/smoke.rs`、`crates/e2e-tests/tests/ui.rs` |
+| 10 — 稳定性与安全 | 超时、有界输出、畸形帧容忍、进程组清理、配对、每机器令牌、轮换证明、撤销、路径策略、重启恢复、多机器隔离、威胁模型 | [安全模型](/fleet/how-it-works/security/)、网关与运行时测试、`multi_machine.rs` |
+| 11 — Git 写入 | 在独立写入令牌后执行暂存、取消暂存、提交和检出，并进行路径与分支校验、冲突映射和审计 | `crates/e2e-tests/tests/git_write.rs` 和管理端授权测试 |
+| 12 — 多用户 ACL 与令牌生命周期 | 组织、按用户令牌、admin/member/viewer 角色、按组织限定的资源、用户令牌轮换、可配置的令牌过期时间与 viewer 自助轮换、机器密钥轮换 | 管理端存储、路由和网关测试；Web 用户页面和设置中的令牌控件 |
+| 13 — CLI 与远程访问 | `fleet` 命令命名空间、安装设置、systemd 与回退生命周期、`status`、`doctor`，以及作为远程访问基础的 Tailscale 与 Cloudflare 检测、配置生成和授权连接 | `apps/fleet-cli` 测试、安装设置与生命周期 E2E、安装程序试运行 |
+| 14 — 主机进程 E2E 测试框架 | Rust 黑盒测试框架，使用临时端口、临时状态、进程清理且无固定服务；冒烟、安装设置、生命周期、Git 写入、UI 和多机器套件 | `crates/e2e-tests`、`pnpm e2e`、`pnpm e2e:ui`、`pnpm e2e:stress` |
+| 15 — 可观测性 | 回环监听器上的 Prometheus 文本指标：管理端 HTTP、WebSocket、机器和事件指标在 `127.0.0.1:9101`；守护进程运行时、队列和投递指标在其健康端口上 | `apps/fleet-admin/src/metrics.rs`、`apps/fleet-daemon/src/metrics.rs`、[运维](/fleet/guides/operations/#metrics) |
+
+<Aside type="note" title="关于测试数量">
+  工作区当前报告 350+ 个 Rust 测试，外加 Web 类型检查、lint 和构建、Playwright 场景以及黑盒压力套件。测试数量会随套件增长而变动；运行 `pnpm test` 获取权威的本地数字。
+</Aside>
+
+## 刻意延后的内容
+
+这些内容不在单机版本范围内。其中一些在仓库中有基础工作；但尚没有一项是受支持的运维能力。
+
+- **多实例管理端。** 没有 Redis 或 NATS 路由、连接租约，也没有跨管理端进程的共享状态。
+- **远程与离线注册。** 配对码要求守护进程在注册时能到达管理端。针对不可达机器的延迟注册尚未实现。
+- **QR 码、OAuth 设备流和 UI 配对。** 注册由 CLI 驱动，且仅限同主机或同局域网。
+- **Git push、merge、rebase 和历史重写。** 支持读取、差异以及暂存/提交/检出；不支持发布和重写。
+- **远程文件编辑。** 浏览器查看器为只读。
+- **智能体沙箱化。** 除工作区路径策略和正常进程管理外，守护进程不会限制智能体进程。
+- **组织管理 UI。** 浏览器有用户页面和自助令牌轮换，但创建或编辑组织仍需要通过 API 和 CLI 完成。
+- **OpenCode 结构化差异与图像附件。** 文本流式传输、工具和权限已映射；结构化差异和图像尚未映射。
+- **Worktree 编排与 UI 组件单元测试。** 并行 worktree 管理和组件级测试套件仍属未来工作。
+
+用户问题支持按提供程序通过 `AgentCapabilities.user_questions` 声明：mock、Codex、OpenCode 和 Claude ACP 适配器声明支持，而 Claude CLI 和通用 PTY 适配器不支持。权限和问题负载仅实时存在：管理端代理它们而不持久化其内容，因此机器离线后它们就不存在了。
+
+按 IP 的升级限流器是内存中的，管理端重启时会重置，且不跨管理端实例共享。按配对码的尝试限制则是持久的。
+
+## 路线图
+
+| 版本 | 重点 | 退出信号 |
+| --- | --- | --- |
+| `v0.2` | 单机加固：安装程序与升级、真实提供程序一致性、令牌生命周期、首次运行体验、可观测性、UI 测试 | 新用户在干净主机上安装并在十分钟内完成一次 Git 提交；升级和备份均已验证 |
+| `v0.3` | 多机器基础：可操作的注册、多端点与故障转移、可恢复流、代理与 TLS 支持、机群 UI、容量测试 | 两个局域网中的十台机器各自独立重连并收敛，且无跨机器泄漏 |
+| `v0.4` | 远程访问：Tailscale、Cloudflare Tunnel、通用反向代理、站点中继、发现、连接质量监控 | 可复现的 NAT、企业代理和隔离局域网部署，并具备 E2E 覆盖 |
+| `v0.5` | 团队与租户：组织 UI、邀请、SSO/OIDC、按组织的令牌策略、配额、隔离测试 | 两个组织共享一个管理端，资源、事件、审计和配额相互隔离 |
+| `v1.0` | 规模与协作：多智能体与 worktree 编排、会话重放与模板、提供程序插件模型、多实例存储、沙箱化 | 生产部署、升级、备份、容量和故障演练均通过 |
+
+Prometheus 可观测性已交付：`fleet-admin` 在专用的 `127.0.0.1:9101` 监听器上提供 `/metrics`（可配置且可禁用），`fleet-daemon` 在其现有的 `127.0.0.1:18080` 健康监听器上提供 `/metrics`。两者均使用 Prometheus 文本格式，并保持管理端 API 和健康检查 JSON 不变。
+
+当前加固待办队列包括真实提供程序一致性、已签名和已公证的发布产物、升级验证、首次运行和无障碍工作，以及更广泛的 UI 测试覆盖。令牌过期、自助轮换、用户页面和 Prometheus 可观测性均已落地。
+
+### 范围之外
+
+托管的多租户 SaaS、移动应用、完整的浏览器 IDE、任意 Git 子命令或 force-push、在公共入站端口上监听的守护进程，以及未经审计的插件市场都不在本路线图中。它们将在远程访问工作之后单独评估。
+
+## 验证入口
+
+```bash
+pnpm test         # Rust workspace tests plus web typecheck and lint
+pnpm e2e          # smoke, setup, supervisor lifecycle, and Git writes
+pnpm e2e:ui       # Playwright browser scenarios against a live stack
+pnpm e2e:stress   # three daemons, six workspaces, offline and restart recovery
+```
+
+只有当一个里程碑的测试、端到端覆盖和文档化的退出标准一起通过时，它才算完成。仅合并代码不是完成信号。测试框架细节参见[开发](/fleet/project/development/)，运行部署参见[运维](/fleet/guides/operations/)。
+
+<CardGrid>
+  <Card title="设计决策" icon="ph:scales" href="/fleet/project/decisions/">
+    为什么该版本使用反向连接、独立数据库和持久发件箱。
+  </Card>
+  <Card title="Crate 架构" icon="ph:cube" href="/fleet/project/crates/">
+    阶段表背后的边界，以及每项能力所在的位置。
+  </Card>
+  <Card title="安全模型" icon="ph:shield-check" href="/fleet/how-it-works/security/">
+    信任边界、凭据、路径策略和已知限制。
+  </Card>
+</CardGrid>

@@ -1,0 +1,162 @@
+---
+title: 基于 Token 的算法
+description: 使用 Bag distance 和 Monge-Elkan 相似度比较字符多重集和以空白分隔的 token。
+sidebar:
+  order: 4
+---
+
+这一族的两种度量所处理的单位与基于 shingle 的算法不同。`Bag` 将字符串视为字符多重集；`MongeElkan` 将字符串视为以空白分隔的 token 序列。两者都不构建 shingle 轮廓，也都不应用 shingle 类所使用的空白规范化。
+
+## Bag 距离
+
+Bag 距离是两个字符串的字符袋之间较大多重集差的大小：
+
+```text
+Bag(A, B) = max(|A - B|, |B - A|)
+          = max(len(s0), len(s1)) - |A intersect B|
+```
+
+这里 `A` 和 `B` 是字符多重集，因此字符顺序和位置被忽略，重复字符会被计数。结果是一个非负整数。变位词的距离为 `0`。Bag 距离是对称的，满足三角不等式，并且是一个度量。它还是编辑距离的一种廉价下界和过滤器：如果两个字符袋的差异超过候选阈值，那么没有任何编辑距离算法能让这对字符串的得分低于该阈值。
+
+`Bag` 只提供 `distance()`。没有 `similarity()`，也没有归一化形式；如果需要 `[0.0, 1.0]` 范围内的值，当较长字符串非空时，可除以 `max(len(s0), len(s1))`。构造函数不接受参数：`Bag()`。
+
+Bag 不会规范化空白：空格是普通字符，因此 `Bag().distance("q w", "qw")` 为 `1`。
+
+```python
+from strsimpy.bag import Bag
+
+bag = Bag()
+print(bag.distance("qwe", "ewq"))
+print(bag.distance("qwe", "rtys"))
+print(bag.distance("", "abc"))
+print(bag.distance("q w", "qw"))
+```
+
+```text
+0
+4
+3
+1
+```
+
+`Bag().distance("aab", "abb")` 同样为 `1`，因为两个字符袋共享一个 `a` 和一个 `b`，且各自都剩余一个字符。
+
+## Monge-Elkan
+
+Monge-Elkan 使用一个次级字符串相似度来比较两个 token 序列：
+
+```text
+ME(A, B) = (1 / |A|) * SUM over a in A of max over b in B of sim_inner(a, b)
+```
+
+第一个序列中的每个 token 都会与第二个序列中的最佳匹配进行匹配，然后这些最佳得分会在第一个序列上求平均。`distance()` 是 `1 - similarity()`，因此它也位于 `[0.0, 1.0]` 范围内。
+
+### 分词
+
+`similarity(s0, s1)` 使用 Python 的 `str.split()` 语义拆分两个输入：连续的 Unicode 空白分隔 token，前导和尾随空白被忽略，空 token 被丢弃。标点和大小写会被保留。要使用自定义分词，请先自行拆分文本，并在调用前用单个空格连接 token。
+
+### 内部相似度
+
+次级相似度通过 `inner` 参数选择：
+
+- `"jaro_winkler"`（默认值）
+- `"normalized_levenshtein"`
+
+任何其他值都会引发 `ValueError`。所选值可通过 `inner` 属性获取，`symmetric` 报告是否启用了对称变体。
+
+```python
+from strsimpy.monge_elkan import MongeElkan
+
+monge_elkan = MongeElkan()
+print(monge_elkan.similarity("Niall", "Neal"))
+print(round(monge_elkan.similarity("Niall", "Neal"), 3))
+print(monge_elkan.similarity("a b", "b c"))
+print(monge_elkan.similarity("new york", "york new"))
+```
+
+```text
+0.8049999999999999
+0.805
+0.5
+1.0
+```
+
+单 token 得分 `0.8049999999999999` 四舍五入为 `0.805`。对于 `"new york"` 和 `"york new"`，每个 token 都能在另一个序列中找到相同的 token，因此尽管顺序不同，得分仍为 `1.0`。
+
+### 非对称性与 symmetric 选项
+
+默认情况下得分是非对称的，因为平均只针对第一个参数的 token 进行：
+
+```python
+from strsimpy.monge_elkan import MongeElkan
+
+monge_elkan = MongeElkan()
+print(monge_elkan.similarity("a b", "a"))
+print(monge_elkan.similarity("a", "a b"))
+print(MongeElkan(symmetric=True).similarity("a b", "a"))
+```
+
+```text
+0.5
+1.0
+0.75
+```
+
+第一次调用将 `a` 和 `b` 对 `a` 的最佳匹配求平均，得到 `(1.0 + 0.0) / 2 = 0.5`。第二次调用只对 `a` 求平均，它完全匹配，得到 `1.0`。使用 `symmetric=True` 时，两个方向的结果会被平均：`(0.5 + 1.0) / 2 = 0.75`。
+
+当得分不能依赖于参数顺序时，请使用 `symmetric=True`。默认的非对称性遵循最初的 Monge-Elkan 定义。
+
+### 使用归一化 Levenshtein
+
+```python
+from strsimpy.monge_elkan import MongeElkan
+
+levenshtein_me = MongeElkan(inner="normalized_levenshtein")
+print(levenshtein_me.similarity("Niall", "Neal"))
+print(levenshtein_me.similarity("abc", "abd"))
+```
+
+```text
+0.6
+0.6666666666666667
+```
+
+### 空 token 列表
+
+两个 token 列表都为空时，相似度为 `1.0`。恰有一个 token 列表为空时，结果为 `0.0`。由于分词基于空白，空字符串和仅含空白的字符串都没有 token。
+
+```python
+from strsimpy.monge_elkan import MongeElkan
+
+monge_elkan = MongeElkan()
+print(monge_elkan.similarity("", ""))
+print(monge_elkan.similarity("   ", "\t\n"))
+print(monge_elkan.similarity("a", ""))
+print(monge_elkan.similarity("", "a"))
+```
+
+```text
+1.0
+1.0
+0.0
+0.0
+```
+
+这些约定在非对称模式和对称模式下均适用。
+
+### 与 TextDistance 的兼容性
+
+TextDistance 的多 token Monge-Elkan 实现将总和除以 `|A|^2` 而不是 `|A|`，因此只要第一个参数包含多于一个 token，它的得分就会偏低。例如，对于 `("a b", "b c")`，它报告 `0.25` 而不是 `0.5`。本库使用上面的标准公式；两个实现仅在单 token 输入上一致。完整差异列表参见[与其他库的兼容性](/python-string-similarity/guides/compatibility/)。
+
+## 一览
+
+| 度量 | 单位 | 方法 | 对称 | 空白处理 |
+| --- | --- | --- | --- | --- |
+| `Bag` | 字符（多重集） | `distance()` | 是 | 作为普通字符计数 |
+| `MongeElkan` | 以空白分隔的 token | `similarity()`、`distance()` | 仅在 `symmetric=True` 时 | 用作分隔符；连续空白被忽略 |
+
+## 相关
+
+- [算法概览](/python-string-similarity/algorithms/)
+- [编辑距离算法](/python-string-similarity/algorithms/edit-distance/)，其中 Bag 距离是编辑距离的下界，归一化 Levenshtein 是 Monge-Elkan 的内部度量
+- [与其他库的兼容性](/python-string-similarity/guides/compatibility/)，了解与 TextDistance 的差异，包括 Monge-Elkan 的分母

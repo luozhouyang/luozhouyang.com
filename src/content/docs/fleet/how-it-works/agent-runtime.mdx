@@ -1,0 +1,258 @@
+---
+title: Agent 运行时
+description: fleet-daemon-runtime 如何启动 provider 适配器、将原生输出归一化为统一事件，并监管 agent 进程。
+sidebar:
+  order: 3
+---
+
+agent 运行时（agent runtime）是守护进程处理 agent 工作的唯一入口。它拥有会话
+注册表，选择 provider 适配器，启动并监管子进程，并将各 provider 特有的输出归一化为
+统一的 `AgentEvent`。你通过守护进程 RPC 访问它；没有其他组件会启动 agent。
+
+## 运行时及其 provider
+
+只有 `fleet-daemon-runtime` 会启动 agent，而且它通过 `fleet-daemon-process` 来完成。
+这让每个适配器都遵循相同的进程规则：仅使用 argv 的命令且不经过 shell、Unix 上使用
+专用进程组、`kill_on_drop`、有界输出广播，以及先发送 `SIGTERM`、500 ms 后再发送
+`SIGKILL`。
+
+每个适配器都实现 `AgentProvider` trait。运行时持有一个按 provider id 索引的
+`ProviderRegistry`；适配器不能直接修改运行时状态，并且必须如实报告其真实能力。
+
+<pre class="mermaid">{`
+flowchart TB
+  RPC["守护进程 RPC 处理器"] --> RT["AgentRuntime"]
+  RT --> REG["ProviderRegistry"]
+  REG --> TRAIT["AgentProvider trait"]
+  TRAIT --> CL["ClaudeProvider"]
+  TRAIT --> CX["CodexProvider"]
+  TRAIT --> OC["OpenCodeProvider"]
+  TRAIT --> GE["GenericProvider (PTY)"]
+  TRAIT --> MK["MockProvider"]
+  CL --> PROC["fleet-daemon-process"]
+  CX --> PROC
+  OC --> SRV["opencode serve（回环）"]
+  GE --> PROC
+  RT --> EMIT["AgentEventEmitter"]
+  EMIT --> PIPE["事件管道"]
+  RT --> STORE["daemon-storage"]
+  PIPE --> STORE
+`}</pre>
+
+| Trait 方法 | 用途 |
+| --- | --- |
+| `provider_id`, `info`, `capabilities` | 身份信息，以及面向 RPC 和 UI 的如实能力描述。 |
+| `agent_type` | 记录在会话上的具体类型，例如 `claude-code`。 |
+| `start` | 启动或准备 agent，并返回会话。 |
+| `send_message` | 向运行中的会话投递一条用户消息。 |
+| `interrupt` | 取消当前活动回合。 |
+| `resume` | 在支持的情况下恢复被中断的会话。 |
+| `shutdown` | 终止进程并释放 provider 状态。 |
+| `respond_permission` | 通过原生审批通道投递决策。 |
+
+## 工作方式
+
+<Steps>
+  <Step title="解析 provider">运行时在注册表中查找所请求的 provider id。未知 id 会以 `provider_not_found` 失败；缺少可执行文件则将该 provider 标记为不可用。</Step>
+  <Step title="创建会话">运行时记录一个处于 `creating` 状态的 `AgentSession`，并发出 `session.created`。</Step>
+  <Step title="启动适配器">会话转为 `starting`，运行时以 cwd、模型、系统提示词、允许的工具、环境以及 provider 特有的附加项调用 `provider.start`。</Step>
+  <Step title="启动进程">适配器构建仅含 argv 的命令。Claude 和 Codex 使用 `ManagedProcess`，generic 会话使用 PTY，OpenCode 启动或连接到回环服务器。成功后会将会话转为 `running`。</Step>
+  <Step title="清理启动失败">如果启动失败，运行时发出 `session.error`，移除该记录，并发出原因为 `provider start failed` 的 `session.deleted`。</Step>
+  <Step title="向 agent 发送提示">`send_message` 仅在 `running` 或 `waiting_for_input` 状态下、且当前没有进行中的回合时才被接受。运行时记录用户消息，发出 `turn.started` 和 `message.completed`，然后调用适配器。</Step>
+  <Step title="归一化输出">适配器解析原生输出，并通过 `AgentEventEmitter` 发出统一事件。发射器为每个会话打上序列号，并抑制重复的状态标记和回合生命周期标记。</Step>
+  <Step title="应用并持久化">无损分发器更新内存状态，并在一个 SQLite 事务中写入投影和任何持久 outbox 记录。实时订阅者通过有界广播接收同一事件。</Step>
+  <Step title="中断或关闭">中断使用 provider 自身的机制：Claude 向进程组发送 `SIGINT`，Codex 使用 `turn/interrupt`，OpenCode 使用 HTTP 中断，PTY 发送 `Ctrl-C`。关闭会终止进程但保留历史；删除则会移除转录记录。</Step>
+</Steps>
+
+## Provider 适配器
+
+| Provider id | Agent 类型 | 运行方式 |
+| --- | --- | --- |
+| `mock` | `mock` | 进程内运行。消息文本可选择 `/tool`、`/fail`、`/slow`、`/never` 或默认流式模式。 |
+| `claude` | `claude-code` | `claude -p --input-format stream-json --output-format stream-json --include-partial-messages --verbose`，通过 stdio 传输以换行分隔的 JSON。 |
+| `codex` | `codex` | `codex app-server --listen stdio://`，通过 JSONL 传输 JSON-RPC 2.0。 |
+| `opencode` | `opencode` | 在回环端口上运行 `opencode serve`；使用 HTTP v2，并在 `/api/event` 提供 SSE 流。 |
+| `generic` | `generic` | 一个 120x40 的 PTY，可运行任何兼容终端的 CLI。 |
+
+适配器会主动声明自身能力，而不是假定一个最低公分母：
+
+| 能力 | mock | claude | codex | opencode | generic |
+| --- | --- | --- | --- | --- | --- |
+| 流式输出 | 是 | 是 | 是 | 是 | 是 |
+| 中断 | 是 | 是 | 是 | 是 | 是 |
+| 恢复 | 是 | 是 | 是 | 是 | 否 |
+| 工具调用 | 是 | 是 | 是 | 是 | 否 |
+| 结构化事件 | 是 | 是 | 是 | 是 | 否 |
+| 结构化 diff | 否 | 否 | 否 | 否 | 否 |
+| 权限审批 | 是 | 否 | 是 | 是 | 否 |
+| 图像 | 否 | 否 | 否 | 否 | 否 |
+| 会话持久化 | 是 | 是 | 是 | 是 | 否 |
+
+<Aside type="note" title="Claude 不通过 Fleet 路由审批">
+  此处使用的 Claude Code stream-json CLI 模式没有文档化的权限响应通道，因此该适配器报告
+  `permission_approval: false`。Claude 自行决定其工具策略。Codex 和 OpenCode 则会将
+  审批提示路由到统一的权限流程中。
+</Aside>
+
+## Claude 流式传输
+
+一个 Claude 回合是一个长期运行的进程，加上以换行分隔的 JSON。适配器向 stdin 写入
+一条用户消息，并将 `assistant`、`stream_event`、`result`、`tool_use` 和 `tool_result`
+行映射为统一事件。
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant A as 守护进程 RPC
+  participant R as AgentRuntime
+  participant P as ClaudeProvider
+  participant C as claude CLI
+  participant E as AgentEventEmitter
+
+  A->>R: start_session(provider="claude", cwd, config)
+  R->>E: session.created
+  R->>P: start(ctx, config)
+  P->>C: 使用 stream-json 参数启动
+  C-->>P: system 初始化行
+  P->>E: session.started, agent.status.changed(running)
+  R->>E: agent.status.changed(running)
+
+  A->>R: send_message(content)
+  R->>R: 开始回合并记录用户消息
+  R->>E: turn.started, message.completed
+  R->>P: send_message(content)
+  P->>C: 向 stdin 写入 JSON 行
+  C-->>P: stream_event message_start
+  P->>E: message.started
+  C-->>P: stream_event content_block_delta
+  P->>E: message.delta（临时）
+  C-->>P: assistant 与 result 行
+  P->>E: message.completed, turn.completed
+  P->>E: agent.status.changed(waiting_for_input)
+`}</pre>
+
+## Codex 和 OpenCode 的权限流程
+
+两个适配器都通过 `AgentEventEmitter::request_permission` 呈现审批请求。运行时会在
+发出事件之前注册请求，因此审批不会与提示发生竞争。适配器等待一个一次性决策；
+一旦你批准或拒绝，运行时就会立即把决策发送过去。
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant P as Provider 适配器
+  participant E as AgentEventEmitter
+  participant R as AgentRuntime
+  participant AD as fleet-admin
+  participant B as 浏览器
+  participant N as 原生通道
+
+  P->>E: request_permission(tool, input)
+  E->>E: 注册待处理项，发出 permission.requested
+  R->>R: 状态设为 waiting_for_permission
+  E-->>AD: 通过事件管道发送 permission.requested
+  AD-->>B: 实时平台事件
+  B->>AD: 批准或拒绝
+  AD->>R: permissions.respond
+  R->>E: permission.approved 或 permission.rejected
+  R->>P: 一次性决策
+  P->>N: 原生审批响应
+  N-->>P: 工具继续执行或被拒绝
+  R->>R: 状态设为 running
+`}</pre>
+
+Codex 等待决策 30 秒，OpenCode 等待 600 秒，mock 等待 30 秒。超时会在本地将该请求
+解析为 `timed_out`，并在原生通道上发送拒绝。如果投递失败，运行时会记录
+`delivery_failed` 并返回冲突错误。
+
+## 用户问题流程
+
+Codex 的 `requestUserInput`、OpenCode 的 `question.asked`、ACP 表单征询以及 mock 的
+`/question` 命令都会归一化为 `AgentQuestionRequest`。运行时会在发出
+`question.requested` 之前注册一次性决策，因此浏览器可以立即作答而不会与提示发生
+竞争。问题以会话为作用域且仅限实时：守护进程是待处理状态的唯一所有者，管理端只
+转发决策。
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant P as Provider 适配器
+  participant E as AgentEventEmitter
+  participant R as AgentRuntime
+  participant AD as fleet-admin
+  participant B as 浏览器
+  participant N as 原生通道
+
+  P->>E: request_question(questions)
+  E->>E: 注册待处理项，发出 question.requested
+  R->>R: 状态设为 waiting_for_question
+  E-->>AD: 通过事件管道发送 question.requested
+  AD-->>B: 实时平台事件
+  B->>AD: 回答或拒绝（所有问题作为一批）
+  AD->>R: questions.respond(session_id, question_id)
+  R->>R: 校验答案，原子地将 pending 翻转为 answered/rejected
+  R->>E: question.answered 或 question.rejected
+  R->>P: 一次性决策
+  P->>N: 原生回答或取消
+  R->>R: 状态设为 running
+`}</pre>
+
+对同一问题再次提交决策会从守护进程返回 `409`；管理端不会预先占用。答案校验会检查
+每个问题是否恰有一个答案、所选选项是否在提供范围内、自定义文本是否被允许且不超过
+8 KiB，以及 URL 中的会话是否与请求匹配。守护进程重启时，存储的待处理问题会变为
+`cancelled`。
+
+## 设计决策
+
+| 决策 | 替代方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 在 provider trait 后使用单一运行时 | 每个 provider 各用一个独立运行时循环 | 生命周期、状态和事件语义在所有 agent 间保持一致；适配器不会各自漂移。 | 每个适配器都必须映射原生事件并如实声明能力。 |
+| 仅用 argv 启动，不经过 shell | Shell 命令字符串 | 消除引用错误和命令注入路径。 | 除非 provider 自行运行 shell，否则无法使用 shell 管道。 |
+| 使用专用进程组并发送组信号 | 只向直接子进程发送信号 | 回收孙进程，避免出现孤儿 agent。 | 如果某个 provider 有意共享进程组，组信号需要谨慎处理。 |
+| 由适配器发出统一事件 | 让运行时解析 provider 输出 | 让 provider 特有的解析紧邻 provider 协议。 | 适配器缺陷会变成统一事件缺陷。 |
+| 持久事件写入 outbox，增量仅实时传输 | 持久化每个 token | 限制写放大和存储增长；最终消息才是权威数据。 | 重新连接的客户端在最终消息到达前会丢失部分文本。 |
+| 将活动会话恢复为只读 | 重启后自动恢复运行 | Provider 进程已不存在；静默恢复可能重复工作。 | 重启后的会话无法继续。 |
+| 可选的环境变量允许列表（`inherit_env`） | 为每个 agent 清空环境变量 | 大多数 CLI 需要用户现有的 `PATH` 和登录环境；显式列表可在不破坏现有配置的前提下，让不需要凭据的 agent 不接触凭据。 | 使用 `inherit_env` 启动的 agent 会通过 Fleet 的隔离启动器运行，而不是 SDK 默认启动器。 |
+
+## 故障模式与保证
+
+| 故障 | 发生什么 | 保证 |
+| --- | --- | --- |
+| Provider 二进制文件缺失 | `info.available` 为 false；启动失败。 | UI 可以在用户尝试之前禁用该 provider。 |
+| Provider 启动失败 | 发出 `session.error`，清理记录，然后发出带原因的 `session.deleted`。 | 内存、存储或浏览器列表中都不会残留幽灵会话。 |
+| 子进程崩溃 | 适配器发出 `session.error`；会话变为 `failed`。 | 转录记录仍可查询。 |
+| 事件订阅者落后 | 广播会报告落后；状态事件仍会通过有界状态通道及其有序溢出通道到达分发器。 | 内存状态仍会恰好一次地看到每个事件；持久事件会重放。临时增量可能被丢弃并计入计数。 |
+| Outbox 写入暂时失败 | 分发器保留该事件并以指数退避重试；在写入成功前，就绪检查会报告 `event_pipeline` 降级。 | 持久事件绝不会降级为仅实时传输，因此管理端重放窗口不会静默丢失它。 |
+| Outbox 永久拒绝某个事件 | 拒绝会被记录并计数；该事件以仅实时方式投递，以免一条毒记录阻塞后续会话。 | 故障可见（就绪检查中的 `rejected_events`）；临时存储故障仍会无限重试。 |
+| 权限决策投递失败 | 请求变为 `delivery_failed`；RPC 返回冲突。 | UI 不会错误地报告审批成功。 |
+| 进程需要停止 | Unix 上进程组先收到 `SIGTERM`，500 ms 后再收到 `SIGKILL`。 | 卡死的 agent 无法让守护进程一直挂起。 |
+| 守护进程重启 | 活动会话被恢复为 `interrupted`，并带有 `daemon_restarted`。 | 历史得以保留；恢复的会话会拒绝发送和恢复操作。 |
+
+## 配置与限制
+
+| 设置 | 值 |
+| --- | --- |
+| 进程输出广播 | 1024 个事件 |
+| 进程输出分块 | 8 KiB |
+| 终止宽限期 | `SIGTERM` 后 500 ms |
+| 运行时事件广播 | 4096 个事件 |
+| 权限超时（Codex） | 30 s |
+| 权限超时（OpenCode） | 600 s |
+| 权限超时（mock） | 30 s |
+| Codex 请求与启动超时 | 30 s 和 20 s |
+| PTY 尺寸 | 120 列 x 40 行 |
+| 内存转录上限 | 2,000 个回合、5,000 条消息、5,000 次工具调用 |
+
+Provider id 按会话选择。如果你不选择，注册表会在已注册时优先选择 `mock`，否则选择
+按字典序排在第一位的 provider。会话的 `extra` 字段因适配器而异：mock 使用
+`delay_ms`，Claude 使用 `add_dirs` 和 `provider_session_id`，Codex 和 OpenCode 使用
+各自的 provider 会话标识符。
+
+## 相关
+
+- [会话](/fleet/how-it-works/sessions/) — 包裹 provider 的持久状态机。
+- [事件](/fleet/how-it-works/events/) — 每个已发出事件在适配器之后会发生什么。
+- [存储](/fleet/how-it-works/storage/) — 投影表和 outbox 表。
+- [Provider 参考](/fleet/reference/providers/) — 配置与能力详情。
+- [协议参考](/fleet/reference/protocol/) — 到达运行时的 RPC 方法。
+- [会话指南](/fleet/guides/sessions/) — 面向任务的使用方法。

@@ -1,0 +1,88 @@
+---
+title: 归一化压缩距离
+description: 使用基于 RLE 的归一化压缩距离，根据压缩后的大小估算字符串距离。
+sidebar:
+  order: 6
+---
+
+归一化压缩距离（NCD）通过比较每个字符串及其拼接后的压缩大小来估算两个字符串的相似程度。`NormalizedCompressionDistance` 使用游程编码器提供该度量。
+
+## 公式
+
+```
+NCD(s0, s1) = (C(s0 + s1) - min(C(s0), C(s1))) / max(C(s0), C(s1))
+```
+
+`C(x)` 是 `x` 的压缩后大小，`+` 表示拼接。该实现会计算两种拼接顺序 `C(s0 + s1)` 和 `C(s1 + s0)`，并使用较小的压缩后大小。这使得结果在构造上就是对称的。如果两个压缩后大小都为零（两个输入均为空），则距离为 `0.0`。
+
+## 用法
+
+```python
+from strsimpy import NormalizedCompressionDistance
+
+ncd = NormalizedCompressionDistance()  # compressor="rle"
+print(ncd.compressor)
+print(ncd.distance("aaaa", "aaab"))
+```
+
+将输出：
+
+```
+rle
+0.3333333333333333
+```
+
+`compressor` 是唯一的构造函数选项。只实现了 `"rle"`，任何其他值都会引发 `ValueError`。zlib、bz2 和 lzma 压缩器并未随包提供，因此 Rust 核心保持无依赖。
+
+## RLE 压缩器
+
+游程编码会将超过两个连续相同字符的一段替换为该游程长度的十进制数字后跟该字符，例如 `"3a"`。长度为 1 或 2 的游程会原样输出。压缩后大小统计的是编码形式中的字符数，而不是字节数；编码器按 Unicode 码点操作，因此一个多字节字符只计数一次。空字符串的压缩后大小为 0。
+
+| 输入 | 编码形式 | 压缩后大小 |
+| --- | --- | --- |
+| `"abc"` | `"abc"` | 3 |
+| `"aaa"` | `"3a"` | 2 |
+| `"aaaa"` | `"4a"` | 2 |
+| `"aaab"` | `"3ab"` | 3 |
+| `"a" * 100` | `"100a"` | 4 |
+| `"上海"` | `"上海"` | 2 |
+
+## 参考值
+
+```python
+from strsimpy import NormalizedCompressionDistance
+
+ncd = NormalizedCompressionDistance()
+print(ncd.distance("aaaa", "aaab"))
+print(ncd.distance("abc", "abc"))
+print(ncd.distance("aaa", "aaa"))
+print(ncd.distance("a" * 100, "a" * 99 + "b"))
+print(ncd.distance("", "abc"))
+print(ncd.distance("", ""))
+```
+
+将输出：
+
+```
+0.3333333333333333
+1.0
+0.0
+0.25
+1.0
+0.0
+```
+
+第一个值恰好是 `1/3`。`"a" * 100` 这一对得分为 `0.25`，因为 `"a" * 100` 和 `"a" * 99 + "b"` 压缩后的大小都是 4（分别为 `"100a"` 和 `"99a" + "b"`），而它们的拼接压缩后大小为 5（`"199a" + "b"`）。
+
+## 行为与注意事项
+
+- **相同的字符串不一定得分为 0。** `distance("abc", "abc")` 是 `1.0`，而 `distance("aaa", "aaa")` 是 `0.0`。RLE 无法利用非游程的重复子串：`C("abc")` 是 3，`C("abcabc")` 是 6，所以公式给出 `(6 - 3) / 3 = 1.0`；相比之下，`C("aaa")` 和 `C("aaaaaa")` 都是 2，所以公式给出 `0.0`。实现不会对相等的非空输入做特殊处理；值始终来自公式。
+- **不保证值位于 `[0, 1]` 内。** 结果取决于压缩器，不应被当作有界的相似度分数。
+- **结果是对称的。** 两种拼接顺序都会被尝试，并采用较小的压缩后大小，因此 `distance(s0, s1) == distance(s1, s0)`。
+- **只提供 `distance()`。** 该类没有 `similarity()` 方法，且该值是一个距离：值越小表示两个输入一起压缩得越好。其尺度取决于具体压缩器。
+
+## 相关
+
+- [序列对齐](/python-string-similarity/algorithms/alignment/) 提供原始对齐得分，这些得分同样未归一化。
+- [SIFT4](/python-string-similarity/algorithms/experimental/) 是一种实验性的通用距离。
+- [文档首页](/python-string-similarity/)

@@ -1,0 +1,100 @@
+---
+title: 快速开始
+description: 安装 anyapi-go、创建客户端、调用类型化 SKU，并处理运行结果。
+sidebar:
+  order: 1
+---
+
+## 安装
+
+```sh
+go get github.com/luozhouyang/anyapi-go@v1.0.0
+```
+
+需要 Go 1.22 或更高版本。该 SDK 没有任何第三方运行时依赖。
+
+## 创建客户端
+
+```go
+client, err := anyapi.NewClient(anyapi.WithAPIKey(os.Getenv("ANYAPI_API_KEY")))
+if err != nil {
+	panic(err)
+}
+```
+
+省略 `WithAPIKey` 时，`NewClient` 会从环境变量中读取 `ANYAPI_API_KEY`。如果没有可用的密钥，则返回 `*anyapi.AnyAPIError`。
+
+## 调用类型化 SKU
+
+每个平台在客户端上都有一个命名空间字段。每个 SKU 都有一个名为 `<Namespace><Method>Input` 的类型化输入结构体，以及该命名空间上的类型化方法：
+
+```go
+result, err := client.Ahrefs.Backlinks(context.Background(), anyapi.AhrefsBacklinksInput{
+	URL: "ahrefs.com",
+})
+if err != nil {
+	panic(err)
+}
+
+data, err := result.Unwrap()
+if err != nil {
+	// output.found was false — this is not an HTTP error.
+	panic(err)
+}
+for _, item := range data.Items {
+	fmt.Println(item.URLFrom)
+}
+fmt.Println("charged", result.CostUSD, "USD")
+```
+
+方法结果为 `*anyapi.RunResult[T]`，其中 `T` 是类型化的输出数据。结果封装还携带 `Provider`、`CostUSD`、`Items`、`Replayed` 和 `ResultID`。
+
+## 通过 slug 调用任意 SKU
+
+当你需要原始 JSON 输出，或在运行时才知道 slug 时，请使用 `Run`：
+
+```go
+result, err := client.Run(ctx, "ahrefs.backlinks", map[string]any{"url": "ahrefs.com"})
+if err != nil {
+	panic(err)
+}
+raw, err := result.Unwrap() // json.RawMessage
+```
+
+`Run` 适用于任何 SKU slug。类型化方法只是薄封装，它们调用同一个 `/v1/run/{slug}` 端点，并将结果解码为生成的数据类型。
+
+## 使用选项定制调用
+
+单次调用选项适用于生成的方法以及 `Run`：
+
+```go
+result, err := client.Google.Search(ctx, anyapi.GoogleSearchInput{
+	Query: "cloudflare workers",
+	Num:   10,
+}, anyapi.WithFields("title", "link"), anyapi.WithMaxItems(5))
+```
+
+| 选项 | 作用 |
+| --- | --- |
+| `WithFields("title", "link")` | 仅保留每个结果条目中指定的键。支持以点分隔的路径向下查找。缩小响应体积，但不影响费用。 |
+| `WithMaxItems(n)` | 限制线上传输返回的行数。在生成的 `Iter` 方法上，它限制所有页面累计产出的条目总数，且不会作为查询参数发送。 |
+| `WithSummary(true)` | 请求结构轮廓而非完整数据。不改变费用。 |
+| `WithRequestTimeout(d)` | 覆盖单次调用的客户端超时时间。 |
+| `WithRequestMaxRetries(n)` | 覆盖单次调用的客户端重试次数。 |
+| `WithRequestMaxInProgressWait(d)` | 覆盖单次调用针对 409 `idempotency_in_progress` 的等待预算。 |
+| `WithIdempotencyKey(key)` | 覆盖单次计费 POST 自动生成的 `Idempotency-Key` 请求头。 |
+
+## 探索可用 API
+
+```go
+apis, err := client.Catalog(ctx, anyapi.WithCategory("search"))
+matches, err := client.Search(ctx, anyapi.SearchOptions{
+	Query:    "web search",
+	Platform: "google",
+	Limit:    10,
+})
+api, err := client.Describe(ctx, matches.Results[0].Slug)
+fmt.Println(api.Slug, api.Pricing.From.MaxUSD)
+```
+
+完整辅助方法参考请参阅[发现与账户](/anyapi-go/discovery-and-account/)。

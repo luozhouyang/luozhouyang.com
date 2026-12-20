@@ -1,0 +1,113 @@
+---
+title: 快速开始
+description: 安装 etsy-go、配置客户端，并使用类型化响应调用 Etsy Open API v3 接口。
+sidebar:
+  order: 1
+---
+
+## 安装
+
+```sh
+go get github.com/luozhouyang/etsy-go@latest
+```
+
+需要 Go 1.26+。
+
+## 创建客户端
+
+```go
+client, err := etsy.NewClient(etsy.Config{
+	APIKey:      os.Getenv("ETSY_API_KEY"),
+	AccessToken: os.Getenv("ETSY_ACCESS_TOKEN"), // optional for public endpoints
+	UserAgent:   "my-app/1.0",
+})
+if err != nil {
+	panic(err)
+}
+```
+
+`APIKey` 为必填项，会作为 `x-api-key` 请求头发送。只有卖家范围内的操作才需要访问令牌；公开接口仅凭 API key 即可调用。
+
+## 调用接口
+
+`etsy.Client` 内嵌了 `*etsyapi.ClientWithResponses`，因此每个生成的操作都会提升到客户端上：
+
+```go
+ctx := context.Background()
+
+resp, err := client.GetMeWithResponse(ctx)
+if err != nil {
+	panic(err)
+}
+if resp.JSON200 != nil && resp.JSON200.UserId != nil {
+	fmt.Println("user id:", *resp.JSON200.UserId)
+}
+```
+
+## 处理类型化响应
+
+生成的 `...WithResponse` 方法会返回每个操作对应的响应结构体。该结构体暴露原始 `HTTPResponse`、`Body`，以及每个已文档化状态码对应的类型化 JSON 字段：
+
+```go
+resp, err := client.GetShopWithResponse(ctx, shopID)
+if err != nil {
+	// Transport, network, or request-editor errors.
+	panic(err)
+}
+
+switch {
+case resp.JSON200 != nil:
+	fmt.Println("shop:", resp.JSON200.ShopName)
+case resp.JSON404 != nil:
+	fmt.Println("not found:", resp.JSON404.Error)
+default:
+	fmt.Printf("unexpected status %d: %s\n",
+		resp.HTTPResponse.StatusCode, resp.JSON400.Error)
+}
+```
+
+## 处理商品与收据
+
+带查询参数的操作接受来自 `etsyapi` 包的生成 `Params` 类型：
+
+```go
+import (
+	"context"
+	"fmt"
+	"os"
+
+	etsy "github.com/luozhouyang/etsy-go"
+	"github.com/luozhouyang/etsy-go/etsyapi"
+)
+
+func activeListingCount(ctx context.Context, client *etsy.Client, shopID int64) (int64, error) {
+	limit := int64(10)
+	resp, err := client.FindAllActiveListingsByShopWithResponse(ctx, shopID,
+		&etsyapi.FindAllActiveListingsByShopParams{Limit: &limit})
+	if err != nil {
+		return 0, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Count == nil {
+		return 0, fmt.Errorf("unexpected response status %d", resp.HTTPResponse.StatusCode)
+	}
+	return *resp.JSON200.Count, nil
+}
+```
+
+卖家范围内的操作示例包括：
+
+- 商品（Listings）：`GetListingWithResponse`、`GetListingInventoryWithResponse`、
+  `UpdateListingWithResponse`、`FindAllActiveListingsByShopWithResponse`、
+  `FindAllListingsActiveWithResponse`、`GetListingsByShopWithResponse`
+- 订单与履约：`GetShopReceiptsWithResponse`、
+  `GetShopReceiptWithResponse`、`CreateReceiptShipmentWithResponse`
+- 店铺与用户：`GetMeWithResponse`、`GetUserWithResponse`、
+  `GetShopWithResponse`、`GetShopByOwnerUserIdWithResponse`、
+  `FindShopsWithResponse`
+
+查看[生成的操作](/etsy-go/operations/)获取完整列表，并运行
+`go doc github.com/luozhouyang/etsy-go/etsyapi` 查看所有模型。
+
+## 直接使用生成的包
+
+根包是 `github.com/luozhouyang/etsy-go/etsyapi` 之上的一层轻量配置封装。如果不需要便捷封装，也可以直接构造生成的客户端。

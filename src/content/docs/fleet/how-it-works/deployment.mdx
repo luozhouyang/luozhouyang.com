@@ -1,0 +1,196 @@
+---
+title: 部署拓扑
+description: 如何将 fleet-admin 和 fleet-daemon 部署在回环、局域网、带 Access 的 Cloudflare Tunnel 或 Tailscale tailnet 上，以及每种拓扑的要求。
+sidebar:
+  order: 10
+---
+
+Fleet 由两个长期运行的进程组成：`fleet-admin` 提供 API 和 Web UI，`fleet-daemon` 在每台机器上运行并主动拨号连接管理端。因此部署问题在于管理端监听在哪里，以及远程浏览器和守护进程如何访问它。
+
+默认使用回环。除此之外的每种拓扑都会在管理端前端增加一个 TLS 端点，而不是直接暴露 8787 端口。
+
+<Aside type="note" title="一个管理端，一个 SQLite 数据库">
+  不支持多实例和 HA 部署。请针对一个管理端数据库只运行一个管理端进程；不存在 Redis 或 NATS 路由层。
+</Aside>
+
+## 拓扑
+
+### 回环开发
+
+<pre class="mermaid">{`
+flowchart LR
+  B["浏览器"] -->|"http://127.0.0.1:8787"| A["fleet-admin<br/>127.0.0.1:8787"]
+  CLI["fleet CLI"] -->|"HTTP + 管理端 token"| A
+  A <-->|"ws://127.0.0.1:8787/ws/machine"| D["fleet-daemon"]
+  D --> H["健康检查<br/>127.0.0.1:18080"]
+`}</pre>
+
+所有内容都留在一台主机上。管理端绑定 `127.0.0.1:8787`，守护进程健康检查服务器绑定 `127.0.0.1:18080`，守护进程连接到 `ws://127.0.0.1:8787/ws/machine`。这是 `pnpm dev` 和本地安装的默认配置。
+
+### 局域网
+
+<pre class="mermaid">{`
+flowchart LR
+  B["局域网中的浏览器"] -->|"HTTPS"| P["TLS 反向代理"]
+  P -->|"http://127.0.0.1:8787"| A["fleet-admin"]
+  D["fleet-daemon<br/>另一台机器"] -->|"wss://admin.lan/ws/machine"| P
+  D --> H["健康检查<br/>127.0.0.1:18080"]
+`}</pre>
+
+局域网部署仍然必须在管理端前端终止 TLS。将代理指向 `127.0.0.1:8787`，为其提供守护进程信任的证书，并把每个守护进程的 `connection.server_url` 设置为 `wss://<host>/ws/machine`。除非向守护进程或 CLI 传入 `--allow-insecure`，否则到非回环主机的明文 `ws://` 会被拒绝。
+
+### 使用 Access 的 Cloudflare Tunnel
+
+<pre class="mermaid">{`
+flowchart LR
+  B["浏览器"] -->|"HTTPS"| CF["Cloudflare 边缘<br/>可选 Access"]
+  CF --> T["cloudflared 隧道<br/>fleet"]
+  T -->|"入站 127.0.0.1:8787"| A["fleet-admin<br/>回环"]
+  D["fleet-daemon"] -->|"wss://fleet.example.com/ws/machine"| CF
+`}</pre>
+
+Cloudflare 无需开放入站端口即可发布管理端。隧道向 Cloudflare 发起出站连接，并将主机名转发到 `http://127.0.0.1:8787`。Cloudflare Access 可以使用身份策略保护浏览器路径。
+
+### Tailscale Serve
+
+<pre class="mermaid">{`
+flowchart LR
+  B["tailnet 中的浏览器"] -->|"https://host.tailnet.ts.net"| TS["tailscale serve<br/>:443"]
+  TS -->|"http://127.0.0.1:8787"| A["fleet-admin<br/>回环"]
+  D["tailnet 中的 fleet-daemon"] -->|"wss://host.tailnet.ts.net/ws/machine"| TS
+`}</pre>
+
+Tailscale Serve 在 tailnet 内为管理端提供一个私有 HTTPS 名称，并将其代理到回环。不需要公共 DNS 或入站防火墙规则。
+
+## 工作原理
+
+1. **选择边界。** 开发时使用回环；局域网使用 TLS 反向代理；需要公开访问且配合 Cloudflare Access 时使用 Cloudflare Tunnel；需要跨 tailnet 私有访问时使用 Tailscale Serve。
+2. **让管理端保持在回环。** `server.host` 和 `server.port` 的默认值分别为 `127.0.0.1` 和 `8787`。代理、隧道或覆盖网络连接到该本地端口。
+3. **在进程之外终止 TLS。** `fleet-admin` 本身不提供 TLS。在回环之外，请使用 `https://` 和 `wss://` URL，并使用可提供受信任证书的代理。
+4. **发布主机名。** 配置反向代理、Cloudflare 隧道入口或 `tailscale serve` 将流量转发到 `127.0.0.1:8787`，然后验证 `/api/v1/health`。
+5. **将守护进程指向公共 WebSocket。** 将 `connection.server_url` 设置为 `wss://<hostname>/ws/machine`，并使用配对码注册每台机器。守护进程仍然主动拨号连接；管理端从不主动拨号连接机器。
+6. **决定守护进程如何穿越 Access。** Cloudflare Access 作用于整个主机名，而守护进程只发送 `Authorization: Bearer flm_...`。远程守护进程自身无法满足基于邮箱或域名的 Access 策略。
+7. **选择进程监督器。** `fleet install` 在 Linux 上使用 systemd、在 macOS 上使用 launchd、在 Windows 上使用 Task Scheduler 来管理两个角色。服务以调用者用户身份运行，并在开机时启动，而不是在登录时启动。没有原生服务管理器的宿主使用 CLI supervisor 作为后备（仅 Unix）。安装程序还会添加一个由 root 拥有的看门狗，它探测 `/api/v1/ready`，并在连续两次失败后重启角色，同时带有冷却时间和速率限制。
+
+### Cloudflare Tunnel 配置
+
+<Steps>
+
+1. **授权 cloudflared。** 运行 `cloudflared tunnel login`，并在浏览器中完成该 zone 的授权流程。
+
+2. **创建隧道。** 运行 `cloudflared tunnel create fleet`。
+
+3. **配置 DNS 路由。** 运行 `cloudflared tunnel route dns fleet fleet.example.com`。
+
+4. **编写 ingress 配置。** 将主机名指向 `http://127.0.0.1:8787`，并以 `http_status:404` 结尾：
+
+   ```yaml
+   tunnel: fleet
+   ingress:
+     - hostname: fleet.example.com
+       service: http://127.0.0.1:8787
+     - service: http_status:404
+   ```
+
+5. **运行隧道。** 启动 `cloudflared tunnel --config <path> run fleet`，或将其安装为服务。验证 `https://fleet.example.com/api/v1/health`。
+
+6. **可选地添加 Access。** 为该主机名创建一个自托管应用，使用 24 小时会话，并配置允许一个邮箱、一个邮箱域名或所有用户的策略。
+
+</Steps>
+
+<Aside type="warning" title="Access 可能会阻止远程守护进程">
+  Access 应用覆盖整个主机名，包括 `/ws/machine`。守护进程只出示其 `flm_` bearer token，而不出示 `CF-Access-Client-Id` 或 `CF-Access-Client-Secret`，因此从外部连接的守护进程无法通过邮箱或域名策略。CLI 不会创建绕过应用或服务 token。
+
+  支持的选项包括：
+
+  - 将守护进程保留在回环、局域网或 tailnet 内；
+  - 自行针对 `/ws/machine` 添加绕过策略；或者
+  - 仅对浏览器路径使用 Access，并单独暴露 `/ws/machine`。
+
+</Aside>
+
+### Tailscale Serve 配置
+
+<Steps>
+
+1. **加入 tailnet。** 运行 `tailscale up` 并完成浏览器登录。
+
+2. **对外提供管理端服务。** 运行 `tailscale serve --bg --https=443 http://127.0.0.1:8787`。
+
+3. **使用 tailnet DNS 名称。** 打开 `https://<hostname>.tailnet.ts.net`，并确认管理端健康检查端点。
+
+4. **将守护进程指向 tailnet 名称。** 设置 `connection.server_url = "wss://<hostname>.tailnet.ts.net/ws/machine"`，并注册每台机器。
+
+</Steps>
+
+## 设计决策
+
+| 决策 | 备选方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 每个守护进程反向发起出站 WebSocket | 在每台机器上监听入站连接 | 可工作在 NAT、防火墙和合上笔记本盖的场景后 | 守护进程必须维护并重连该 socket |
+| 默认绑定回环 | 开箱即绑定 `0.0.0.0` | 全新安装不会意外公开 | 远程访问需要显式代理或隧道 |
+| 由代理或覆盖网络终止 TLS | 管理端内置 TLS | 证书处理标准化，进程中不含 TLS 代码 | 运维人员必须配置并续期证书 |
+| 使用 Cloudflare Tunnel 或 Tailscale 而非端口转发 | 直接暴露 8787 | 无需入站端口，并在边缘提供身份层 | 依赖供应商及其 DNS |
+| 仅在浏览器需要时使用 Access | 始终启用 Access | 避免阻止守护进程的 WebSocket 升级 | 守护进程需要一条单独可达的路径 |
+| 以 systemd 作为 Linux 的主要监督器 | 自定义服务管理器 | 具备重启策略、journald 日志和标准运维方式 | 需要平台特定的 unit 文件 |
+| Windows 的两个角色都使用 Task Scheduler | 管理端使用 SCM 服务 | 两个进程都能保留用户 profile、仓库和智能体 CLI；统一管理界面 | 已存储凭据的任务在 password 变更时会失效 |
+| 在系统管理器中使用用户服务 | 登录作用域的代理 | 远程主机在登出后仍继续运行 | 为固定的服务定义命令执行一次提权 |
+| Supervisor 后备方案 | 要求 systemd | 在缺少 systemd 时也能工作 | 角色目录下需要单独的状态与日志文件 |
+| 一个管理端进程对应一个 SQLite 数据库 | 使用共享存储的多实例 | 一致性简单，无需分布式协调 | 无法水平扩展或实现 HA |
+
+## 失败模式与保证
+
+| 情况 | 行为 | 保证 |
+| --- | --- | --- |
+| 管理端绑定到非回环地址且未使用 TLS | 部署不受支持，凭据会在传输中暴露 | 在运维人员更改之前，默认绑定保持回环 |
+| 守护进程被配置为向非回环主机使用明文 `ws://` | 除非传入 `--allow-insecure`，否则拒绝 | 凭据不会被静默地以明文发送 |
+| Cloudflare Access 策略覆盖 `/ws/machine` | 远程守护进程升级被阻止 | 这是预期行为；请使用绕过策略或单独路径 |
+| 隧道或代理不可用 | 浏览器失败；守护进程以退避方式重试 | 端点恢复后机器会自动重连 |
+| DNS 或证书尚未就绪 | 健康检查验证会重试，随后报告失败 | 在端点响应之前，CLI 不会声称成功 |
+| 管理端重启 | 守护进程重连并重新注册；持久元数据保留 | 无需重新注册机器 |
+| 证书过期 | 所有 HTTPS 和 WSS 访问失败 | 代理必须续期证书 |
+| 多个管理端进程共享一个数据库 | 不支持 | 不尝试进行脑裂协调 |
+| 没有可用的原生服务管理器 | CLI 在 Unix 上可以回退到其 supervisor | 服务在崩溃后仍会重启 |
+| macOS 服务配置 | `fleet install` 写入以调用者用户身份运行的 LaunchDaemon | 开机启动且登出后仍然运行；TCC 和 FileVault 仍然适用 |
+| Windows 服务配置 | 两个角色都成为带已存储凭据的 Task Scheduler 启动任务 | 运行一次 `fleet install`；UAC 只会对固定的任务注册命令提权 |
+| 某个角色进程退出或挂起 | 服务管理器会重启它（`KeepAlive`、`Restart=always` 或任务失败重启） | 数秒内恢复，无需登录 |
+| 服务管理器放弃重启 | 看门狗在连续 2 次就绪检查失败后重启该角色 | 一分钟内恢复，每 10 分钟最多重启 5 次 |
+| 角色健康但未就绪 | 数据库或迁移未完成时，`/api/v1/ready` 返回 503 | 安装与升级不会过早声称成功 |
+
+## 配置与限制
+
+| 设置或限制 | 默认值 | 效果 |
+| --- | --- | --- |
+| `server.host` | `127.0.0.1` | 管理端绑定地址 |
+| `server.port` | `8787` | 管理端 HTTP 端口 |
+| `server.public_url` | 未设置 | 位于代理之后时对外可见的基础 URL |
+| `daemon.host` | `127.0.0.1` | 守护进程健康检查服务器绑定地址 |
+| `daemon.port` | `18080` | 守护进程健康检查服务器端口 |
+| `connection.server_url` / `FLEET_SERVER_URL` | 未设置 | 机器 WebSocket 目标；未设置表示仅本地 |
+| `FLEET_BIND` | 未设置 | 覆盖该角色的绑定地址和端口 |
+| `--allow-insecure` | 关闭 | 允许到非回环主机的明文 `ws://` |
+| systemd 重启策略 | `Restart=always`、`RestartSec=2` | 重启进程并将日志写入 journald |
+| launchd 重启策略 | `KeepAlive` | 重启已退出的进程 |
+| Windows 任务策略 | `ExecutionTimeLimit=PT0S`，失败时重启 | 保持任务运行，并在崩溃后重启 |
+| 看门狗间隔 | 30 秒（launchd/systemd）或 1 分钟（Task Scheduler） | 探测两个角色，并在 2 次失败后重启 |
+| 服务日志 | `~/.fleet/<role>/logs/<role>.log` | 应用层日志在 10 MiB 时轮换，保留一份备份 |
+| Supervisor 日志 | 角色状态目录下的 `logs/<role>.log`、`logs/supervisor.log` | 缺少 systemd 时的后备监督 |
+| Supervisor 日志轮换 | 10 MiB | 限制日志增长 |
+| 管理端状态 | `~/.fleet/admin` | 配置与数据库位置 |
+| 守护进程状态 | `~/.fleet/daemon` | 密钥、token、配置与数据库位置 |
+| 管理端实例数 | 1 | 无 HA 或水平扩展 |
+
+<Aside type="tip" title="在宣布部署完成之前先验证">
+  从浏览器所在网络检查 `https://<host>/api/v1/health`，然后确认有一台守护进程在管理端中显示为在线。UI 可访问但没有在线机器，通常意味着守护进程仍指向回环 URL，或者被 Access 层阻止。
+</Aside>
+
+## 相关文档
+
+- [反向连接](/fleet/how-it-works/connection/)：了解重连与心跳行为。
+- [机器注册](/fleet/how-it-works/enrollment/)：了解端点可达后如何配对守护进程。
+- [安全模型](/fleet/how-it-works/security/)：了解 TLS、token 与传输限制。
+- [存储与数据归属](/fleet/how-it-works/storage/)：了解数据库位置。
+- [远程访问指南](/fleet/guides/remote-access/)：获取逐步操作说明。
+- [运维指南](/fleet/guides/operations/)：了解服务管理与日志。
+- [配置参考](/fleet/reference/configuration/)：了解每一项部署设置。
+- [错误参考](/fleet/reference/errors/)：了解连接性错误码。

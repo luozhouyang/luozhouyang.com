@@ -1,0 +1,90 @@
+---
+title: 快速开始
+description: 构建 Fastcart、引导初始化店铺，并在本地运行 API 和管理后台。
+sidebar:
+  order: 1
+---
+
+本指南将带你从一份干净的代码检出走到一个正在运行的 Fastcart API 和管理后台界面。
+
+## 前置条件
+
+Fastcart 需要：
+
+- **Rust。** `rust-toolchain.toml` 中固定的工具链会由 `rustup` 自动安装。
+- **Node.js 22 或更高版本**以及 **pnpm 10**，用于管理后台、店铺前台和文档应用。
+- **SQLite。** Fastcart 会为你创建数据库文件；无需单独运行服务器。
+
+
+## 步骤
+
+<Steps>
+  <Step title="安装前端依赖">
+    ```sh
+    pnpm install
+    ```
+  </Step>
+  <Step title="构建 Rust 工作区">
+    ```sh
+    cargo build --workspace
+    ```
+  </Step>
+  <Step title="初始化平台">
+    这会创建平台数据库和默认配置。
+
+    ```sh
+    cargo run -p fastcart-cli -- init --dir .
+    ```
+
+  </Step>
+  <Step title="创建第一个店主">
+    ```sh
+    cargo run -p fastcart-cli -- user create \
+      --email owner@example.com --password 'change-me-please'
+    ```
+  </Step>
+  <Step title="创建店铺">
+    域名就是店铺前台请求用来解析其所属店铺的 `Host` 头。
+
+    ```sh
+    cargo run -p fastcart-cli -- store create \
+      --name "Demo Store" --slug demo --domain shop.example.com \
+      --owner-email owner@example.com
+    ```
+
+  </Step>
+  <Step title="启动 API">
+    ```sh
+    cargo run -p fastcart-cli -- serve
+    ```
+  </Step>
+  <Step title="启动管理后台">
+    在第二个终端中：
+
+    ```sh
+    pnpm dev:admin
+    ```
+
+  </Step>
+</Steps>
+
+## 验证运行
+
+API 监听 `http://localhost:8080`，管理后台监听 `http://localhost:5174`。使用你创建的店主账号登录，或在登录界面上选择 **探索演示店铺**。
+
+<Aside type="tip" title="一条命令演示">
+  如果想无需手动引导初始化就能看到管理后台和插件扩展点，请运行
+  `./scripts/plugin-demo.sh`。它会在 `.fastcart-demo/` 下创建一个隔离的演示店铺，安装
+  聊天示例插件，并启动两个进程。
+</Aside>
+
+## 后续步骤
+
+- [简介](/fastcart/)：Fastcart 是什么以及它包含哪些内容。
+- [工作原理](/fastcart/how-it-works/)：整体系统架构及其权衡取舍。
+- [店铺前台 SSR](/fastcart/how-it-works/storefront-ssr/)：通用 `workerd` 运行时如何渲染页面。
+- [插件系统](/fastcart/how-it-works/plugin-system/)：扩展如何打包、安装和执行。
+- [配置](https://github.com/luozhouyang/fastcart/blob/main/.env.example)：服务器、邮件和支付的
+  环境变量覆盖。
+- [API 参考](https://github.com/luozhouyang/fastcart#http-api)：带版本的 HTTP 接口及
+  示例。

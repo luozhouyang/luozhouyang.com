@@ -1,0 +1,143 @@
+---
+title: Crate 架构
+description: Rust workspace 依赖图、每个 crate 拥有的边界，以及将管理端、守护进程和应用代码隔离开的规则。
+sidebar:
+  order: 1
+---
+
+Fleet 是一个 Cargo workspace，包含三个库域——共享核心、管理端和守护进程——外加轻量的应用入口。这种拆分是为了将权限与故障域隔离开。管理端从不接触仓库，守护进程从不向浏览器提供服务，协议 crate 从不执行 I/O。
+
+## 依赖图
+
+箭头从某个 crate 指向它所依赖的 crate。大多数 crate 也依赖 `fleet-core-common`；为便于阅读，这些边被省略了。
+
+<pre class="mermaid">{`
+flowchart TB
+  subgraph Shared["共享核心"]
+    core_common["fleet-core-common"]
+    core_protocol["fleet-core-protocol"]
+    core_auth["fleet-core-auth"]
+    core_config["fleet-core-config"]
+    core_connection["fleet-core-connection"]
+  end
+
+  subgraph Admin["管理端域"]
+    admin_storage["fleet-admin-storage"]
+    admin_machine["fleet-admin-machine"]
+    admin_eventbus["fleet-admin-eventbus"]
+  end
+
+  subgraph Daemon["守护进程域"]
+    daemon_storage["fleet-daemon-storage"]
+    daemon_process["fleet-daemon-process"]
+    daemon_runtime["fleet-daemon-runtime"]
+    daemon_workspace["fleet-daemon-workspace"]
+    daemon_git["fleet-daemon-git"]
+  end
+
+  subgraph Apps["应用"]
+    app_admin["apps/fleet-admin"]
+    app_daemon["apps/fleet-daemon"]
+    app_cli["apps/fleet-cli"]
+  end
+
+  core_protocol --> core_common
+  core_auth --> core_common
+  core_connection --> core_protocol
+  core_connection --> core_auth
+
+  admin_storage --> core_protocol
+  admin_storage --> core_auth
+  admin_machine --> admin_storage
+  admin_machine --> core_protocol
+  admin_eventbus --> core_protocol
+
+  daemon_storage --> core_protocol
+  daemon_process --> core_common
+  daemon_runtime --> daemon_process
+  daemon_runtime --> daemon_storage
+  daemon_runtime --> core_protocol
+  daemon_workspace --> daemon_storage
+  daemon_workspace --> core_protocol
+  daemon_git --> daemon_process
+  daemon_git --> core_protocol
+
+  app_admin --> admin_machine
+  app_admin --> admin_storage
+  app_admin --> admin_eventbus
+  app_admin --> core_connection
+  app_admin --> core_auth
+  app_admin --> core_config
+  app_admin --> core_protocol
+
+  app_daemon --> daemon_runtime
+  app_daemon --> daemon_workspace
+  app_daemon --> daemon_git
+  app_daemon --> daemon_storage
+  app_daemon --> core_connection
+  app_daemon --> core_auth
+  app_daemon --> core_config
+  app_daemon --> core_protocol
+
+  app_cli -. "通过 HTTP 的 REST" .-> app_admin
+`}</pre>
+
+## 所有权
+
+| Crate | 负责范围 |
+| --- | --- |
+| `fleet-core-common` | ID、时间戳、`ApiError`、分页以及共享日志原语 |
+| `fleet-core-protocol` | 智能体、工作区、Git、机器、连接、配对、RPC 和授权类型的线协议 DTO |
+| `fleet-core-auth` | Ed25519 机器身份、挑战 nonce、bearer 令牌校验、配对码和每机器令牌辅助函数 |
+| `fleet-core-config` | `AdminConfig` 与 `DaemonConfig`：默认值、TOML 加载、`FLEET_*` 覆盖、路径解析 |
+| `fleet-core-connection` | 反向 WebSocket 网关与客户端、握手、连接注册表、RPC 关联、重连、配对客户端 |
+| `fleet-admin-storage` | 管理端 SQLite 数据库、迁移，以及机器、组织、用户、配对码、元数据、权限和审计的仓储 |
+| `fleet-admin-machine` | 由持久元数据和最近可见状态支撑的内存机器注册表 |
+| `fleet-admin-eventbus` | 用于浏览器分发的进程内发布/订阅与过滤订阅 |
+| `fleet-daemon-storage` | 守护进程 SQLite 数据库、迁移、权威转录记录、工作区索引、会话、权限、发件箱和确认记录 |
+| `fleet-daemon-process` | 受管子进程、PTY 进程、进程组、有界输出和捕获的命令 |
+| `fleet-daemon-runtime` | 提供程序 trait 与注册表、会话状态机、事件发射器、权限中枢，以及 `mock`、`claude`、`codex`、`opencode` 和 `generic` 适配器 |
+| `fleet-daemon-workspace` | 工作区注册表、`PathPolicy`、惰性目录列表、ETag 读取、搜索、忽略规则和文件监视器 |
+| `fleet-daemon-git` | Git 发现、状态、差异、摘要、分支、日志以及经过校验的写操作 |
+| `fleet-e2e-tests` | 黑盒主机进程测试框架，以及带 `#[ignore]` 的冒烟、安装设置、生命周期、Git 写入、UI 和多机测试套件 |
+
+TypeScript 侧也镜像了同样的分离。`packages/protocol-types` 保存生成或手工维护的 API 类型，`packages/api-client` 封装 REST 和事件接口，`packages/ui` 保存共享 React 组件。`apps/web` 是唯一的浏览器应用。
+
+## 边界
+
+这些规则使依赖图保持无环，并让信任边界具有实际意义。
+
+- **`core-protocol` 只包含 DTO。** 它定义连接信封、RPC 方法名、事件负载和领域类型。它不执行 I/O、不打开 socket，也不依赖任何实现 crate。
+- **只有 `admin-storage` 和 `daemon-storage` 打开 SQLite。** 它们还各自拥有自己的迁移集。它们共享协议模型，但绝不共享表或仓储代码。`storage_meta` 角色标记会在任何写入之前拒绝错误的数据库。
+- **只有 `daemon-git` 运行 `git`。** 它仅通过 argv 调用，使用有界输出和超时，并在写入前校验路径和分支名。
+- **只有 `daemon-runtime` 启动智能体，** 并且它通过 `daemon-process` 来完成。进程组清理、PTY 处理和输出边界位于 process crate 中，而不是适配器中。
+- **只有管理端代理 RPC。** `fleet-admin` 通过活跃的机器 socket 转发带类型的请求。它不读取文件、不执行 Git，也不启动智能体。
+- **`daemon-workspace` 和 `daemon-git` 互不依赖。** `daemon-runtime` 也不依赖二者中的任何一个。会话使用工作区路径；它不需要 Git 服务即可运行。
+- **`core-connection` 没有具体的提供程序适配器。** 它传输信封和帧；提供程序行为保留在 `daemon-runtime` 中。
+- **`admin-eventbus` 仅属于管理端域。** 它将平台事件分发给浏览器订阅者。守护进程不依赖它。
+
+## 应用是轻量入口
+
+`apps/fleet-admin` 和 `apps/fleet-daemon` 暴露一个库函数 `run`。它们的二进制文件解析进程级标志（如 `--config` 和 `serve`），构建配置，然后调用该库。服务器装配、迁移、关闭和就绪状态都位于库或其 crate 中。
+
+`apps/fleet-cli` 是面向用户的 `fleet` 二进制文件。它不链接管理端或守护进程服务器 crate。它解析服务器二进制文件的位置，将它们作为子进程启动，或将生命周期命令委托给 systemd，并封装管理端 REST API。这样 CLI 无需把服务器依赖树拉进每一台主机即可安装。
+
+`apps/web` 是一个静态 SPA。它通过 REST 和浏览器 WebSocket 与管理端通信，并且只依赖共享的 TypeScript 包。
+
+添加代码时，请按所有权放置：新的线协议类型放在 `core-protocol`，管理端持久化放在 `admin-storage`，机器注册表变更放在 `admin-machine`，提供程序放在 `daemon-runtime`，文件系统能力放在 `daemon-workspace`，Git 操作放在 `daemon-git`，传输行为放在 `core-connection`。
+
+<Aside type="note" title="这是边界地图，而非冻结的 API">
+  本页取代了旧的 crate 接口文档。它描述当前的归属与方向，并不承诺冻结的 Rust 签名。请阅读对应 crate 的 `lib.rs` 和公共导出以获取确切契约，并查看[开发](/fleet/project/development/)了解构建和测试命令。
+</Aside>
+
+<CardGrid>
+  <Card title="反向连接" icon="ph:arrows-left-right" href="/fleet/how-it-works/connection/">
+    `core-connection` 如何承载请求、事件、心跳和重连。
+  </Card>
+  <Card title="智能体运行时" icon="ph:robot" href="/fleet/how-it-works/agent-runtime/">
+    `daemon-runtime` 如何将六种提供程序归一化为一个会话模型。
+  </Card>
+  <Card title="事件与投递" icon="ph:arrows-clockwise" href="/fleet/how-it-works/events/">
+    发件箱、游标、确认以及浏览器分发。
+  </Card>
+</CardGrid>

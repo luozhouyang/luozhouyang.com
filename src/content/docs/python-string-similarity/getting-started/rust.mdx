@@ -1,0 +1,101 @@
+---
+title: Rust 核心
+description: 在 Rust 中使用 strsimpy-core，并了解 Python 包背后的 workspace 结构。
+sidebar:
+  order: 3
+  label: Rust 核心
+---
+
+算法位于 `strsimpy-core` 中，这是一个不依赖 Python 的纯 Rust crate。Python 包只是其上方的一层薄封装：`strsimpy-py` 使用 PyO3 包装核心，`python/strsimpy/` 则保留历史上的 Python API。
+
+## Workspace 布局
+
+```text
+python-string-similarity/
+├── Cargo.toml                  # Workspace manifest and shared package metadata
+├── crates/
+│   ├── strsimpy-core/          # Pure Rust implementations of every algorithm
+│   └── strsimpy-py/            # PyO3 bindings; builds strsimpy._strsimpy
+├── python/strsimpy/            # Python package, base classes and module shims
+└── tests/                      # Python integration tests
+```
+
+该 workspace 需要 Rust 1.85 或更新版本。`strsimpy-core` 不依赖 PyO3，可以单独构建和测试。
+
+## 在 Rust 中使用该 crate
+
+将核心 crate 添加为路径依赖，如果你的项目位于其他位置，请相应调整路径：
+
+```toml
+[dependencies]
+strsimpy-core = { path = "crates/strsimpy-core" }
+```
+
+自由函数是最简单的入口。这个示例直接调用 Levenshtein 实现：
+
+```rust
+use strsimpy_core::levenshtein;
+
+fn main() {
+    let distance = levenshtein::distance("kitten", "sitting");
+    assert_eq!(distance, 3.0);
+    println!("{distance}");
+}
+```
+
+大多数算法还会暴露一个计算器结构体，用于一次性保存参数：
+
+```rust
+use strsimpy_core::jaccard::Jaccard;
+
+fn main() {
+    let jaccard = Jaccard::new(2);
+    let similarity = jaccard.similarity("night", "nacht");
+    println!("{similarity}");
+}
+```
+
+带配置的算法遵循相同的模式。例如，归一化压缩距离接受一个压缩器：
+
+```rust
+use strsimpy_core::normalized_compression_distance::{self, Compressor};
+
+fn main() {
+    let distance = normalized_compression_distance::distance("aaaa", "aaab", Compressor::Rle);
+    println!("{distance}");
+}
+```
+
+<Aside type="note" title="Rust 类型与 Python 兼容层不同">
+核心返回 Rust 原生类型，因此 Levenshtein 返回 `f64`，QGram 返回 `usize`。PyO3 绑定会转换这些值以保留历史上的 Python 行为，包括[快速开始](/python-string-similarity/getting-started/quickstart/)中描述的 `int` 和 `float` 混合返回类型。
+</Aside>
+
+## 运行 Rust 测试
+
+该 crate 的单元测试位于各个模块旁边。运行方式：
+
+```bash
+cargo test -p strsimpy-core
+```
+
+要运行整个 workspace（包括绑定 crate）：
+
+```bash
+cargo test --workspace
+```
+
+## Unicode 语义
+
+所有算法都基于 Unicode 标量值（码点）而非字节或字素簇运行。这与 Python 的 `len(str)` 和索引语义一致：
+
+- `"上海"` 有两个字符。
+- `"😀"` 有一个字符。
+- 组合标记会分别计数；文本不会被规范化为字素簇表示。
+
+基于 shingle 的度量会先将连续的 Python 空白折叠为单个 ASCII 空格，然后统计长度为 `k` 个字符的重叠窗口。
+
+## 绑定如何融入
+
+`crates/strsimpy-py` 使用启用了 `abi3-py310` 特性的 PyO3 编译为扩展模块 `strsimpy._strsimpy`。`python/strsimpy/` 中的 Python 包重新导出这些类、提供基类接口，并保持按模块导入路径继续工作。
+
+当你更改核心函数签名时，请更新 `crates/strsimpy-py/src` 中对应的包装器以及 `python/strsimpy/` 下的任何兼容性 shim。[贡献指南](/python-string-similarity/contributing/)列出了完整的检查套件。

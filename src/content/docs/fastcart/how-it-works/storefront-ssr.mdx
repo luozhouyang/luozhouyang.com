@@ -1,0 +1,439 @@
+---
+title: 店铺前台 SSR
+description: Fastcart 如何将框架构建产物变成一个受监管的 workerd 运行时，并通过它渲染店铺前台页面。
+sidebar:
+  order: 1
+---
+
+Fastcart 不会把 React、Astro 或 TanStack 嵌入 Rust 服务器，也从不把数据库连接交给店铺前台代码。店铺前台会被构建成**一个 Worker 产物**，在独立的 `workerd` 进程中运行。Rust 服务器拥有公开 HTTP 接口、店铺解析、缓存、静态资产以及按店铺限定作用域的电商 API。
+
+<Aside type="note" title="范围">
+  本页描述 `crates/ssr` 和 `crates/ssr-workerd` 中的通用 SSR 运行时、
+  `packages/storefront-build` 中的产物契约，以及 `templates/storefront-tanstack` 中的参考构建。
+  `apps/storefront` 应用是一个开发用的测试工具；旧的主题包和 Node sidecar 属于过渡方案，
+  不在本路径之内。
+</Aside>
+
+## 两个进程，一个契约
+
+部署在电商和渲染之间保持严格的进程边界：
+
+- **`fastcart-serve`** 是唯一的公开监听者。它从请求的 `Host` 解析店铺、查找活跃部署、提供缓存命中、把未命中转发给运行时、将响应流式传回，并直接从产物中提供客户端资产。
+- **`workerd`** 执行框架的 Fetch 处理器。它只通过回环端口提供 HTTP，不获得数据库句柄，并通过经过认证的内部 API 访问电商数据。
+
+双方之间的契约被有意设计得很小：一个标准的 Worker 入口点。
+
+```ts
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return new Response("Hello Fastcart");
+  },
+};
+```
+
+任何能生成该入口点的框架都可以部署到 Fastcart。TanStack Start 和 Astro 有参考打包器；SvelteKit 以及不依赖框架的 Fetch 处理器有兼容性测试夹具。
+
+<SsrTopology />
+
+| 关注点           | `fastcart-serve`                       | `workerd`                                  |
+| ---------------- | -------------------------------------- | ------------------------------------------ |
+| 公开 HTTP        | 拥有它                                 | 从不公开监听                               |
+| 店铺解析         | `Host` → 活跃店铺                      | 通过响应头接收已解析的 ID                  |
+| 电商数据         | 内部 API + SQLite                      | 使用 bearer token 调用内部 API             |
+| 渲染             | 流式传输响应                           | 运行框架的 Fetch 处理器                    |
+| 缓存             | 位于网关之前的路由缓存                 | 仅框架级缓存                               |
+| 静态资产         | 提供产物的 client 目录                 | 可使用可选的 `ASSETS` 绑定                 |
+| 生命周期         | 导入产物、监管运行时组                 | 每个运行时组一个进程                       |
+
+## 请求生命周期
+
+只有店铺前台主机上**未匹配**的路径才会到达 SSR 回退。`/api`、`/internal`、`/health*` 和 `/metrics` 下的路由更早注册，永远不会被渲染。存储的重定向、`/robots.txt` 和 `/sitemap.xml` 也由 Rust 服务器在咨询运行时之前应答，因此它们在 SSR 禁用时仍能工作。
+
+<SsrRequestFlow />
+
+### 1. 从 Host 解析店铺
+
+回退路径要求存在 `Host` 头，然后调用平台店铺解析器。没有活跃店铺的主机会返回 `404`；店铺前台路由上不存在客户端提供的店铺选择器。解析出的记录提供用于可信上下文的店铺 ID、locale、货币和时区。
+
+### 2. 查找活跃部署
+
+`SsrService` 维护一个以店铺 ID 为键的部署映射。没有显式部署的店铺可以回退到配置的默认部署。如果启用了 SSR 但不存在任何部署，响应为 `404` 并带有 `{"error":"SSR_DEPLOYMENT_NOT_FOUND"}`。
+
+随后服务会构建一个 `SsrRequestContext`，其中包含：
+
+- 店铺 ID 和活跃部署 ID；
+- 一个请求关联 ID；
+- locale、货币以及可选的 market ID；
+- 公开协议（在可信代理处理之后的 `http` 或 `https`）；
+- 预览标志；
+- 每店铺的内部凭据（如果可用）。
+
+### 3. 检查路由缓存
+
+缓存查找发生在任何工作被转发之前。它有意保持保守：只有不带 `Authorization`、`Cookie` 或 `Cache-Control: no-cache` 的 `GET` 请求才符合条件。键由店铺 ID、路径和查询，以及原始 `Accept-Language` 头组成。
+
+命中会直接返回而不接触 `workerd`，并带有 `x-fastcart-cache: HIT` 以及 `Age` 头。未命中但最终被存储的响应会标记为 `x-fastcart-cache: MISS`。
+
+### 4. 穿越网关
+
+网关通过回环 HTTP 转发请求，并重写信任边界。首先移除客户端提供的所有 `x-fastcart-*`、`Forwarded`、`X-Forwarded-*` 和 `X-Real-IP` 头，然后插入可信的值。逐跳头（`Connection`、`Transfer-Encoding`、`Upgrade` 等）在两个方向上都会被移除。
+
+| 注入的头                     | 值                                                   |
+| --------------------------- | ---------------------------------------------------- |
+| `x-fastcart-store-id`       | 解析出的店铺 ID                                      |
+| `x-fastcart-deployment-id`  | 活跃部署 ID                                          |
+| `x-fastcart-request-id`     | 请求 ID，缺失时为 `ssr`                              |
+| `x-fastcart-locale`         | 店铺 locale（如果已配置）                            |
+| `x-fastcart-currency`       | ISO 4217 代码（如果已配置）                          |
+| `x-fastcart-market-id`      | 可选的 market ID                                     |
+| `x-fastcart-internal-token` | 每店铺的短期 bearer token                            |
+| `x-fastcart-preview`        | 仅预览部署为 `1`                                     |
+| `x-fastcart-assets-prefix`  | `/_fastcart/assets` 或 `/_fastcart/preview-assets`   |
+| `x-fastcart-capabilities`   | Base64url 授权信封（当有绑定解析成功时）             |
+| `x-forwarded-host`          | 原始公开 `Host`                                      |
+| `x-forwarded-proto`         | 公开协议                                             |
+
+原始 `Host` 不会作为 `Host` 转发；`workerd` 监听回环套接字，公开主机由 `x-forwarded-host` 携带。
+
+### 5. 在 Worker 内渲染
+
+`workerd` 加载产物的 JavaScript 模块（清单入口优先），并用标准的 Fetch `Request` 调用其默认导出。Worker 可以流式传输响应、设置 cookie、重定向，或使用其框架的服务器入口进行渲染。
+
+当它需要电商数据时，会调用仅限服务器使用的 API。网关已经把店铺和 token 放入请求头，因此处理器可以构建服务器客户端，而无需信任来自浏览器的任何内容：
+
+```ts title="worker entry (illustrative)"
+import { createServerStorefrontClient } from "@fastcart/storefront-sdk/server";
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    const storeId = request.headers.get("x-fastcart-store-id");
+    const internalToken = request.headers.get("x-fastcart-internal-token");
+    if (!storeId || !internalToken) {
+      return new Response("missing Fastcart context", { status: 500 });
+    }
+
+    const storefront = createServerStorefrontClient({
+      // The server origin this Worker calls.
+      origin: "http://127.0.0.1:8080",
+      storeId,
+      internalToken,
+    });
+
+    const product = await storefront.products.getByHandle("hoodie");
+
+    // The framework renders the page; this example returns a minimal shell.
+    return new Response(`<h1>${product.product.title}</h1>`, {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  },
+};
+```
+
+内部 API 从**路径**而不是 `Host` 获取店铺：
+
+```text
+GET http://127.0.0.1:8080/internal/ssr/v1/stores/{store_id}/products/hoodie
+Authorization: Bearer <internal token>
+```
+
+该 token 限定在单个店铺作用域内。预览 token 是只读的，会拒绝 `GET`、`HEAD` 和 `OPTIONS` 之外的方法。该 API 仅在配置了 `internal_ssr_credentials` 时挂载。
+
+### 6. 将响应流式传回
+
+运行时响应保留其状态码、头和响应体。网关以流的方式返回响应体，因此第一批 HTML 字节可以在 Worker 完成之前就到达浏览器。重复的 `Set-Cookie` 头会被保留。如果 Worker 没有设置 `Cache-Control`，服务器会补充 `Cache-Control: no-store`。
+
+符合条件的响应会被缓冲至多 2 MiB，存入路由缓存，然后再流式传输给客户端。过大、设置了 cookie，或被标记为 `private` 或 `no-store` 的响应会被直接流式传输而不缓存。
+
+<SsrRequestSequence />
+
+## 缓存内容
+
+缓存是每进程的内存映射。它不在副本之间共享，也不在重启后保留。这让失效逻辑保持简单，并让缓存命中很廉价，但它不是 CDN。
+
+仅当**以下所有条件**都满足时，响应才会被缓存：
+
+- 请求是符合条件的 `GET`，且键已计算；
+- Worker 返回了 `200 OK`；
+- 没有 `Set-Cookie` 头；
+- `Cache-Control` 不包含 `no-store` 或 `private`；
+- `Cache-Control` 包含正的 `s-maxage` 或 `max-age`（两者都存在时 `s-maxage` 优先）；
+- 响应体不大于 2 MiB。
+
+缓存至多容纳 1,000 个条目；满了时会整体清空，而不是一次淘汰一个条目。
+
+当发生以下情况时，会为某个店铺使条目失效：
+
+- 激活或回滚了新部署；
+- 成功的非 `GET` 请求通过店铺 API（上下文失效中间件会清除该店铺的条目）。
+
+HTTP 响应会告诉你发生了什么：
+
+| 头                         | 含义                                                 |
+| -------------------------- | ---------------------------------------------------- |
+| `x-fastcart-cache: HIT`    | 从路由缓存提供；从未到达 `workerd`                   |
+| `x-fastcart-cache: MISS`   | 到达了 `workerd`，且响应已被存储                     |
+| （不存在）                 | 请求或响应不可缓存                                   |
+
+## 绑定的能力授权
+
+插件清单可以声明店铺前台能力。当商家将其绑定到店铺后，主题可以在渲染时发现它，而无需硬编码端点或向浏览器询问配置。
+
+只有当以下三个条件同时满足时，绑定才会在本次渲染中成为授权：
+
+- 绑定已启用；
+- 提供该能力的插件已安装并启用；
+- 插件当前清单仍然声明了所绑定的确切能力版本。
+
+无效或过期的绑定会被跳过，而不是让渲染失败。如果至少有一个授权解析成功，网关会注入一个可信的请求头；如果一个都没有，则该头不存在。授权是店铺级别的，并在每次渲染时解析。绑定或插件变更会使店铺的 SSR 响应缓存失效，因此不要假定授权已嵌入浏览器 HTML，也不要假定它在客户端会话的整个生命周期内保持不变。
+
+| 头 | 值 |
+| --- | --- |
+| `x-fastcart-capabilities` | `1.` 后跟 UTF-8 JSON `{"v":1,"grants":{...}}` 的无填充 base64url 编码 |
+
+每个授权以能力 ID 为键：
+
+```json
+{
+  "v": 1,
+  "grants": {
+    "chat": {
+      "version": 1,
+      "endpoint": "/store/capabilities/chat",
+      "config": { "title": "Live chat", "locale": "zh-CN" }
+    }
+  }
+}
+```
+
+负载使用 base64url，因此非 ASCII 配置仍然是合法的 HTTP 头值。客户端提供的 `x-fastcart-*` 头在注入前会被剥离，因此浏览器无法伪造授权。
+
+使用店铺前台 SDK 解析该头。该辅助函数对于缺失或空的头返回 `{}`，并在输入格式错误时抛出异常：
+
+```ts title="worker entry"
+import { CAPABILITY_HEADER, parseCapabilityGrants } from "@fastcart/storefront-sdk/capabilities";
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    const grants = parseCapabilityGrants(request.headers.get(CAPABILITY_HEADER));
+    const chat = grants.chat;
+    if (!chat) {
+      return new Response("chat is not bound", { status: 404 });
+    }
+    const { version, endpoint, config } = chat;
+    // version is the bound version; config is store configuration.
+    return new Response(JSON.stringify({ version, endpoint, config }), {
+      headers: { "content-type": "application/json" },
+    });
+  },
+};
+```
+
+`endpoint` 是相对于站点的。请基于店铺前台自己的公开源（原始的 `x-forwarded-host` 和 `x-forwarded-proto`）解析它，并且只在该源上调用它；绝不要将其与浏览器提供的源组合，也不要转发到其他主机。
+
+主题清单可以声明能力要求。必需的能力（`optional: false`，为默认值）必须在激活或回滚主题时拥有一个按上述规则能够解析成功的绑定；否则激活会因冲突而失败。可选要求不会阻止激活，因此主题必须处理授权缺失的情况。
+
+授权 `config` 是商家控制的店铺配置。它不是密钥存储：请将 API key、token 和其他凭据保存在插件的密钥配置中，而不是能力绑定中。
+
+## 静态资产
+
+浏览器直接从 Rust 服务器获取客户端资产；它们不会在每次请求时经过 `workerd`：
+
+```text
+/_fastcart/assets/<path>          production artifact
+/_fastcart/preview-assets/<path>  preview artifact, cookie-authorized
+/_app/<path>                      SvelteKit compatibility alias
+```
+
+资产在路径穿越检查之后从产物的 `assets.directory` 提供。响应包含由大小和修改时间派生的 `ETag`，支持 `If-None-Match`（`304`）和单字节 `Range`（`206`，无法满足时为 `416`），并使用 `Cache-Control: public, max-age=31536000, immutable`。因此框架构建生成的内容哈希文件名可以安全地缓存一年。
+
+在被替换的部署排空期间，旧的资产根仍然可读，因此由上一个运行时提供的 HTML 文档仍能加载其资产。
+
+预览构建必须使用预览前缀进行打包：
+
+```bash
+pnpm --filter @fastcart/storefront-tanstack build:artifact:preview
+```
+
+网关还会在 `x-fastcart-assets-prefix` 中暴露当前前缀，供希望在请求时构建资产 URL 的 Worker 使用。
+
+## 产物契约
+
+每个框架构建都按相同的目录结构打包：
+
+```text
+dist/artifacts/<digest>/
+├── fastcart-ssr.json     # manifest
+├── worker/index.js       # Fetch handler entry
+├── client/               # browser assets
+└── ...
+```
+
+清单是框架与运行时之间的边界：
+
+```json title="fastcart-ssr.json"
+{
+  "schema_version": "1",
+  "artifact_id": "tanstack-fixture",
+  "framework": { "name": "tanstack-start", "version": "1.169.5" },
+  "runtime": {
+    "engine": "workerd",
+    "compatibility_date": "2026-11-01",
+    "compatibility_flags": [],
+    "required_capabilities": ["fetch", "streams", "web-crypto"]
+  },
+  "entry": { "type": "worker", "path": "worker/index.js", "export": "default" },
+  "assets": { "directory": "client", "base_path": "/_fastcart/assets/" },
+  "rendering": { "mode": "hybrid", "streaming": true },
+  "build": { "build_id": "tanstack-fixture", "created_at": "2026-11-09T10:44:15.774Z" }
+}
+```
+
+| 字段                            | 用途                                                                                   |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `schema_version`                | 契约版本；运行时当前接受 `1`                                                           |
+| `artifact_id`                   | 稳定标识，1–128 个安全字符                                                            |
+| `framework`                     | 框架名称和版本，记录用于诊断                                                           |
+| `runtime.engine`                | 必须为 `workerd`                                                                       |
+| `runtime.compatibility_date`    | 来自框架构建的 Workerd 兼容日期                                                         |
+| `runtime.compatibility_flags`   | Workerd 兼容标志                                                                       |
+| `runtime.required_capabilities` | 声明的能力：`fetch`、`streams`、`web-crypto`、`timers`、`url`、`nodejs-compat`          |
+| `entry`                         | Worker 模块路径和导出名（`default`）                                                    |
+| `assets`                        | 客户端资产目录和公开基础路径                                                           |
+| `rendering`                     | `static`、`ssr` 或 `hybrid`，以及响应体是否可以流式传输                                  |
+| `build`                         | 构建 ID 和创建时间戳                                                                   |
+
+打包会在复制任何内容之前校验清单和目录树。它会拒绝绝对路径、`..` 穿越、符号链接、缺失的入口或资产目录、不受支持的能力，以及超出配置大小限制（默认 100 MiB 和 5,000 个文件）的情况。目录树使用 SHA-256 计算哈希，并以 `<store>/<digest>` 导入产物存储，因此导入相同内容是幂等的。
+
+```bash
+pnpm --filter @fastcart/storefront-tanstack build:artifact
+# artifact=templates/storefront-tanstack/dist/artifacts/<digest>
+# digest=<sha256>
+```
+
+## 激活、回滚与预览
+
+激活是热切换。在流量转移之前，新产物必须已经导入、配置并处于健康状态。
+
+<SsrDeploySequence />
+
+仅限服务器的端点接受部署 ID 和绝对产物路径：
+
+```bash
+curl -sS -X POST \
+  "http://127.0.0.1:8080/internal/ssr/v1/deployments/$STORE_ID/activate" \
+  -H "authorization: Bearer $INTERNAL_TOKEN" \
+  -H "content-type: application/json" \
+  --data '{
+    "deployment_id": "deploy-2026-11-12",
+    "artifact_path": "/srv/fastcart/artifacts/ebbff9196790bcdd8d32ea9f06c3d5851261605a7af770050d95bbbdd89371c5"
+  }'
+```
+
+该处理器会针对店铺验证凭据，然后 `SsrService`：
+
+1. 验证 ID，并在配置了 `ssr.artifact_root` 时将路径限制在其中；
+2. 导入并验证产物，将其复制到内容寻址存储中；
+3. 保留一个空闲的回环端口并创建新的运行时组；
+4. 为该组生成 `config.capnp`；
+5. 启动 `workerd serve`，等待 `/__fastcart/health`，并创建网关；
+6. 交换部署映射，清除店铺的路由缓存，并持久化 `deployment-state.json`；
+7. 安排旧运行时在 `drain_timeout_ms`（默认 5 秒）之后排空。
+
+回滚会从一小段内存历史（最近三次激活）中重新激活上一个部署：
+
+```bash
+curl -sS -X POST \
+  "http://127.0.0.1:8080/internal/ssr/v1/deployments/$STORE_ID/rollback" \
+  -H "authorization: Bearer $INTERNAL_TOKEN"
+```
+
+预览使用自己的映射，绝不替换线上部署：
+
+```text
+POST /internal/ssr/v1/deployments/{store_id}/preview/activate
+POST /internal/ssr/v1/deployments/{store_id}/preview/deactivate
+```
+
+预览运行时会收到 `x-fastcart-preview: 1`、预览资产前缀和只读凭据。通过 `/preview` 到达的草稿预览由预览部署提供，并绕过路由缓存。预览资产请求需要签名的预览 cookie，并会发送 `Vary: Cookie`。
+
+### 配置
+
+单个默认部署就足以运行一个店铺前台。当店铺需要不同的产物或端口时，可以列出按店铺的部署。
+
+```toml title="config/config.toml"
+[ssr]
+enabled = true
+binary = "./experiments/workerd/bin/workerd"
+artifact_path = "./templates/storefront-tanstack/dist/artifacts/<digest>"
+runtime_dir = "./data/ssr"
+listen = "127.0.0.1:18888"
+deployment_id = "tanstack-fixture"
+# Seeds the credential store; rotate it with the deployment endpoints.
+internal_token = "replace-with-a-long-random-token"
+
+[ssr.credentials]
+backend = "file"
+mode = "read_write"
+required = true
+```
+
+有用的环境变量覆盖项：
+
+```text
+FASTCART_SSR_ENABLED
+FASTCART_SSR_BINARY
+FASTCART_SSR_ARTIFACT
+FASTCART_SSR_RUNTIME_DIR
+FASTCART_SSR_LISTEN
+FASTCART_SSR_DEPLOYMENT_ID
+FASTCART_SSR_INTERNAL_TOKEN
+```
+
+运行时状态位于 `ssr.runtime_dir` 下：
+
+```text
+data/ssr/
+├── deployment-state.json          # persisted active deployments
+├── internal-ssr-credentials.json  # credential backend (encryptable)
+├── artifacts/<store>/<digest>/    # imported, content-addressed artifacts
+└── runtime/groups/<group>/config.capnp
+```
+
+## 隔离与故障模式
+
+- **进程隔离。** JavaScript 崩溃、内存飙升或失控渲染会终止运行时组，而不是 Rust 进程或数据库。
+- **没有环境权限。** Worker 没有 SQLite 句柄，也没有平台凭据。它获得一个按店铺限定作用域的内部 token 和一小部分 Web API；所需能力在清单中声明并在导入时验证。
+- **仅可信上下文。** 客户端提供的 Fastcart 头会在写入可信头之前被剥离。内部 API 从其路径解析店铺，并验证凭据的店铺作用域。
+- **仅回环。** workerd 的监听地址从空闲回环端口中选择；它绝不是公开监听者。
+
+| 情况                                                   | 结果                                                                  |
+| ------------------------------------------------------ | --------------------------------------------------------------------- |
+| `Host` 没有活跃店铺                                    | `404`                                                                 |
+| SSR 已禁用或未配置                                     | 由店铺前台回退返回 `404`                                              |
+| 店铺没有活跃部署                                       | `404`，带有 `SSR_DEPLOYMENT_NOT_FOUND`                                |
+| 运行时未运行、不健康或启动失败                         | `503`，带有 `SSR_RUNTIME_UNAVAILABLE`                                 |
+| 无效的运行时配置、未知的组或达到重启上限               | `502`，带有 `SSR_RUNTIME_ERROR`                                       |
+| 传输或请求失败                                         | `502`，带有 `SSR_REQUEST_FAILED`                                      |
+| Worker 返回非 2xx 响应                                 | 原样透传；这不是网关错误                                              |
+| Worker 抛出异常或连接中断                              | 由框架错误处理；如果没有任何响应到达，则为网关错误                    |
+
+## 当前限制
+
+通用运行时有意比完整的 Workers 平台更窄：
+
+- 产物声明了 `static`、`ssr` 或 `hybrid`，但运行时始终调用 Fetch 处理器；静态输出仍由 Rust 作为客户端资产提供。
+- 没有增量静态再生成，也没有分布式缓存。
+- 路由缓存是每进程且仅内存的；多个副本不共享条目。
+- 不暴露任意 Cloudflare 绑定。契约列出了受支持的能力，生成的配置仅提供可选的 `ASSETS` 磁盘绑定和一个隔离的缓存出站。
+- `nodejs-compat` 是兼容性声明，不是完整的 Node.js 运行时。请查看 workerd 的兼容标志以了解框架所需的 API。
+- 重启监管是进程内的：`RuntimeManager` 可以带退避重启一个组，并有 `max_restarts` 上限，但组状态和计数器不会持久化。
+
+## 相关
+
+- [系统架构](/fastcart/how-it-works/) — 进程、存储和模块边界。
+- [插件系统](/fastcart/how-it-works/plugin-system/) — 独立的扩展运行时。
+- [快速开始](/fastcart/quickstart/) — 构建工作区并运行 API 和管理后台。
+- [ADR 0007：使用 workerd 的通用 SSR 运行时](https://github.com/luozhouyang/fastcart/blob/main/.livingdocs/adr/0007-universal-ssr-runtime-with-workerd.md)
+- [通用 SSR 运行时设计](https://github.com/luozhouyang/fastcart/blob/main/.livingdocs/architecture/universal-ssr-runtime.md)
+- [产物清单模式](https://github.com/luozhouyang/fastcart/blob/main/schemas/storefront-artifact/manifest.schema.json)
+- [TanStack Start 参考模板](https://github.com/luozhouyang/fastcart/tree/main/templates/storefront-tanstack)

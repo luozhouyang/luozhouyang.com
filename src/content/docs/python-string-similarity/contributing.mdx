@@ -1,0 +1,97 @@
+---
+title: 贡献指南
+description: 配置 Rust 和 Python 开发环境、运行检查并遵循发布流程。
+sidebar:
+  order: 5
+---
+
+欢迎各种形式的贡献：缺陷报告、算法修正、文档改进和拉取请求。请先查看 [issue 跟踪器](https://github.com/luozhouyang/python-string-similarity/issues)，了解已经报告或请求的事项。
+
+## 开发环境配置
+
+你需要 Python 3.10 或更新版本、Rust 1.85 或更新版本，以及一个 C 编译器。
+
+### 1. 克隆仓库并创建虚拟环境
+
+```bash
+git clone https://github.com/luozhouyang/python-string-similarity.git
+cd python-string-similarity
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+### 2. 安装构建和测试工具
+
+```bash
+python -m pip install -U pip
+pip install maturin pytest "black==26.10.1" "ruff==0.17.3"
+```
+
+### 3. 构建并安装扩展
+
+```bash
+maturin develop --release
+```
+
+`maturin develop` 会构建 Rust 扩展并将其安装到当前激活的虚拟环境中。与调试构建相比，release 配置更接近发布的 wheel。另一种方式是使用 `pip install -e .`，它也会通过 maturin 后端构建可编辑安装。
+
+## 运行测试
+
+```bash
+cargo test --workspace
+pytest
+```
+
+Rust 单元测试位于 `crates/strsimpy-core/src` 中各自实现旁边。Python 集成测试位于 `tests/`。提交拉取请求前请先运行这两类测试。
+
+## 格式化与 lint
+
+| 任务 | 命令 |
+| --- | --- |
+| 格式化 Rust 代码 | `cargo fmt --all` |
+| 检查 Rust 格式 | `cargo fmt --all -- --check` |
+| lint Rust 代码 | `cargo clippy --workspace --all-targets -- -D warnings` |
+| 格式化 Python 代码 | `black python tests` |
+| 检查 Python 格式 | `black --check python tests` |
+| 检查 `__all__` 顺序 | `ruff check --select RUF022 python tests` |
+| 构建文档站点 | `cd docs && pnpm run build` |
+| 检查文档站点 | `cd docs && pnpm run check:docs` |
+| lint 文档站点 | `cd docs && pnpm run lint:docs` |
+
+Black 在 `pyproject.toml` 中配置为 88 列行宽。Ruff 的 `RUF022` 规则会检查 `__all__` 列表是否已排序。CI 会运行格式和排序检查，以及 Rust 和 Python 测试套件。
+
+<Aside type="caution" title="在 CI 中 Clippy 警告会被视为错误">
+`-D warnings` 标志会把每一条 Clippy 警告都变成失败。请在本地修复警告，不要依赖 CI 来报告它们。
+</Aside>
+
+## 提交改动
+
+- 当公开 API 发生变化时，为算法行为添加 Rust 单元测试，并添加 Python 测试。
+- 保持公开的 Python API 和历史导入路径稳定。
+- 当发布对用户可见时，在 `README.md`、`docs/src/content/docs/` 下相关文档页面以及文档变更日志中记录面向用户的行为变化和限制。
+- 提交拉取请求前，请运行上面的测试、格式化和 lint 命令。
+- 对于具有有意语义选择的算法，请在测试或文档中说明预期结果。
+
+## 发布流程
+
+1. 更新根 `Cargo.toml` 中的 `workspace.package.version`，并刷新 `Cargo.lock`。
+2. 更新 `README.md`、`docs/src/content/docs/reference/changelog.mdx` 以及任何受影响的文档中的变更日志。
+3. 运行完整的检查套件，并可选地在本地构建产物：
+
+   ```bash
+   maturin build --release --out dist
+   maturin sdist --out dist
+   ```
+
+4. 提交发布并创建 GitHub Release。`release: created` 事件会触发 `.github/workflows/python-publish.yml`；该工作流也支持手动触发。
+5. 该工作流会为 x86_64 和 aarch64 构建 Linux manylinux 与 musllinux wheel，为 x86_64 和 arm64 构建 macOS wheel，构建 Windows x64 wheel 以及源码分发包。随后通过 OIDC Trusted Publishing 将它们发布到 PyPI，因此仓库中不存储任何 PyPI token。
+
+## 报告问题
+
+请在 [github.com/luozhouyang/python-string-similarity/issues](https://github.com/luozhouyang/python-string-similarity/issues) 提交 issue。请包含：
+
+- `strsimpy` 版本，可通过 `python -c "import strsimpy; print(strsimpy.__version__)"` 获取。
+- 你的 Python 版本、操作系统和 CPU 架构。
+- 最小可复现示例，以及实际输出与预期输出。
+
+对于算法语义问题，请提及你用于对照的参考实现或定义，以便判断该行为是缺陷还是已记录的差异。

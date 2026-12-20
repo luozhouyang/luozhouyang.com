@@ -1,0 +1,87 @@
+---
+title: 选择算法
+description: 面向 strsimpy 0.5.0 的任务优先决策表，比较归一化、原始、度量与非度量方法。
+sidebar:
+  order: 2
+---
+
+本指南将常见任务映射到 `strsimpy` 0.5.0 中的度量。决策表从任务出发；下方的说明解释了各列以及容易忽略的权衡。
+
+## 两个关键维度
+
+**归一化还是原始。** 归一化度量注册在 `NormalizedStringDistance` 或 `NormalizedStringSimilarity` 下，设计为返回 `[0.0, 1.0]` 范围内的值。原始度量返回取决于算法的值：编辑计数、集合差异或对齐分数。有两个例外值得记住：
+
+- `MLIPNS` 是归一化的，但结果是二元的：它只返回 `0.0` 或 `1.0`。
+- `NormalizedCompressionDistance` 名称中包含 "normalized"，但它并不是 `NormalizedStringDistance`；其值不保证落在 `[0, 1]` 内。
+
+**度量还是非度量。** 度量距离是非负的、仅在相同输入时为零、对称，并满足三角不等式 `d(x, y) <= d(x, z) + d(z, y)`。只有距离才可能是度量；像 Jaccard 这样的相似度通过 `1 - similarity` 转换为度量距离。`MetricStringDistance` ABC 标记的是其**距离**满足度量性质的度量。这一性质对于最近邻索引、剪枝和阈值搜索很重要。
+
+## 决策表
+
+| 任务 | 度量 | 输出 | 归一化？ | 度量？ | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| 拼写纠错、短名称 | [`JaroWinkler`](/python-string-similarity/algorithms/sequence-similarity/)、[`NormalizedLevenshtein`](/python-string-similarity/algorithms/edit-distance/)、[`Damerau`](/python-string-similarity/algorithms/edit-distance/)、[`StrCmp95`](/python-string-similarity/algorithms/edit-distance/) | 相似度和距离 | 是 | 仅 Damerau | Jaro-Winkler 和 Strcmp95 面向短字符串设计；Damerau 还能处理相邻换位。 |
+| 原始编辑计数 | [`Levenshtein`](/python-string-similarity/algorithms/edit-distance/)、[`Damerau`](/python-string-similarity/algorithms/edit-distance/)、[`OptimalStringAlignment`](/python-string-similarity/algorithms/edit-distance/)、[`LongestCommonSubsequence`](/python-string-similarity/algorithms/edit-distance/) | 距离；OSA 还提供 `alignment()` | 否 | 仅 Levenshtein 和 Damerau | 默认使用 Levenshtein；当交换算作一次编辑时使用 Damerau；当只允许插入和删除时使用 LCS。 |
+| 归一化相似度 | [`NormalizedLevenshtein`](/python-string-similarity/algorithms/edit-distance/)、[`JaroWinkler`](/python-string-similarity/algorithms/sequence-similarity/)、[`MetricLCS`](/python-string-similarity/algorithms/sequence-similarity/)、[`RatcliffObershelp`](/python-string-similarity/algorithms/sequence-similarity/)、[`NGram`](/python-string-similarity/algorithms/shingle-based/)、[`MLIPNS`](/python-string-similarity/algorithms/edit-distance/)、[`StrCmp95`](/python-string-similarity/algorithms/edit-distance/) | 距离、相似度或两者兼有 | 是 | 仅 MetricLCS | `NGram` 和 `MetricLCS` 只提供 `distance()`；MLIPNS 是二元启发式方法。 |
+| 集合或 profile 相似度 | [`QGram`](/python-string-similarity/algorithms/shingle-based/)、[`Cosine`](/python-string-similarity/algorithms/shingle-based/)、[`Jaccard`](/python-string-similarity/algorithms/shingle-based/)、[`SorensenDice`](/python-string-similarity/algorithms/shingle-based/)、[`OverlapCoefficient`](/python-string-similarity/algorithms/shingle-based/)、[`Tversky`](/python-string-similarity/algorithms/shingle-based/)、[`Tanimoto`](/python-string-similarity/algorithms/shingle-based/) | QGram 提供距离；其余提供相似度和距离 | QGram 否；其余是 | Jaccard 和 Tanimoto | QGram 和 Cosine 保留 shingle 计数；其余使用集合。当 `alpha != beta` 时 Tversky 不对称。 |
+| token 或句子 | [`MongeElkan`](/python-string-similarity/algorithms/token-based/)、[`Bag`](/python-string-similarity/algorithms/token-based/) | Monge-Elkan 相似度和距离；Bag 距离 | Monge-Elkan 是；Bag 否 | 仅 Bag | Monge-Elkan 比较以空白分隔的 token；Bag 比较字符多重集并忽略顺序。 |
+| 序列对齐 | [`NeedlemanWunsch`](/python-string-similarity/algorithms/alignment/)、[`SmithWaterman`](/python-string-similarity/algorithms/alignment/)、[`Gotoh`](/python-string-similarity/algorithms/alignment/) | 原始分数和对齐路径 | 否 | 否 | 全局、局部和仿射空位对齐。分数可能为负，且不能跨评分参数比较。 |
+| 基于压缩 | [`NormalizedCompressionDistance`](/python-string-similarity/algorithms/compression/) | 距离 | 否，尽管名称如此 | 否 | 仅提供 RLE 压缩器。值取决于压缩器，且相同输入不保证得分为 0。 |
+| Diff 或 Gestalt 匹配 | [`RatcliffObershelp`](/python-string-similarity/algorithms/sequence-similarity/) | 相似度和距离 | 是 | 否 | 这是 `difflib.SequenceMatcher.ratio()` 背后的公式；平局处理可能使其不对称。 |
+| 实验性、面向人类 | [`SIFT4`](/python-string-similarity/algorithms/experimental/) | 整数距离 | 否 | 否 | 启发式方法；接受 `maxoffset` 以及包含分词器和求值器的选项字典。 |
+
+<Aside type="caution" title="有名字的分数不是校准过的概率">
+归一化相似度便于排序，但 Jaro-Winkler 的 `0.8` 与 Jaccard 或 Monge-Elkan 的 `0.8` 含义并不相同。除非应用定义了校准方法，否则不要在一个排序列表中混合不同尺度。
+</Aside>
+
+## 选择真正的度量
+
+如果你需要三角不等式来支持索引、剪枝或阈值搜索，请从注册为 `MetricStringDistance` 的度量开始：
+
+- `Levenshtein` 和 `Damerau` 用于原始编辑距离。
+- `MetricLCS` 用于基于最长公共子序列的归一化距离。
+- `Jaccard` 和 `Tanimoto` 用于基于集合的 shingle 距离。它们的相似度在 `[0, 1]` 内；度量是距离 `1 - similarity`。
+- `Bag` 用于一种廉价的字符多重集度量。
+
+`OptimalStringAlignment`、`LongestCommonSubsequence`、`WeightedLevenshtein`、`NormalizedLevenshtein`、`JaroWinkler`、`StrCmp95`、`NGram`、`QGram`、`Cosine`、`SorensenDice`、`OverlapCoefficient`、`Tversky`、`RatcliffObershelp`、`MongeElkan` 和 `MLIPNS` 不是度量距离。
+
+## 选择对称分数
+
+大多数度量是对称的，但有三项需要注意：
+
+- 当 `alpha != beta` 时 `Tversky` 不对称。第一个字符串多出的 shingle 按 `alpha` 加权，第二个字符串的按 `beta` 加权。
+- `MongeElkan` 默认对第一个参数的 token 取平均。使用 `MongeElkan(symmetric=True)` 可对两个方向取平均。
+- `RatcliffObershelp` 使用 `difflib` 风格的平局处理，因此重复模式在交换两个参数时可能产生不同的值。
+
+如果参数顺序不得影响结果，请使用对称选项或选择构造上就对称的度量。
+
+## 低开销候选生成
+
+比较许多字符串对时，在计算昂贵的度量之前先计算一个廉价的下界：
+
+- 绝对长度差是 Levenshtein 距离的下界。
+- `Bag` 距离是一种廉价的度量下界，可作为编辑距离的过滤器。
+- `QGram` 距离是 Levenshtein 距离的下界，一旦 profile 已存在，其成本为 `O(m + n)`。
+- Shingle profile 可以为每个字符串只构建一次并重复比较。使用 `QGram.distance_profile()` 或 `Cosine.similarity_profiles()`；参见[性能](/python-string-similarity/guides/performance/)。
+
+## 一个最小示例
+
+```python
+from strsimpy import JaroWinkler, Levenshtein
+
+print(JaroWinkler().similarity("MARTHA", "MARHTA"))
+print(Levenshtein().distance("kitten", "sitting"))
+```
+
+```text
+0.9611111111111111
+3
+```
+
+第一个值是归一化相似度；第二个是原始编辑计数。下一步取决于应用如何使用这个数字：对候选排序、应用固定阈值，还是解释编辑操作。
+
+## 后续步骤
+
+- [语义与差异](/python-string-similarity/guides/compatibility/)解释了与其他库不同的集合、对齐、压缩和 token 定义。
+- [性能](/python-string-similarity/guides/performance/)给出各族系的复杂度和内存，以及 profile 复用和 Unicode 细节。
+- [API 参考](/python-string-similarity/reference/api/)包含每个类的构造函数、返回类型、ABC 注册和 pickle 行为。

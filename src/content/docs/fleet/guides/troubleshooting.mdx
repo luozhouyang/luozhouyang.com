@@ -1,0 +1,119 @@
+---
+title: 故障排查
+description: 诊断身份验证、授权、注册、连接、机器离线以及 Git 故障。
+sidebar:
+  order: 7
+---
+
+大多数 Fleet 故障都会以稳定的错误码和简短消息出现。先从错误码入手，然后检查产生该错误的角色：用户身份验证和授权发生在管理端，而工作区、提供程序和 Git 故障通常发生在守护进程。
+
+## 目标
+
+将失败的命令、HTTP 状态或守护进程日志行转化为具体原因和修复方法，然后确认原始操作成功。
+
+## 前提条件
+
+- 能够访问管理端 URL 以及失败客户端使用的令牌。
+- 机器上的守护进程配置和日志。
+- 能够在管理端主机和机器主机上运行 `fleet`。
+
+## 步骤
+
+<Steps>
+  <Step title="捕获故障">
+    记录操作、HTTP 状态和 `code` 字段。REST 错误在所有地方都使用相同的信封：
+
+    ```json
+    { "code": "machine_offline", "message": "machine ws_01 is offline" }
+    ```
+
+    对于 CLI 故障，使用 `--json` 重新运行以查看原始响应。对于守护进程故障，读取最近的日志行。
+  </Step>
+
+  <Step title="检查两个角色">
+    ```bash
+    fleet status
+    fleet doctor
+    fleet admin health
+    fleet daemon status
+    fleet daemon identity show
+    ```
+
+    `fleet status` 区分已停止和已降级的角色。`fleet doctor` 报告 `WARN` 和 `FAIL` 发现项及修复提示，并在出现 `FAIL` 时以 `1` 退出。
+  </Step>
+
+  <Step title="匹配错误码">
+    使用下表。修复原因，重新运行原始操作；如果故障涉及写入，请检查 `fleet admin audit`。
+  </Step>
+</Steps>
+
+## 错误表
+
+| 症状 | 原因 | 修复 |
+| --- | --- | --- |
+| `401 unauthorized` 或 "missing or invalid bearer token" | 令牌错误、令牌已轮换，或在 REST 上使用了机器令牌 | REST 和 CLI 调用使用 `fla_...` 或 `flu_...`；`flm_...` 仅对 `/ws/machine` 有效。 |
+| `403 forbidden` 且提示 "read-only access" | 用户是 `viewer` | 以 `member` 或 `admin` 身份执行操作，或更改角色。 |
+| `403 forbidden` 且提示 "Git write operations are disabled" | `git.allow_writes = false` | 在管理端和守护进程配置中启用写入，然后重启两个角色。 |
+| `403 forbidden` 且提示 "missing or invalid git write token" | 已配置 `git.write_token` 且请求缺少它 | 在设置中设置令牌，或在 REST 调用中发送 `X-Fleet-Git-Token`。 |
+| `404 not_found` | ID 错误，或资源属于另一个组织 | 再次列出该资源，并使用调用方组织中的 ID。 |
+| 删除工作区时出现 `409 conflict` | 活动会话仍在使用该工作区 | 关闭会话，然后删除工作区。 |
+| Git 检出或提交时出现 `409 conflict` | 工作树冲突、合并状态或冲突的本地更改 | 在 shell 中解决冲突，然后重试。 |
+| `409 conflict` 且提示 "nothing to commit" | 索引为空 | 提交前先暂存文件。 |
+| `400 invalid_request` 且提示 "commit message must not be empty" | 提交信息为空或仅含空白 | 输入非空消息。 |
+| `503 machine_offline` | 守护进程没有到管理端的活动 WebSocket 连接 | 启动守护进程、检查其日志，并验证隧道或网络路径。 |
+| `machine_not_paired` | `<key_file>.token` 不存在 | 再次运行 `fleet daemon pair` 或 `fleet daemon setup`。 |
+| `machine_token_required` | 升级请求未携带机器令牌 | 重新配对该机器；不要配置共享令牌。 |
+| `pairing_code_invalid` | 代码已使用、已过期、尝试次数过多，或为另一个组织创建 | 在机器所属组织中创建新代码。 |
+| `machine_key_mismatch` | 密钥已更改，但没有由先前密钥签名的证明 | 恢复旧密钥并运行 `fleet daemon rotate-key`，或吊销后重新注册。 |
+| `machine_org_mismatch` | 配对代码属于不同的组织 | 使用应拥有该机器的组织创建代码。 |
+| 守护进程日志显示 "machine revoked" | 管理员删除了该机器 | 运行 `fleet admin machines unrevoke <id>`，然后再次配对该机器。 |
+| 守护进程在 Cloudflare Access 后面超时 | Access 覆盖整个主机名，包括 `/ws/machine`，而守护进程不发送 Access 服务令牌请求头 | 将守护进程保持在回环、LAN 或 Tailscale 上，或为 `/ws/machine` 添加绕过策略。CLI 不会创建该绕过策略。 |
+| `storage_meta` 角色不匹配 | 管理端和守护进程指向同一个数据库或路径互换 | 为 `fleet-admin` 使用管理端数据库，为 `fleet-daemon` 使用守护进程数据库。 |
+| 地址已被占用 | 另一个进程占用了 `8787`（管理端）或 `18080`（守护进程） | 停止冲突进程，或更改绑定端口或守护进程端口。 |
+| 权限被拒绝或出现 `0600` 警告 | 密钥或令牌文件可被其他用户读取，或数据目录权限过于开放 | 对密钥和令牌文件使用 `0600`，对数据目录使用 `0700`。 |
+| `fleet doctor` 报告 `FAIL` | 配置、路径、端口、权限或数据库角色问题 | 应用打印的修复提示，然后重新运行 `fleet doctor`。 |
+| WebSocket 升级被阻止 | 代理、防火墙或网络丢弃 `Upgrade` | 允许 WebSocket 升级，或使用 `wss://` 隧道或 Tailscale 路径。 |
+| `path_denied` 或 `file_too_large` | 路径超出工作区，或单次读取超过 `workspace.max_file_bytes` | 在根目录内读取；对大文件使用带 `Range` 的 `/files/raw`，而不是调高限制。 |
+| `/files/raw` 返回 `416` | 范围起点位于或超出文件末尾 | 从错误中读取 `Content-Range`，或调用 `/files` 获取 JSON 视图。 |
+| `binary_file` | 查看器尝试将二进制文件渲染为文本 | 改用本地工具打开。 |
+| `provider_unavailable` | 机器上缺少智能体 CLI | 安装它并检查 `fleet daemon providers`。 |
+| `not_a_repository` | 工作区根目录不是 Git 仓库 | 注册仓库根目录，然后重新加载工作区。 |
+| `timeout` 或 `protocol_error` | 守护进程缓慢、无响应，或运行不兼容的版本 | 检查机器负载和日志；同时升级 `fleet-admin` 和 `fleet-daemon`。 |
+| CLI 找不到角色二进制文件 | 服务器二进制文件不在 `PATH` 中，也不在 `fleet` 旁边 | 传入 `--bin /path/to/fleet-admin` 或设置对应的 `FLEET_*_BIN`。 |
+
+## 身份验证与授权
+
+`401` 表示无法识别调用方；`403` 表示已识别调用方，但角色或写入令牌权限不足。确认你使用的令牌类型：用户令牌和管理端令牌用于验证 REST 调用，而机器令牌仅用于验证反向 WebSocket。跨组织对象会返回 `404` 而不是 `403`，以避免泄露其存在。请参阅[用户与角色](/fleet/guides/users-and-roles/)。
+
+## 注册与机器身份
+
+配对代码一次性使用，默认 10 分钟后过期，并允许五次失败尝试。有效的机器密钥可证明身份，但新密钥需要由先前密钥签名的轮换证明。如果密钥丢失，则无法在线恢复：吊销该机器，然后注册一个替代机器。请参阅[注册机器](/fleet/guides/enroll-a-machine/)和[注册](/fleet/how-it-works/enrollment/)。
+
+## 连接性
+
+机器可能存在于数据库中但仍不可达。活动套接字注册表才是权威依据，这就是为什么请求会快速失败并返回 `machine_offline`，而不是等待超时。检查守护进程、其配置的 `connection.server_url`，以及任何隧道或 Access 策略。请参阅[反向连接](/fleet/how-it-works/connection/)和[远程访问](/fleet/guides/remote-access/)。
+
+## 验证
+
+重新运行失败的命令。当该命令返回成功且以下命令：
+
+```bash
+fleet status
+fleet doctor
+```
+
+报告 fleet 健康且没有 `FAIL` 时，即确认修复有效。如果故障涉及写入，请检查 `fleet admin audit --limit 20`，查看解释该策略的拒绝记录。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="错误参考" icon="ph:warning-circle" href="/fleet/reference/errors/">
+    查阅所有 API、RPC、配对和 CLI 错误码。
+  </Card>
+  <Card title="运维" icon="ph:wrench" href="/fleet/guides/operations/">
+    当某个角色无法启动时，检查日志、服务和备份。
+  </Card>
+  <Card title="CLI 参考" icon="ph:terminal-window" href="/fleet/reference/cli/">
+    检查确切的命令、标志和退出码。
+  </Card>
+</CardGrid>

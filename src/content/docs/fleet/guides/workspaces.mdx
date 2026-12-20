@@ -1,0 +1,112 @@
+---
+title: 工作区
+description: 在机器上注册仓库根目录、浏览和搜索文件，以及在不删除内容的情况下移除工作区。
+sidebar:
+  order: 2
+---
+
+工作区是机器上允许 Fleet 暴露的目录。浏览器和会话通过工作区 ID 加相对路径来访问文件，因此管理端永远不需要机器的绝对路径。
+
+## 目标
+
+注册一个仓库根目录，确认其文件树和文件可读，并在不再需要时安全地移除该注册。
+
+## 前提条件
+
+- 一台已配对且在线的机器。
+- 该机器上存在且守护进程用户可读的目录。
+- 用于添加和移除工作区的 `admin` 或 `member` 用户。`viewer` 可以浏览，但不能更改任何内容。
+- 可选：如果希望 Git 面板可用，需要一个 Git 仓库根目录。
+
+## 步骤
+
+<Steps>
+  <Step title="查找机器 ID">
+    ```bash
+    fleet --admin-url http://127.0.0.1:8787 \
+      --admin-token "$FLEET_ADMIN_TOKEN" \
+      admin machines list
+    ```
+
+    使用 `id` 列，而不是机器名称。一个工作区始终归属于一台机器。
+  </Step>
+
+  <Step title="注册根目录">
+    在 Web UI 中打开该机器并选择 **Add workspace**，然后输入根路径和可选的显示名称。
+
+    或使用 CLI：
+
+    ```bash
+    fleet admin workspaces add \
+      --machine <machine-id> \
+      --root /path/to/repo \
+      --name demo
+    ```
+
+    该路径位于机器上，而不是管理端主机上。它必须是一个已存在的目录。如果守护进程设置了 `workspace.allowed_roots`，根目录还必须位于这些目录之一之下。
+  </Step>
+
+  <Step title="确认注册">
+    ```bash
+    fleet admin workspaces list --machine <machine-id>
+    fleet admin workspaces get <workspace-id>
+    ```
+
+    响应包含 `root_path`、`machine_id` 和 `is_git_repository`。仅当最后一个字段为 true 时，Git 功能才可用。
+  </Step>
+
+  <Step title="浏览和搜索">
+    在 UI 中打开该工作区。文件树采用懒加载，并在展开目录时分页。使用搜索框查找路径或内容，并打开文件进行阅读。
+
+    文件通过工作区 ID 加相对路径读取。守护进程会拒绝超出根目录的路径，包括符号链接和路径遍历尝试，并默认将单次文件读取上限设为 2 MiB。当预览被截断或文件为二进制时，预览和编辑器会提供 **Download** 操作，从 `/files/raw` 获取完整文件，而不是使用有大小上限的 JSON 读取。背后的 REST 端点包括 `GET /api/v1/workspaces/{id}/tree`、`/files`、`/files/raw` 和 `/search`。
+  </Step>
+
+  <Step title="移除注册">
+    ```bash
+    fleet admin workspaces remove <workspace-id> --yes
+    ```
+
+    移除操作会从 Fleet 和机器上注销该工作区；它不会删除目录或其文件。如果有活动会话仍在使用该工作区，请求会返回 `409 conflict`。请先关闭该会话。
+  </Step>
+</Steps>
+
+<Aside type="note" title="工作区既不是主机也不是会话">
+  一台机器可以承载多个工作区，一个工作区可以承载多个会话。删除工作区不会删除其会话或文件，但会移除它们所指向的路径。
+</Aside>
+
+## 验证
+
+- `fleet admin workspaces list` 在预期机器下包含新的 ID。
+- UI 文件树可以打开根目录及嵌套目录。
+- 读取文件返回内容，而不是路径越界错误。
+- 搜索返回一个已知文件名。
+- 对于仓库根目录，`is_git_repository` 为 `true`。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| `404 not_found` | 工作区 ID 错误，或该资源属于另一个组织 | 再次列出工作区，并使用自己组织中的 ID。 |
+| `400 invalid_request` | 根目录不存在、不是目录，或位于 `allowed_roots` 之外 | 使用一个已存在的绝对目录；调整守护进程上的 `workspace.allowed_roots`。 |
+| `403 forbidden` | 用户是 `viewer` | 写入时使用 `admin` 或 `member` 用户。 |
+| 移除时出现 `409 conflict` | 活动会话仍引用该工作区 | 关闭会话，然后移除工作区。 |
+| 文件读取被拒绝 | 路径通过 `..` 或符号链接超出根目录 | 使用已注册根目录内的路径访问文件。 |
+| 文件被截断 | JSON 编辑器读取受 `workspace.max_file_bytes`（默认 2 MiB）限制 | 使用 `GET /files/raw` 和 HTTP `Range` 下载或分页读取；仅为编辑器读取调高该限制。 |
+| 文件树显示为空 | 目录内容被忽略或根目录错误 | 检查根目录和 `workspace.default_ignores`；通过懒加载展开。 |
+| `503 machine_offline` | 所属守护进程未连接 | 启动守护进程并重试。 |
+
+关于确切字段，请参阅[配置](/fleet/reference/configuration/)和[工作区与文件 API](/fleet/reference/api/workspaces-and-files/)。关于命令标志和错误码，请参阅 [CLI](/fleet/reference/cli/) 和[错误](/fleet/reference/errors/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="启动会话" icon="ph:chat-circle-dots" href="/fleet/guides/sessions/">
+    将智能体绑定到工作区并发送第一条提示词。
+  </Card>
+  <Card title="查看 Git 更改" icon="ph:git-branch" href="/fleet/guides/git/">
+    在工作区内暂存、提交和切换分支。
+  </Card>
+  <Card title="核心概念" icon="ph:book-open" href="/fleet/concepts/">
+    回顾机器、工作区和会话之间的关系。
+  </Card>
+</CardGrid>

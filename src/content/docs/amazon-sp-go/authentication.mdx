@@ -1,0 +1,97 @@
+---
+title: 认证
+description: amazon-sp-go 如何处理 Login with Amazon 令牌、AWS STS AssumeRole 与 SigV4 请求签名。
+sidebar:
+  order: 2
+---
+
+SP-API 请求需要一个 LWA 访问令牌（`x-amz-access-token`）以及对请求（包括访问令牌）的 AWS
+Signature Version 4 签名。SDK 会自动处理这两者。
+
+## 请求流程
+
+对于每个 API 请求，共享的 `spapi.Transport` 会：
+
+1. 获取或复用 LWA 访问令牌。
+2. 直接使用配置的 AWS 凭证，或在设置了 `RoleARN` 时调用 STS `AssumeRole`
+   获取临时凭证。
+3. 克隆请求，设置 `X-Amz-Access-Token`、默认 `User-Agent`
+   （`amazon-sp-go/1.0.0`），并在缺失时设置默认的 `Accept: application/json`。
+4. 在配置区域对应的签名区域中，为服务 `execute-api` 使用 SigV4
+   对请求签名，覆盖 `host`、`x-amz-date`、
+   `x-amz-access-token`、`x-amz-security-token` 以及 `content-type`（如存在）。
+5. 通过配置的 HTTP 客户端发送请求。
+
+该传输层实现了生成客户端的 `HttpRequestDoer` 接口，因此
+可以通过 `api/<package>.WithHTTPClient(transport)` 传递给独立的生成客户端。
+
+## Login with Amazon (LWA)
+
+LWA 凭证使用 `ClientID`、`ClientSecret`，以及以下两种方式之一：
+
+- **Refresh-token 流程** — 设置 `RefreshToken`：
+  `grant_type=refresh_token`。
+- **Grantless 流程** — 留空 `RefreshToken` 并设置 `Scopes`：
+  `grant_type=client_credentials`，作用域在单个令牌请求中以空格连接。
+
+Notifications 等 grantless 操作可以省略 `RefreshToken` 并设置
+`Scopes`：
+
+```go
+client, err := spapi.NewClient(spapi.Config{
+	ClientID:        os.Getenv("SPAPI_CLIENT_ID"),
+	ClientSecret:    os.Getenv("SPAPI_CLIENT_SECRET"),
+	Scopes:          []string{"sellingpartnerapi::notifications"},
+	AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
+	SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+})
+```
+
+LWA 令牌端点默认为 `https://api.amazon.com/auth/o2/token`，
+可通过 `Config.TokenURL` 或 `WithTokenURL` 覆盖。认证请求使用
+30 秒超时。
+
+## AWS 凭证与 STS AssumeRole
+
+- 当 `RoleARN` 为空时，请求直接使用 `AccessKeyID`、
+  `SecretAccessKey` 和可选的 `SessionToken` 签名。
+- 当设置了 `RoleARN` 时，传输层会使用你的
+  `AccessKeyID` / `SecretAccessKey`（以及可选的 `SessionToken`）调用 AWS STS `AssumeRole`
+  获取卖家角色的临时签名凭证。它会发送 `RoleArn`、
+  `RoleSessionName`、`DurationSeconds=3600` 以及可选的 `ExternalId`。
+
+STS 默认为 `https://sts.amazonaws.com`，可通过
+`Config.STSEndpoint` 或 `WithSTSEndpoint` 覆盖。`RoleSessionName` 默认为
+`amazon-sp-go`。STS 签名使用 `us-east-1` 和 `sts` 服务。
+
+## 令牌与凭证缓存
+
+LWA 令牌和 STS 凭证会被缓存，并在过期前自动刷新：
+
+- LWA 令牌使用 2 分钟过期余量（当 TTL 不超过 8 分钟时使用 TTL 的四分之一）。
+  零 TTL 默认为一小时。
+- STS 凭证会在其 `Expiration` 前的 5 分钟过期余量内刷新（如果 STS
+  未提供过期时间，则在签发一小时后刷新）。
+- 令牌和凭证缓存由互斥锁保护，因此 `Transport`
+  可以安全地并发使用。
+
+## 区域与端点
+
+| 区域 | 常量 | 签名区域 | 生产端点 |
+| --- | --- | --- | --- |
+| 北美洲 | `spapi.RegionNA` | `us-east-1` | `https://sellingpartnerapi-na.amazon.com` |
+| 欧洲 | `spapi.RegionEU` | `eu-west-1` | `https://sellingpartnerapi-eu.amazon.com` |
+| 远东 | `spapi.RegionFE` | `us-west-2` | `https://sellingpartnerapi-fe.amazon.com` |
+
+空 `Region` 默认为 `RegionNA`；匹配不区分大小写并会去除首尾空白。设置
+`Sandbox: true`（或 `WithSandbox(true)`）可使用区域沙箱主机（`sandbox.<host>`）。
+
+`Config.EndpointOverride` / `WithEndpointOverride` 会为生成客户端替换计算出的 SP-API
+端点，适用于测试、本地 mock、代理或自定义 VPC 端点。LWA 和 STS 仍使用 `TokenURL` 和
+`STSEndpoint`。
+
+## 认证错误
+
+认证失败返回 `*spapi.AuthError`，它在可用时包装带有
+`Message`、`Status`、`Code` 和 `RequestID` 的 `*spapi.Error`。LWA 和 STS
+响应会从 `x-amzn-requestid` 或 `x-amz-request-id`（以及 STS XML `RequestId`）暴露请求 ID。

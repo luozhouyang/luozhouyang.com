@@ -1,0 +1,64 @@
+---
+title: 代码生成
+description: 根据 Etsy 官方 Open API v3 schema 重新生成 etsy-go 的类型化客户端。
+sidebar:
+  order: 5
+---
+
+SDK 根据 Etsy 官方 Open API v3 schema 生成。
+
+| 项目 | 值 |
+| --- | --- |
+| 规范 URL | [etsy.com/openapi/generated/oas/3.0.0.json](https://www.etsy.com/openapi/generated/oas/3.0.0.json) |
+| 规范版本 | OpenAPI 3.0.2 文档，`info.version` 为 3.0.0 |
+| 生成器 | `github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen` |
+| 默认生成器版本 | `v2.9.0`（`OAPI_CODEGEN_VERSION`） |
+| 配置 | `etsyapi/oapi-codegen.yaml` |
+| 生成输出 | `etsyapi/etsy.gen.go`（切勿手动编辑） |
+
+原始 OpenAPI JSON **不会提交**到仓库，也**不属于已发布的 Go 模块的一部分**。`scripts/generate.sh` 会将规范下载到临时目录，以 `embedded-spec: false` 运行 `oapi-codegen`，格式化生成的文件，然后删除临时 schema。
+
+## 重新生成
+
+在仓库根目录执行：
+
+```sh
+go generate ./etsyapi
+```
+
+或者直接运行脚本：
+
+```sh
+./scripts/generate.sh
+```
+
+在无网络访问的情况下，从本地 schema 副本重新生成：
+
+```sh
+ETSY_OPENAPI_SPEC_FILE=/path/to/3.0.0.json ./scripts/generate.sh
+```
+
+`scripts/generate.sh` 识别的环境变量：
+
+| 变量 | 用途 |
+| --- | --- |
+| `ETSY_OPENAPI_SPEC_URL` | 覆盖 schema 下载 URL。 |
+| `ETSY_OPENAPI_SPEC_FILE` | 使用本地 schema 文件而不下载。 |
+| `OAPI_CODEGEN_VERSION` | 固定 `oapi-codegen` 版本（默认 `v2.9.0`）。 |
+
+生成器 CLI 有意不作为应用程序依赖；`go.mod` 中只包含生成代码的运行时依赖（`github.com/oapi-codegen/runtime`）。
+
+## 生成的包
+
+`etsyapi` 包含根据完整官方 schema（全部 107 个操作）生成的类型化模型和 `ClientWithResponses`。`etsy.Client` 内嵌 `*etsyapi.ClientWithResponses`，因此所有生成的操作都可直接在根客户端上使用。
+
+由于 `oapi-codegen` 会生成请求体变体，接受 JSON 请求体的操作可能会暴露 `...WithBodyWithResponse` 和 `...WithFormdataBodyWithResponse` 方法。大多数操作都有直接接受生成的请求体类型的 `...WithResponse` 方法；对于 27 个上传或表单编码数据的操作，请求体变体才是可调用的方法。[生成的操作](/etsy-go/operations/)页面列出了每个操作推荐的方法。
+
+## 开发
+
+```sh
+go test ./...
+go vet ./...
+```
+
+测试使用 `net/http/httptest`，不会发起真实的 Etsy 网络请求。

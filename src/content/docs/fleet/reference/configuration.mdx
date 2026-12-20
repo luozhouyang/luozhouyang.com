@@ -1,0 +1,305 @@
+---
+title: 配置
+description: Fleet 的 TOML 键、环境变量、文件位置、优先级、身份文件与权限。
+sidebar:
+  order: 1
+---
+
+Fleet 从内置默认值、TOML 文件、环境变量和命令行标志读取配置。每一层都会覆盖它之前的那一层。
+
+## 优先级
+
+```text
+built-in defaults  <  TOML file  <  environment variables  <  CLI flags
+```
+
+- **默认值**在键缺失或文件不存在时生效。
+- **TOML** 是 `fleet-admin` 和 `fleet-daemon` 的服务配置，另外还有供 `fleet` 客户端使用的 `cli.toml`。
+- **环境变量**在进程启动时覆盖匹配的 TOML 键。
+- **CLI 标志**在当前调用中优先；除非某个 setup 或 config 命令明确说明，否则它们不会重写文件。
+
+## 文件位置
+
+| 角色 | 配置 | 状态与数据库 |
+| --- | --- | --- |
+| Admin | `~/.fleet/admin/config.toml` | `~/.fleet/admin/fleet-admin.db` |
+| 守护进程 | `~/.fleet/daemon/config.toml` | `~/.fleet/daemon/fleet-daemon.db` |
+| CLI | `~/.fleet/cli.toml` | - |
+
+`FLEET_CONFIG` 覆盖进程默认的 admin 和守护进程 TOML 路径。`FLEET_CLI_CONFIG` 覆盖 CLI 路径。原生服务以调用用户身份运行，并显式设置 `HOME`，因此 `~` 在启动时解析到同一目录。
+
+## Admin TOML
+
+除 `auth.admin_token` 外，所有键都是可选的；要让 admin API 接受 Bearer 令牌，必须提供该键。
+
+| 键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `server.host` | `127.0.0.1` | HTTP API 绑定接口。 |
+| `server.port` | `8787` | HTTP API 端口。 |
+| `server.public_url` | 未设置 | 可选的外部可见基础 URL。 |
+| `storage.database` | `~/.fleet/admin/fleet-admin.db` | SQLite 数据库路径。 |
+| `auth.admin_token` | 为空 | 必需的旧版 admin Bearer 令牌，通常为 `fla_...`。 |
+| `auth.pair_code_ttl_secs` | `600` | 配对码有效期（秒）。 |
+| `auth.pair_code_max_attempts` | `5` | 每个配对码允许的失败配对尝试次数。 |
+| `auth.user_token_ttl_days` | `30` | 新建或轮换的用户令牌的默认有效期（天）。`0` 表示用户令牌永不过期。高于 3650 天的单请求 API 覆盖值会被拒绝；配置的默认值按原样应用。 |
+| `auth.session_ttl_days` | `30` | 浏览器会话的绝对有效期（天）。必须在 `1` 到 `3650` 之间。 |
+| `auth.session_idle_ttl_days` | `7` | 浏览器会话的空闲有效期（天）。超过此时间未使用的会话会被撤销。必须至少为 `1`，且不大于 `auth.session_ttl_days`。 |
+| `auth.bootstrap_admin_emails` | `[]` | 允许创建首个 OAuth 账户的电子邮件地址。一旦存在任何用户，该配置将被忽略。 |
+| `auth.github.client_id` | 未设置 | GitHub OAuth 应用的客户端 ID。 |
+| `auth.github.client_secret` | 未设置 | GitHub OAuth 应用的客户端密钥。 |
+| `auth.google.client_id` | 未设置 | Google OAuth 客户端 ID。 |
+| `auth.google.client_secret` | 未设置 | Google OAuth 客户端密钥。 |
+| `retention.deleted_org_grace_days` | `30` | 软删除的组织在对应行被永久清除前保留的天数。`0` 会禁用清扫，使已删除的行保留在原处。上限为 `3650`。 |
+| `retention.purge_interval_secs` | `3600` | admin 扫描已超过宽限期的组织的频率。必须大于零。 |
+
+OAuth 回调基于 `server.public_url`（设置时）构造为 `/api/v1/auth/callback/{provider}`。该 URL 必须与在提供程序处注册的 URL 一致，因此会重写 `Host` 的反向代理需要配置 `public_url`。提供程序配置段若只包含两个凭据字段中的一个，会导致启动失败。
+| `machines.heartbeat_interval_ms` | `15000` | 预期的守护进程心跳间隔。 |
+| `machines.heartbeat_timeout_ms` | `45000` | 无心跳超过此时间后，机器被视为离线。 |
+| `machines.request_timeout_ms` | `30000` | 代理的守护进程请求超时时间。 |
+| `web.static_dir` | 未设置 | 要提供的已构建 Web UI 目录。 |
+| `git.allow_writes` | `true` | 启用暂存、取消暂存、提交和检出。 |
+| `git.write_token` | 未设置 | 可选的专用令牌，要求在 `x-fleet-git-token` 中提供。 |
+| `sessions.allow_full_access` | `false` | 允许组织所有者启用 `full-access` 会话模式。守护进程自身的标志仍然是必需的。 |
+| `metrics.enabled` | `true` | 启动专用的 Prometheus 指标监听器。 |
+| `metrics.host` | `127.0.0.1` | 指标监听器绑定接口。请保持在回环地址上。 |
+| `metrics.port` | `9101` | 指标监听器端口；启用时不能为零。 |
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 8787
+# public_url = "https://fleet.example.com"
+
+[storage]
+database = "~/.fleet/admin/fleet-admin.db"
+
+[auth]
+admin_token = "fla_..."
+pair_code_ttl_secs = 600
+pair_code_max_attempts = 5
+user_token_ttl_days = 30
+session_ttl_days = 30
+session_idle_ttl_days = 7
+bootstrap_admin_emails = ["ops@example.com"]
+
+[retention]
+deleted_org_grace_days = 30
+purge_interval_secs = 3600
+
+# [auth.github]
+# client_id = "..."
+# client_secret = "..."
+
+# [auth.google]
+# client_id = "..."
+# client_secret = "..."
+
+[machines]
+heartbeat_interval_ms = 15000
+heartbeat_timeout_ms = 45000
+request_timeout_ms = 30000
+
+[web]
+# static_dir = "/usr/local/share/fleet/web"
+
+[git]
+allow_writes = true
+# write_token = "..."
+
+[sessions]
+# Allow organization owners to opt into full access. The daemon must enable
+# its own full_access feature flag as well.
+allow_full_access = false
+
+[metrics]
+enabled = true
+host = "127.0.0.1"
+port = 9101
+```
+
+## 守护进程 TOML
+
+| 键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `machine.id` | 未设置 | 稳定的机器 ID，在首次注册时分配。 |
+| `machine.name` | 未设置 | 人类可读的机器名称。 |
+| `machine.key_file` | `~/.fleet/daemon/machine.key` | Ed25519 身份密钥路径。 |
+| `daemon.host` | `127.0.0.1` | 本地健康/指标绑定接口。 |
+| `daemon.port` | `18080` | 本地健康/指标端口。 |
+| `storage.database` | `~/.fleet/daemon/fleet-daemon.db` | SQLite 数据库路径。 |
+| `agent.default_provider` | `mock` | 会话未指定提供程序时使用的提供程序。 |
+| `agent.claude_bin` | `claude` | Claude Code 可执行文件。 |
+| `agent.codex_bin` | `codex` | Codex 可执行文件。 |
+| `agent.opencode_bin` | `opencode` | OpenCode 可执行文件。 |
+| `workspace.default_root` | 未设置 | 注册工作区时提供的默认根目录。 |
+| `workspace.max_file_bytes` | `2097152` | 单次读取或单个原始范围块返回的最大字节数。它限制每个响应，而不是分页原始下载的总大小。 |
+| `workspace.default_ignores` | `.git`, `node_modules`, `target`, `dist`, `.next`, `__pycache__`, `.venv` | 遍历时排除的目录名称。 |
+| `workspace.allowed_roots` | 为空 | 非空时，工作区必须位于这些根目录之下。 |
+| `connection.server_url` | 未设置 | admin WebSocket URL，通常为 `ws://host:8787/ws/machine`。 |
+| `connection.pairing_code` | 未设置 | 用于自动化配置的可选配对码。 |
+| `connection.heartbeat_interval_ms` | `15000` | 心跳间隔。 |
+| `connection.reconnect_max_ms` | `30000` | 最大重连退避时间。 |
+| `git.allow_writes` | `true` | 启用 Git 写入操作。 |
+| `git.write_token` | 未设置 | 可选的专用写入令牌。 |
+| `features.full_access` | `false` | 启用 `full-access` 会话模式。控制平面和组织策略也必须允许它。 |
+
+```toml
+[machine]
+# id = "machine_..."
+name = "My Laptop"
+key_file = "~/.fleet/daemon/machine.key"
+
+[daemon]
+host = "127.0.0.1"
+port = 18080
+
+[storage]
+database = "~/.fleet/daemon/fleet-daemon.db"
+
+[agent]
+default_provider = "mock"
+claude_bin = "claude"
+codex_bin = "codex"
+opencode_bin = "opencode"
+
+[workspace]
+# default_root = "~/Projects"
+max_file_bytes = 2097152
+default_ignores = [".git", "node_modules", "target", "dist", ".next", "__pycache__", ".venv"]
+# allowed_roots = ["~/Projects"]
+
+[connection]
+# server_url = "ws://127.0.0.1:8787/ws/machine"
+# pairing_code = "..."
+heartbeat_interval_ms = 15000
+reconnect_max_ms = 30000
+
+[git]
+allow_writes = true
+# write_token = "..."
+
+[features]
+# Enables the full-access session mode. Leave off unless the machine runs
+# agents in a trusted environment.
+full_access = false
+```
+
+守护进程没有单独的指标配置段：`/metrics` 与 `/health` 由同一个回环监听器（`daemon.host` 和 `daemon.port`）提供。
+
+## 智能体启动环境
+
+每个 `[agents.<id>.launch]` 条目都接受一个 `inherit_env` 列表，用于控制智能体进程可以从守护进程继承哪些变量：
+
+```toml
+[agents.claude-acp.launch]
+executable = "claude-agent-acp"
+inherit_env = ["PATH", "HOME", "TMPDIR", "LANG"]
+env = { ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}" }
+```
+
+- 省略 `inherit_env` 会保留历史行为：子进程继承守护进程的完整环境，并且 `env` / 会话变量会覆盖其中的条目。
+- 将其设置为列表时，子进程会从清空的环境启动，其中仅包含所列的父进程变量以及 `env` 和会话覆盖项。如需完全干净的环境，请使用 `inherit_env = []`。
+- 值绝不会按字面复制到定义中；`env` 支持在加载配置时解析的 `${VAR}` 引用。
+
+当可执行文件不是绝对路径，或智能体会启动辅助二进制文件（包括 `npx` / `uvx` 包装器）时，请包含 `PATH`。当 CLI 需要其现有登录状态时，请包含 `HOME` 以及任何特定于供应商的令牌变量。
+
+## CLI TOML
+
+客户端文件除 admin 令牌外不保存任何服务密钥。在共享环境中优先使用 `FLEET_ADMIN_TOKEN`。
+
+| 键 | 默认值 | 用途 |
+| --- | --- | --- |
+| `admin_url` | `http://127.0.0.1:8787` | Admin 基础 URL。 |
+| `token` | 未设置 | Admin Bearer 令牌。 |
+| `output` | `table` | `table` 或 `json`。 |
+| `public_url` | 未设置 | 由网络向导记录的公共 URL。 |
+| `admin_config` | `~/.fleet/admin/config.toml` | 由 setup 记录的 Admin TOML。 |
+| `daemon_config` | `~/.fleet/daemon/config.toml` | 由 setup 记录的守护进程 TOML。 |
+
+```toml
+admin_url = "http://127.0.0.1:8787"
+token = "fla_..."
+output = "table"
+# public_url = "https://fleet.example.com"
+# admin_config = "~/.fleet/admin/config.toml"
+# daemon_config = "~/.fleet/daemon/config.toml"
+```
+
+## 环境变量
+
+| 变量 | 适用对象 | 作用 |
+| --- | --- | --- |
+| `FLEET_CONFIG` | Admin、守护进程 | 覆盖默认 TOML 路径。 |
+| `FLEET_ADMIN_URL` | CLI | Admin 基础 URL。 |
+| `FLEET_ADMIN_TOKEN` | CLI、admin | Admin Bearer 令牌；覆盖 `auth.admin_token`。在为守护进程配对时，setup 也会使用 CLI 的值。 |
+| `FLEET_CLI_CONFIG` | CLI | CLI 配置路径。 |
+| `FLEET_DB` | Admin、守护进程 | 显式的 SQLite 数据库路径。 |
+| `FLEET_DATA_DIR` | Admin、守护进程 | 推导 `admin/` 或 `daemon/` 数据库和密钥路径。 |
+| `FLEET_MACHINE_NAME` | 守护进程 | 覆盖 `machine.name`。 |
+| `FLEET_SERVER_URL` | 守护进程 | 覆盖 `connection.server_url`。 |
+| `FLEET_PAIR_CODE` | 守护进程 | 覆盖 `connection.pairing_code`。 |
+| `FLEET_PAIR_CODE_TTL` | Admin | 覆盖 `auth.pair_code_ttl_secs`。 |
+| `FLEET_AUTH_USER_TOKEN_TTL_DAYS` | Admin | 覆盖 `auth.user_token_ttl_days`；格式错误的值会导致启动失败并给出清晰错误。 |
+| `FLEET_AUTH_SESSION_TTL_DAYS` | Admin | 覆盖 `auth.session_ttl_days`；格式错误的值会导致启动失败并给出清晰错误。 |
+| `FLEET_AUTH_SESSION_IDLE_TTL_DAYS` | Admin | 覆盖 `auth.session_idle_ttl_days`；格式错误的值会导致启动失败并给出清晰错误。 |
+| `FLEET_RETENTION_DELETED_ORG_GRACE_DAYS` | Admin | 覆盖 `retention.deleted_org_grace_days`。 |
+| `FLEET_RETENTION_PURGE_INTERVAL_SECS` | Admin | 覆盖 `retention.purge_interval_secs`。 |
+| `FLEET_BOOTSTRAP_ADMIN_EMAILS` | Admin | 用于 `auth.bootstrap_admin_emails` 的逗号分隔覆盖值。 |
+| `FLEET_GITHUB_CLIENT_ID` | Admin | 覆盖 `auth.github.client_id`。 |
+| `FLEET_GITHUB_CLIENT_SECRET` | Admin | 覆盖 `auth.github.client_secret`。 |
+| `FLEET_GOOGLE_CLIENT_ID` | Admin | 覆盖 `auth.google.client_id`。 |
+| `FLEET_GOOGLE_CLIENT_SECRET` | Admin | 覆盖 `auth.google.client_secret`。 |
+| `FLEET_BIND` | Admin、守护进程 | 以 `host:port` 形式覆盖监听器。 |
+| `FLEET_WEB_DIR` | Admin | 覆盖 `web.static_dir`。 |
+| `FLEET_GIT_WRITES` | Admin、守护进程 | 启用或禁用 Git 写入（`1`/`0`、`true`/`false`、`yes`/`no`、`on`/`off`）。 |
+| `FLEET_GIT_WRITE_TOKEN` | Admin、守护进程 | 覆盖 `git.write_token`。 |
+| `FLEET_FULL_ACCESS` | 守护进程 | 启用或禁用守护进程的 `full-access` 访问模式（`1`/`0`、`true`/`false`、`yes`/`no`、`on`/`off`）。 |
+| `FLEET_ALLOW_FULL_ACCESS` | Admin | 允许组织所有者启用 `full-access`；仍需守护进程标志和组织策略。 |
+| `FLEET_METRICS_ENABLED` | Admin | 启用或禁用指标监听器（`1`/`0`、`true`/`false`）。 |
+| `FLEET_METRICS_HOST` | Admin | 覆盖 `metrics.host`。 |
+| `FLEET_METRICS_PORT` | Admin | 覆盖 `metrics.port`。 |
+| `FLEET_ADMIN_BIN` | CLI | 进程命令使用的 Admin 服务器二进制文件。 |
+| `FLEET_DAEMON_BIN` | CLI | 进程命令使用的守护进程服务器二进制文件。 |
+| `FLEET_SECRETS_FILE` | CLI | 回退密钥文件，默认 `~/.fleet/secrets.toml`。 |
+| `CLOUDFLARE_API_TOKEN` | CLI | 用于 `fleet network connect` 的 Cloudflare 令牌。 |
+| `OPENCODE_SERVER_URL` | 守护进程 | 复用现有的 OpenCode 服务器。 |
+| `OPENCODE_SERVER_PASSWORD` | 守护进程 | 复用 OpenCode 服务器的密码。 |
+| `FLEET_GENERIC_BIN` | 守护进程 | 使用此可执行文件启用通用 PTY 提供程序。 |
+| `FLEET_GENERIC_ARGS` | 守护进程 | 通用提供程序的空格分隔参数。 |
+
+<Aside type="caution" title="数据库隔离">
+Admin 与守护进程的数据库必须解析为不同的文件。两者冲突时，`fleet doctor` 会报告 `FAIL`。请设置不同的 `storage.database` 值，或使用 `FLEET_DATA_DIR` 推导出分开的路径。
+</Aside>
+
+## 身份与密钥文件
+
+守护进程将机器身份存储在 `machine.key` 旁边：
+
+| 文件 | 内容 |
+| --- | --- |
+| `machine.key` | 用于响应身份验证挑战的 Ed25519 私钥。 |
+| `machine.key.id` | 未配置 ID 时从密钥推导出的稳定机器 ID。 |
+| `machine.key.token` | 配对后颁发的每台机器令牌，通常为 `flm_...`。 |
+| `machine.key.previous` | 先前的密钥，仅在密钥轮换握手成功前保留。 |
+
+机器令牌绝不会写入 TOML。它从令牌文件读取，并作为 Bearer 凭据在机器 WebSocket 上发送。
+
+## 权限
+
+- `machine.key`、`machine.key.token`、`cli.toml` 和密钥文件等私有文件以 `0600` 写入。
+- 私有 Fleet 目录以 `0700` 创建。
+- SQLite 数据库限制为 `0600`。
+- 安装器以 `0755` 写入二进制文件和看门狗脚本，以 `0644` 写入服务定义，以 `0600` 写入用户配置/令牌；Fleet 目录为 `0700`。
+- 服务定义归 root/SYSTEM 所有，但它们启动的进程以调用用户身份运行，且只写入 `~/.fleet` 下。
+
+如果密钥或令牌文件的权限比预期的私有模式更宽，`fleet doctor` 会发出标记。
+
+## 相关页面
+
+- [CLI](/fleet/reference/cli/) 了解读写这些文件的命令。
+- [工作原理](/fleet/how-it-works/) 了解系统概览。
+- [工作原理：连接](/fleet/how-it-works/connection/) 了解守护进程如何使用其身份和令牌。
+- [工作原理：注册](/fleet/how-it-works/enrollment/) 了解创建机器令牌的配对流程。
+- [工作原理：工作区](/fleet/how-it-works/workspace/) 了解根目录、忽略项和文件限制。
+- [工作原理：Git](/fleet/how-it-works/git/) 了解写入策略和审计。
+- [错误](/fleet/reference/errors/) 了解校验或权限失败时的情况。

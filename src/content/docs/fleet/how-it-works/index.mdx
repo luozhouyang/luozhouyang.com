@@ -1,0 +1,262 @@
+---
+title: 工作原理
+description: Fleet 架构端到端解析——两个进程、一条由机器主动发起的外连连接、两个数据库，以及二者之间的请求与事件路径。
+sidebar:
+  order: 3
+  group:
+    label: 工作原理
+---
+
+Fleet 由两个长期运行的进程和一小部分自有数据组成。`fleet-admin` 为浏览器和 REST API 提供服务，负责用户认证和请求路由。`fleet-daemon` 运行在每台机器上，持有文件系统和 agent 进程，并主动向外连接 admin。这种拆分让代码和 agent 执行留在你自己的机器上，同时为你提供一个控制平面。
+
+## 整体系统
+
+<pre class="mermaid">{`
+flowchart TB
+  subgraph Clients["客户端"]
+    B["浏览器 SPA"]
+    CLI["fleet CLI"]
+  end
+
+  subgraph Edge["可选远程路径"]
+    DNS["DNS 主机名"]
+    ACCESS["Cloudflare Access"]
+    TUNNEL["cloudflared 隧道"]
+    TAIL["Tailscale tailnet"]
+  end
+
+  subgraph Admin["fleet-admin · 控制平面"]
+    REST["REST API<br/>/api/v1"]
+    EVENTS["浏览器事件<br/>/api/v1/events"]
+    GATEWAY["机器网关<br/>/ws/machine"]
+    AUTH["认证与组织 ACL"]
+    REGISTRY["机器注册表<br/>活跃 socket 与缓存"]
+    PIPELINE["事件管道"]
+    BUS["事件总线"]
+  end
+
+  ADB[("Admin SQLite<br/>fleet-admin.db")]
+
+  subgraph Host["机器主机"]
+    subgraph Daemon["fleet-daemon · 工作进程"]
+      CLIENT["出站 WSS 客户端"]
+      ROUTER["RPC 路由器"]
+      RUNTIME["Agent 运行时"]
+      WORKSPACE["工作区服务"]
+      GIT["Git 服务"]
+      OUTBOX["持久 outbox"]
+    end
+    DDB[("Daemon SQLite<br/>fleet-daemon.db")]
+    FILES[("文件与 Git 仓库")]
+    AGENTS["Agent CLI<br/>claude, codex, opencode, PTY"]
+  end
+
+  B -->|"HTTPS / WSS"| DNS
+  DNS --> ACCESS --> TUNNEL
+  TUNNEL --> REST
+  TUNNEL --> EVENTS
+  B -->|"HTTPS / WSS"| TAIL
+  TAIL --> REST
+  TAIL --> EVENTS
+  B -->|"HTTPS + bearer"| REST
+  B -->|"WSS + token"| EVENTS
+  CLI -->|"HTTPS + bearer"| REST
+
+  REST --> AUTH
+  AUTH --> REGISTRY
+  REST -->|"RPC"| GATEWAY
+  GATEWAY <-->|"daemon 发起 WSS"| CLIENT
+  CLIENT -.->|"远程时"| TUNNEL
+  CLIENT <--> ROUTER
+  ROUTER --> RUNTIME
+  ROUTER --> WORKSPACE
+  ROUTER --> GIT
+  RUNTIME --> AGENTS
+  WORKSPACE --> FILES
+  GIT --> FILES
+  RUNTIME --> OUTBOX
+  RUNTIME --> DDB
+  WORKSPACE --> DDB
+  GIT --> DDB
+  OUTBOX --> DDB
+  CLIENT -->|"事件 + cursor"| GATEWAY
+  GATEWAY --> PIPELINE
+  PIPELINE -->|"events.ack"| GATEWAY
+  PIPELINE --> BUS
+  BUS --> EVENTS
+  REST --> ADB
+  REGISTRY --> ADB
+  PIPELINE --> ADB
+  EVENTS -->|"事件"| B
+`}</pre>
+
+admin 默认绑定 `127.0.0.1:8787`，在 `/api/v1` 下提供 REST，在 `/api/v1/events` 提供浏览器事件，在 `/ws/machine` 提供机器网关，并提供构建好的 SPA。daemon 唯一的监听器是其位于 `127.0.0.1:18080` 的健康检查端点；它向外发起机器连接并保持该连接打开。
+
+<Aside type="note" title="daemon 从不监听 admin 流量">
+`fleet-admin` 从不主动连接机器。它把所有 RPC 都沿 daemon 已经打开的 WebSocket 向下发送。daemon 没有面向 admin 的监听器，也没有需要暴露的入站端口，这正是它能在 NAT、企业防火墙或合上盖子的笔记本后面使用的原因。
+</Aside>
+
+## 端到端流程
+
+1. **浏览器经边缘访问。** 浏览器向 admin 请求 SPA。如果你公开 admin，请求可以经过 DNS、Cloudflare Access 和 `cloudflared` 隧道，也可以经过 Tailscale tailnet。admin 仍会检查浏览器的 bearer token；边缘并非授权层。参见[安全](/fleet/how-it-works/security/)和[部署](/fleet/how-it-works/deployment/)。
+2. **CLI 走 REST。** `fleet` CLI 使用 admin 或用户 bearer token 调用相同的 `/api/v1` 路由。它是 admin 的客户端，而不是第二个控制平面。`GET /api/v1/health` 是公开的；其他所有 REST 路由都需要 token。
+3. **daemon 发起出站 WSS。** 每个 daemon 使用其每机器 token（或在配对模式下使用配对码）向 `/ws/machine` 打开一条 WebSocket。握手会固定一把 Ed25519 密钥，随后 socket 保持打开。参见[连接](/fleet/how-it-works/connection/)和[注册与身份](/fleet/how-it-works/enrollment/)。
+4. **admin 通过同一 socket 发送 RPC。** 当你请求文件、Git diff 或 agent 操作时，admin 在注册表中找到活跃连接，并发送请求信封。daemon 将方法路由到其工作区、Git 或 agent 服务，并返回带关联 id 的响应。admin 自身从不读取仓库。
+5. **daemon 事件与 cursor。** daemon 在同一 socket 上发送事件。持久 agent 事件携带 `cursor`，即 daemon 的 outbox 行序号。只有 sequence 的帧是实时事件；带 cursor 的帧可重放。参见[事件](/fleet/how-it-works/events/)。
+6. **事件确认。** admin 应用持久事件后，会确认该 cursor：可以逐个确认，也可以在 daemon 声明 `ack_batch` 时以最多 512 个 sequence 为一批确认。daemon 推进其连续 cursor 并清理 outbox。乱序的确认会被保留，直到空缺被补齐，从而确保丢失的帧会被重放。
+7. **浏览器扇出。** admin 的事件管道在进程内总线上发布平台事件。浏览器使用一次性 ticket 认证 socket，因为浏览器无法在 WebSocket 升级时设置请求头；非浏览器客户端可以使用 `Authorization`。每个 socket 都按组织过滤，每 15 秒重新认证并发送 `platform.heartbeat`，每 25 秒 ping 一次，并在落后时收到 `platform.lagged`。事件类型包括 `agent.event`、`workspace.event`、`git.status.changed`、`machine.status`、`connection.state`、`platform.lagged` 和 `platform.heartbeat`。浏览器会在 socket 静默 45 秒后丢弃它，并在重连、落后、网络恢复或标签页变为可见时重新获取当前状态。
+8. **两个数据库中的自有数据。** admin 数据库位于 `~/.fleet/admin/fleet-admin.db`，保存组织、用户、机器、机器与组织的绑定、工作区元数据、会话元数据、实时事件 ticket、审计记录、配对码和撤销记录。daemon 数据库位于 `~/.fleet/daemon/fleet-daemon.db`，保存工作区、目录索引、会话、权威转录（轮次、消息、工具调用）、权限与问题、事件 outbox、cursor 和确认记录。
+   每个数据库都带有设置为 `admin` 或 `daemon` 的 `storage_meta.role`；以错误角色打开数据库会在任何修改前失败。参见[存储](/fleet/how-it-works/storage/)。
+
+### 浏览器读取路径
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant B as 浏览器 SPA
+  participant A as fleet-admin
+  participant R as 连接注册表
+  participant D as fleet-daemon
+  participant L as 本地服务
+
+  B->>A: GET /api/v1/workspaces/workspace_id/files<br/>Authorization: Bearer
+  A->>A: 认证并检查组织 ACL
+  A->>R: 查找该机器的活跃连接
+  alt 机器离线
+    R-->>A: 没有活跃 socket
+    A-->>B: 503 machine_offline
+  else 机器在线
+    R-->>A: 连接句柄
+    A->>D: 请求 workspace.file.read<br/>message_id
+    D->>L: 在工作区根目录内读取
+    L-->>D: 内容或 path_denied
+    D-->>A: 响应或错误<br/>相同的 message_id
+    A-->>B: JSON 响应
+  end
+`}</pre>
+
+浏览器读取是代理调用，而不是缓存镜像。admin 先授权工作区 id，检查所属机器是否在线，再转发 RPC。如果 daemon 返回 `path_denied`，admin 会原样转发该错误，而不会换一个路径重试。
+
+### Agent 事件路径
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant RT as Agent 运行时
+  participant DS as Daemon 存储
+  participant D as fleet-daemon
+  participant A as fleet-admin
+  participant BUS as 事件总线
+  participant B as 浏览器 SPA
+
+  RT->>DS: 提交投影与 outbox 行<br/>同一事务
+  RT->>D: 带 outbox cursor 的已处理事件
+  D->>A: 事件 agent.event<br/>sequence + cursor
+  A->>A: 校验会话所有权并按 event_id 去重
+  A->>A: 应用元数据投影
+  A->>BUS: 发布平台事件
+  BUS-->>B: 经 /api/v1/events 发送 agent.event
+  A->>D: 请求 events.ack cursor
+  D->>DS: 推进连续 cursor 并清理
+  Note over D,A: 临时增量没有 cursor。<br/>它们仅实时发送，不会重放。
+`}</pre>
+
+admin 持久化会话元数据和权限状态，而不是转录行。daemon 拥有转录。需要历史的浏览器向 admin 请求，由 admin 代理到 daemon；如果机器离线，会话历史会被标记为不可用，而不是从 admin 不完整的副本中提供。
+
+### RPC 接口面
+
+每个方法都使用同一个信封。目录按所属方分组：
+
+| 类别 | 方法 |
+| --- | --- |
+| 连接 | `connection.hello`, `connection.auth_challenge`, `connection.auth`, `connection.accepted`, `connection.heartbeat`, `connection.heartbeat_ack`, `connection.disconnect` |
+| 事件 | `events.ack` |
+| 健康检查 | `health.get` |
+| Agent | `agent.providers.list`, `agent.sessions.create`, `agent.sessions.list`, `agent.sessions.get`, `agent.sessions.send_message`, `agent.sessions.interrupt`, `agent.sessions.resume`, `agent.sessions.shutdown`, `agent.sessions.delete`, `agent.permissions.list`, `agent.permissions.respond` |
+| 工作区 | `workspace.list`, `workspace.register`, `workspace.get`, `workspace.remove`, `workspace.tree.list`, `workspace.file.read`, `workspace.file.search` |
+| Git | `git.status`, `git.diff`, `git.diff.summary`, `git.branches`, `git.log`, `git.stage`, `git.unstage`, `git.commit`, `git.checkout` |
+
+## 设计决策
+
+| 决策 | 备选方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| daemon 向 admin 打开出站 WebSocket | 每台机器上的入站监听器；直连 Tailscale；仅 admin 侧隧道 | 可在 NAT 和防火墙后工作，无需入站端口，并为请求和事件提供一条双向通道 | admin 必须可从每台机器访问；长连接 WebSocket 需要代理支持 |
+| 所有帧使用同一个 JSON 信封 | 独立的 REST 回调、gRPC 流，或每个功能一个 socket | 一个解析器、一套关联模型、类型化错误，以及两个方向共用同一 socket | 没有二进制分帧，每帧都有 JSON 开销，且不使用流多路复用 |
+| admin 代理 RPC 而不是存储代码 | 云端工作区副本或 admin 侧检出 | 仓库内容、Git 状态和 agent 进程留在他自己的机器上 | 机器离线时读取失败；admin 增加一次网络跳转 |
+| 两个带角色标记的 SQLite 数据库 | 一个共享数据库；PostgreSQL | admin 从不拥有转录数据；每个进程只打开自己的角色；本地优先部署保持简单 | 无法跨库 join；历史读取需要 daemon |
+| 活跃 socket 注册表加持久元数据 | 信任 `machines.status` 行来判断存活 | 注册表知道当前是否存在 socket；仅靠数据库可能过时 | 单个 admin 实例设计；重启时注册表会重置 |
+| 进程内事件总线并报告落后 | 每客户端出站队列 | 慢浏览器无法阻塞管道或其他浏览器 | 落后的客户端必须重新获取状态 |
+| 在 admin 进行组织过滤 | 只在 SPA 中过滤 | 用户绝不会收到其他组织的机器事件 | 每个事件需要一次组织查找或缓存 |
+| 浏览器事件 socket 重新认证 | 升级时认证一次 | 被删除的用户和已轮换的 token 会停止接收事件 | 每个 socket 都需要周期性凭据查找 |
+
+## 故障模式与保证
+
+| 故障 | 行为 | 保证 |
+| --- | --- | --- |
+| daemon 无法访问 admin | daemon 按退避策略重试；在 socket 恢复前无法访问任何机器工作 | 元数据和本地 agent 会话保留在机器上；请求快速失败而不是挂起 |
+| 机器离线 | 代理请求返回 `machine_offline`（HTTP 503） | admin 从不把 RPC 排队等待稍后的连接 |
+| 请求进行中 socket 断开 | 进行中的请求失败；daemon 重连并替换连接 | 待处理请求不会作为写操作重放；调用方决定是否重试 |
+| 来自已被替换 socket 的迟到快照 | 如果已有更新的活跃连接则丢弃 | 重连无法用过时的 provider 或工作区覆盖活跃元数据 |
+| 持久事件在传输中丢失 | 从 daemon outbox 重放直到被确认 | 至少一次投递；admin 按 `event_id` 去重 |
+| 临时增量丢失 | 不重放 | 最终消息或工具事件会恢复权威状态 |
+| 浏览器事件订阅者落后 | 收到带有 `skipped` 和一条消息的 `platform.lagged` | 浏览器重新获取状态而不是渲染静默空缺 |
+| 以错误角色打开数据库 | 启动在写入前失败 | 将 admin 指向 daemon 数据库无法删除转录数据 |
+| 跨组织资源查找 | 返回 `404` 而不是 `403` | 调用方无法探测其组织之外的 id |
+| admin 进程重启 | 活跃 socket 断开；daemon 重连；元数据从 SQLite 重新加载 | 持久的机器身份、工作区和审计记录得以保留 |
+
+## 配置与限制
+
+| 设置或边界 | 默认值 | 说明 |
+| --- | --- | --- |
+| Admin 绑定 | `127.0.0.1:8787` | `[server]`；可用 `FLEET_BIND` 覆盖 |
+| Daemon 健康检查绑定 | `127.0.0.1:18080` | `[daemon]`；提供 `/health` 和 `/api/v1/health` |
+| 公开 REST 健康检查 | `GET /api/v1/health` | 唯一无需认证的 REST 路由 |
+| 握手读取超时 | 10 s | 双方均适用 |
+| Challenge 过期时间 | 60 s | 仅作信息参考；10 s 读取超时才是强制截止时间 |
+| 代理 RPC 超时 | 30,000 ms | `[machines] request_timeout_ms` |
+| 快照刷新超时 | 限制在 500–5,000 ms | 使用相同的已配置请求超时 |
+| 心跳间隔 | 15 s | daemon 发送 `connection.heartbeat` |
+| 心跳超时 | 45 s | admin 关闭无入站流量的 socket |
+| 重连退避 | 初始 500 ms，上限 30 s | 带抖动的指数退避；连接保持 30 s 后重置 |
+| 每连接出站队列 | 256 个信封 | 队列满时返回 `timeout`，而不是无界缓冲 |
+| 网关事件广播 | 1,024 | 送入 admin 管道的机器事件 |
+| Admin 平台事件总线 | 4,096 | 浏览器扇出缓冲；会报告落后 |
+| 浏览器事件认证与 ping | 15 s / 25 s | 重新认证与 WebSocket ping |
+| 配对码有效期与尝试次数 | 600 s / 5 | `[auth] pair_code_ttl_secs`、`pair_code_max_attempts` |
+| 未认证升级限流器 | 每个源 IP 每 600 s 30 次 | 内存中；重启时重置；已认证的重连不计入 |
+
+<Aside type="caution" title="Cloudflare Access 覆盖整个主机名">
+Access 应用于主机名，而不仅仅是 SPA 路径。连接到该主机名的 daemon 会经过同一个 Access 应用，但 `fleet-daemon` 不发送 Cloudflare Access service-token 头。因此，远程 daemon 需要一条不需要 Access 的路径——回环、LAN 或 Tailscale 地址——或者为 `/ws/machine` 配置显式绕过策略。`fleet network connect` 会写入隧道和 daemon 配置并打印特权命令；它不会替你创建该绕过策略。
+</Aside>
+
+## 相关内容
+
+<CardGrid>
+  <Card title="连接与传输" icon="ph:arrows-left-right" href="/fleet/how-it-works/connection/">
+    信封、请求路由、心跳、重连和离线行为。
+  </Card>
+  <Card title="注册与身份" icon="ph:key" href="/fleet/how-it-works/enrollment/">
+    配对码、每机器 token、challenge-response、轮换和撤销。
+  </Card>
+  <Card title="事件" icon="ph:broadcast" href="/fleet/how-it-works/events/">
+    持久事件与临时事件、cursor、确认和浏览器扇出。
+  </Card>
+  <Card title="安全" icon="ph:shield-check" href="/fleet/how-it-works/security/">
+    信任边界、token、组织范围与工作区隔离。
+  </Card>
+  <Card title="部署" icon="ph:cloud" href="/fleet/how-it-works/deployment/">
+    回环、LAN、Tailscale、隧道以及可达性权衡。
+  </Card>
+  <Card title="存储" icon="ph:database" href="/fleet/how-it-works/storage/">
+    两个数据库、它们的表，以及区分二者的角色标记。
+  </Card>
+  <Card title="核心概念" icon="ph:book-open" href="/fleet/concepts/">
+    CLI、API 和协议中使用的对象与凭据。
+  </Card>
+  <Card title="线协议参考" icon="ph:code" href="/fleet/reference/protocol/">
+    精确的信封字段、方法、事件和错误码。
+  </Card>
+  <Card title="远程访问指南" icon="ph:globe" href="/fleet/guides/remote-access/">
+    使用 Cloudflare Tunnel 和 Access 公开 admin，或使用 Tailscale。
+  </Card>
+</CardGrid>

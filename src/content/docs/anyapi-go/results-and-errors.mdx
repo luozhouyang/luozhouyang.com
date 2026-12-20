@@ -1,0 +1,89 @@
+---
+title: 结果与错误
+description: 了解 anyapi-go 的运行结果、空结果处理、类型化错误以及重试语义。
+sidebar:
+  order: 3
+---
+
+## 结果封装
+
+大多数调用返回 `*anyapi.RunResult[T]`。即使上游没有匹配的实体，成功调用也总是有 HTTP 200 结果：
+
+```go
+type RunResult[T any] struct {
+	Output   *Output[T]
+	Provider string
+	CostUSD  float64
+	Items    int64
+	Replayed bool
+	ResultID string
+	JQError  string
+	Hint     string
+}
+```
+
+`Output[T]` 是区分是否找到数据的封装：
+
+- `Output.Found == true`：`Output.Data` 携带类型化负载。
+- `Output.Found == false`：`Output.Data` 为零值；若存在 `Output.Reason`，它说明原因。
+
+当网关返回仅含元数据的幂等重放且其存储负载已过期时，或 JSON 输出被显式设为 null 时，`Output` 为 nil。
+
+## 解包找到的结果
+
+使用 `Unwrap` 获取类型化数据负载或错误：
+
+```go
+data, err := result.Unwrap()
+var notFound *anyapi.ResultNotFoundError
+if errors.As(err, &notFound) {
+	// output.found was false; this is not an HTTP error.
+}
+```
+
+| 情况 | `Unwrap` 结果 |
+| --- | --- |
+| `Output.Found` 为 true | 返回 `Output.Data, nil`。 |
+| `Output.Found` 为 false | 返回 `*ResultNotFoundError`（它会解包为 `*NotFoundError`）。 |
+| `Output` 为 nil | 返回状态码为 200 的 `*AnyAPIError`，说明重放负载未被保留。 |
+
+由于 `ResultNotFoundError` 会解包为 `*NotFoundError`，`errors.As(err, &notFoundHTTP)` 能同时捕获 HTTP 404 响应和空 found-data 结果。
+
+常见的 `NotFoundReason` 值是 `anyapi` 上的常量：`NotFoundReasonNotFound`（`not_found`）、`NotFoundReasonSuspended`（`suspended`）、`NotFoundReasonUnavailable`（`unavailable`）、`NotFoundReasonTooLong`（`too_long`）、`NotFoundReasonBanned`（`banned`）和 `NotFoundReasonPrivate`（`private`）。该字段是字符串，因此新的网关取值仍可读取。
+
+## 类型化错误
+
+所有 SDK 错误都会解包为 `*anyapi.AnyAPIError`，它携带 `Message`、`Status`（HTTP 状态码，客户端/传输故障时为 0）、`RequestID`（存在时的网关请求 ID）以及 `Code`（当 JSON 响应体包含时的稳定网关错误码）：
+
+```go
+var apiErr *anyapi.AnyAPIError
+if errors.As(err, &apiErr) {
+	log.Printf("status=%d code=%s request_id=%s: %s",
+		apiErr.Status, apiErr.Code, apiErr.RequestID, apiErr.Message)
+}
+```
+
+| 类型 | HTTP | 含义 |
+| --- | --- | --- |
+| `*BadRequestError` | 400 | 输入未通过校验 |
+| `*AuthenticationError` | 401 | API 密钥缺失或无效 |
+| `*InsufficientBalanceError` | 402 | 钱包余额或单密钥上限已超出 |
+| `*NotFoundError` | 404 | 未知的 slug 或资源 |
+| `*ResultNotFoundError` | — | 对空 found-data 结果调用 `Unwrap` |
+| `*RateLimitedError` | 429 | 请求过多；参见 `RetryAfter` |
+| `*UpstreamError` | 502 | 上游后端失败 |
+| `*ConnectionError` | 0 | 网络/传输故障或调用方取消 |
+| `*TimeoutError` | 0 | 请求超出其超时时间（从不重试） |
+| `*RequestPendingError` | 0 | 持久化任务仍在运行；通过 `Requests` 恢复 |
+
+`RateLimitedError` 内嵌 `AnyAPIError`，并增加 `RetryAfter time.Duration`，在存在 `Retry-After` 请求头时从中解析。运行结果中的错误码 `rate_limited` 表示该账户已达到该 API 每分钟新请求的限制；没有任何任务被运行或计费。
+
+`RequestPendingError` 内嵌 `TimeoutError`，并增加 `DurableRequestID`。使用 `Requests.Get` 或 `Requests.Wait` 恢复任务；参见[持久化请求](/anyapi-go/durable-requests/)。
+
+## 仅含元数据的重放
+
+如果幂等重放的存活时间超过了其存储负载（`output: null`），`Output` 为 nil，且 `Unwrap` 会返回状态码为 200 的 `*AnyAPIError`，而不是零值。请不带幂等键，或使用新的幂等键重新运行请求，以再次获取数据。
+
+## 重试行为
+
+SDK 按照[客户端与请求选项](/anyapi-go/client-options/)中的规则进行重试：带有较短 `Retry-After` 的 429、等待预算内的 409 `idempotency_in_progress`，以及对于计费 POST 仅限明确发生在发送前的传输故障。超时从不重试。

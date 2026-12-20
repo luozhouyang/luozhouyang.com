@@ -1,0 +1,357 @@
+---
+title: 运维
+description: 检查健康、管理服务、读取日志、备份数据，以及升级管理端和守护进程。
+sidebar:
+  order: 6
+---
+
+管理端和守护进程是长期运行的服务。日常运维主要是只读检查，随后是有针对性的重启，或在升级前进行备份。
+
+## 目标
+
+了解两个角色是否健康，在原生服务管理器或备用监督程序下管理它们，找到它们的日志，并在不丢失数据的情况下升级。
+
+## 前提条件
+
+- 主机上已安装 Fleet。请参阅[安装](/fleet/getting-started/installation/)。
+- 能够访问角色配置路径，通常为 `~/.fleet/admin/config.toml` 和 `~/.fleet/daemon/config.toml`。
+- 当命令写入或控制系统服务定义时，能够进行一次 sudo 认证（Unix）或批准 UAC（Windows）。没有作用域选择器：配置和状态始终位于 `~/.fleet` 下，服务以你的身份运行。
+
+## 步骤
+
+<Steps>
+  <Step title="检查状态">
+    ```bash
+    fleet status
+    ```
+
+    该命令汇总两个角色，并以有意义的代码退出：
+
+    | 退出码 | 含义 |
+    | --- | --- |
+    | `0` | 两个角色均健康 |
+    | `1` | 至少一个角色已停止 |
+    | `2` | 至少一个角色已降级或不健康 |
+
+    也可以进行按角色的检查：
+
+    ```bash
+    fleet admin status
+    fleet daemon status
+    fleet admin health
+    ```
+  </Step>
+
+  <Step title="运行诊断">
+    ```bash
+    fleet doctor
+    ```
+
+    `doctor` 是只读的。它检查配置、路径、权限、端口、数据库角色和进程状态，并打印 `WARN` 或 `FAIL` 发现项及建议修复。当任何检查为 `FAIL` 时，它以 `1` 退出；警告不会改变退出码。
+  </Step>
+
+  <Step title="启动、停止或重启角色">
+    ```bash
+    fleet admin start
+    fleet admin restart
+    fleet admin stop
+    fleet daemon restart
+    ```
+
+    添加 `--mode auto|systemd|supervisor` 可强制使用某个进程管理器。当已安装单元且可用时，`auto` 优先使用 systemd，否则回退到内置监督程序。使用 `--timeout` 可延长关闭或启动等待时间。
+  </Step>
+
+  <Step title="读取日志">
+    ```bash
+    fleet admin logs -f -n 200
+    fleet daemon logs -n 200
+    ```
+
+    使用 systemd 时，日志来自 journald。launchd 服务和两个 Windows 后端会将日志文件写入角色状态目录下。在监督程序模式下，Fleet 读取角色的日志文件；`--supervisor` 则显示监督程序日志。当自动检测选择了错误的来源时，传入 `--mode service` 或 `--mode supervisor`。
+  </Step>
+
+  <Step title="安装或移除服务">
+    先预览更改，然后安装：
+
+    ```bash
+    fleet admin install-service --dry-run
+    fleet admin install-service --yes
+    fleet daemon install-service --yes
+    ```
+
+    Fleet 在 Linux 上安装 systemd 系统单元，在 macOS 上安装 LaunchDaemon；两者都以调用用户的身份运行。在 Windows 上，两个角色都会成为带存储凭据的任务计划程序启动任务。这些命令在 Unix 上请求一次 sudo，在 Windows 上需要 UAC 提权。在没有原生管理器的主机上，Fleet 使用其备用监督程序。使用 `uninstall-service` 移除已安装的服务：
+
+    ```bash
+    fleet admin uninstall-service --yes
+    fleet daemon uninstall-service --yes
+    ```
+
+    <Aside type="caution" title="切勿同时运行两个监督程序">
+      不要同时让前台 `run` 命令、监督程序和原生服务管理同一角色。在启动另一个之前停止多余的进程，并使用 `--mode` 明确指定预期的管理器。
+    </Aside>
+  </Step>
+
+  <Step title="升级或移除 Fleet">
+    `fleet upgrade` 下载与当前机器匹配的发布归档，使用 `SHA256SUMS` 验证它，替换正在运行的 `fleet` 旁边的三个二进制文件和 Web 资源，并重启任何已安装的服务。配置和数据会被保留。重启后它等待 `/api/v1/ready`；如果某个服务未就绪，它会恢复先前的二进制文件和 Web 资源并重启它们。
+
+    ```bash
+    fleet upgrade --dry-run
+    fleet upgrade --version v0.2.2 --yes
+    ```
+
+    使用 `--no-restart` 可在不触及运行中服务的情况下替换文件，使用 `--force` 可重新安装当前版本。二进制文件位于你的主目录下，无需提权即可替换；重启系统服务会要求 sudo（或 Windows 上的 UAC）。
+
+    `fleet uninstall` 移除服务、看门狗和已安装的二进制文件。默认保留数据；传入 `--delete-data`（或 `--purge`）可同时移除配置、数据库、密钥和机密：
+
+    ```bash
+    fleet uninstall --dry-run
+    fleet uninstall --yes                 # keep data
+    fleet uninstall --delete-data --yes   # remove everything
+    ```
+  </Step>
+
+  <Step title="更改前备份">
+    Fleet 所做的配置编辑会在原文件旁边创建一个 `.bak` 文件。`fleet upgrade` 会将先前的二进制文件和 Web 资源保留为 `.old-*` 文件，直到重启后的服务通过就绪检查，然后移除它们。
+
+    它不会备份数据库或配置。升级前请运行 `fleet admin backup`（见下文）并复制角色配置。管理端数据库和守护进程数据库是两个不同的文件，承担不同的角色。
+
+    数据目录以权限模式 `0700` 创建，敏感文件以 `0600` 创建。请保持这样；`fleet doctor` 会报告权限问题。
+  </Step>
+
+  <Step title="升级">
+    重新构建或安装新的二进制文件，然后重新运行安装程序：
+
+    ```bash
+    fleet admin install-service --yes
+    fleet daemon install-service --yes
+    fleet admin restart
+    fleet daemon restart
+    ```
+
+    重启后，运行 `fleet status` 和 `fleet doctor`。如果某个角色启动时出现意外的数据库或角色错误，请停止并恢复匹配的数据库，而不是让两个角色指向同一个文件。
+  </Step>
+</Steps>
+
+## 备份与恢复
+
+管理端在运行时提供一致的快照：
+
+```bash
+fleet admin backup --out ~/fleet-admin-$(date +%F).db
+```
+
+该文件以仅所有者可访问的权限写入，包含每个组织、用户令牌哈希、机器和审计行。只有引导管理端令牌可以下载它。将备份存储在 `~/.fleet` 之外，以便 `uninstall --delete-data` 无法移除它们。
+
+恢复要求管理端已停止；当活动进程持有数据库锁时，该命令会拒绝执行：
+
+```bash
+fleet admin stop
+fleet admin restore --from ~/fleet-admin-2026-01-02.db --yes
+fleet admin start
+```
+
+当前数据库会保留为 `<database>.bak`（或 `.bak.<timestamp>`），并且在将备份复制到位之前会移除过期的 `-wal`/`-shm` 文件。守护进程数据库不会被触及：工作区、会话和对话记录都位于那里，因此在守护进程停止或空闲时单独备份它。
+
+在依赖恢复之前，先在备用主机上演练：获取备份、记录一个已知行（例如用户 ID）、恢复、启动管理端，并检查 `fleet admin audit --limit 5` 和一次登录。
+
+## 配置命令
+
+```bash
+fleet config show
+fleet config validate
+fleet config path
+
+fleet admin config show
+fleet admin config path
+fleet admin config validate
+
+fleet daemon config show
+fleet daemon config path
+fleet daemon config validate
+```
+
+`fleet config` 管理 CLI 配置，包括管理端 URL 和令牌。按角色限定的 `config` 命令检查服务配置。仅在受信任的终端中才将 `--reveal` 与 `admin config show` 一起使用。
+
+## 指标
+
+两个角色都在回环监听器上公开 Prometheus 文本指标。不需要外部服务，且两个端点都不属于公共 API。
+
+| 角色 | 默认端点 | 监听器 |
+| --- | --- | --- |
+| 管理端 | `http://127.0.0.1:9101/metrics` | 专用指标监听器（`[metrics]`） |
+| 守护进程 | `http://127.0.0.1:18080/metrics` | 现有健康监听器（`[daemon] host`/`port`） |
+
+管理端监听器默认启用。可以使用 `[metrics]` 节，或使用 `FLEET_METRICS_ENABLED`、`FLEET_METRICS_HOST` 和 `FLEET_METRICS_PORT` 禁用它或移动它：
+
+```toml
+[metrics]
+enabled = true
+host = "127.0.0.1"
+port = 9101
+```
+
+对于已安装的服务，TOML 节是权威配置。`FLEET_METRICS_*` 适用于前台 `fleet admin run` 或从该环境启动的监督程序；原生服务不会继承 shell 环境。对于服务，请将值放入管理端配置（或向单元添加 `Environment=` 行）并重启它。
+
+绑定失败会中止管理端启动，并给出指明指标地址的错误，因此端口冲突会立即显现，而不会留下静默缺失的端点。守护进程始终在其健康监听器上提供 `/metrics`；`/health` 和 `/api/v1/health` 处的健康 JSON 保持不变。
+
+<Aside type="caution" title="将监听器保持在回环地址">
+  两个端点均未经过身份验证，并默认绑定到 `127.0.0.1`。暴露它们需要一个终止 TLS、强制执行网络策略并添加自身访问控制的反向代理。不要将它们绑定到公共接口。标签绝不包含用户名、机器 ID、会话 ID、路径、令牌或原始 URL；HTTP 路由标签是匹配的路由模板。
+</Aside>
+
+### Prometheus 抓取配置
+
+```yaml
+scrape_configs:
+  - job_name: fleet-admin
+    static_configs:
+      - targets: ["127.0.0.1:9101"]
+  - job_name: fleet-daemon
+    static_configs:
+      - targets: ["127.0.0.1:18080"]
+```
+
+### 指标参考
+
+| 指标 | 类型 | 标签 | 含义 |
+| --- | --- | --- | --- |
+| `fleet_admin_build_info` | gauge | `version` | 管理端构建信息；始终为 `1`。 |
+| `fleet_admin_http_requests_total` | counter | `method`, `route`, `status` | 已完成的管理端 HTTP 请求。 |
+| `fleet_admin_http_request_duration_seconds` | histogram | `method`, `route` | 管理端 HTTP 延迟。 |
+| `fleet_admin_http_requests_in_flight` | gauge | - | 当前正在服务的管理端请求。 |
+| `fleet_admin_websocket_connections` | gauge | - | 打开的浏览器事件 WebSocket 连接。 |
+| `fleet_admin_machines_online` | gauge | - | 具有活动网关连接的机器。 |
+| `fleet_admin_event_bus_subscribers` | gauge | - | 活动的平台事件总线订阅者。 |
+| `fleet_admin_event_bus_dropped_total` | counter | - | 因订阅者滞后而丢弃的事件。 |
+| `fleet_admin_durable_events_total` | counter | `outcome` (`applied`, `duplicate`, `failed`) | 按结果处理的持久智能体事件。 |
+| `fleet_admin_unresolved_session_events_total` | counter | - | 在会话从未解析后丢弃的延迟事件。 |
+| `fleet_admin_ack_batches_total` | counter | - | 发送给守护进程的批量确认。 |
+| `fleet_admin_ack_sequences_total` | counter | - | 在批量确认中确认的事件序列。 |
+| `fleet_admin_gateway_resyncs_total` | counter | - | 在网关滞后或定期检查后进行的机器注册表协调。 |
+| `fleet_daemon_build_info` | gauge | `version`, `protocol` | 守护进程构建信息；始终为 `1`。 |
+| `fleet_daemon_uptime_seconds` | gauge | - | 自守护进程服务启动以来的秒数。 |
+| `fleet_daemon_active_sessions` | gauge | - | 当前处于活动状态的会话。 |
+| `fleet_daemon_event_queue_depth` | gauge | `lane` (`state`, `delta`, `overflow`) | 每条流水线通道中等待分派的事件。 |
+| `fleet_daemon_dropped_ephemeral` | gauge | - | 因 delta 通道持续满载而丢弃的临时增量。 |
+| `fleet_daemon_rejected_events` | gauge | - | 存储永久拒绝的持久事件。 |
+| `fleet_daemon_truncated_events` | gauge | - | 负载因传输而被截断的事件。 |
+| `fleet_daemon_outbox_depth` | gauge | - | 仍在等待确认的持久行。 |
+| `fleet_daemon_outbox_oldest_pending_age_seconds` | gauge | - | 最旧未确认发件箱行的年龄。 |
+| `fleet_daemon_storage_degraded` | gauge | - | 当持久发件箱无法持久化时为 `1`。 |
+| `fleet_daemon_connection_up` | gauge | - | 当投递循环看到已连接的管理端传输时为 `1`。 |
+| `fleet_daemon_reconnects_total` | counter | - | 首次成功连接后的重新连接次数。 |
+
+管理端请求延迟的直方图桶为 `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10` 秒。
+
+### 示例查询和告警
+
+```promql
+# Machines that are offline while the admin is up.
+fleet_admin_machines_online == 0
+
+# Daemon event backlog growing across the pipeline.
+sum(fleet_daemon_event_queue_depth) > 1000
+
+# The durable outbox cannot persist.
+fleet_daemon_storage_degraded == 1
+
+# The oldest unacknowledged outbox row is more than an hour old.
+max(fleet_daemon_outbox_oldest_pending_age_seconds) > 3600
+
+# Admin HTTP 5xx rate.
+sum(rate(fleet_admin_http_requests_total{status=~"5.."}[5m])) > 0
+
+# Machines online but no browser is subscribed to events.
+fleet_admin_machines_online > 0
+  and on() fleet_admin_websocket_connections == 0
+```
+
+```yaml
+groups:
+  - name: fleet
+    rules:
+      - alert: FleetNoMachinesOnline
+        expr: fleet_admin_machines_online == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: No machine has a live connection to fleet-admin.
+      - alert: FleetEventQueueGrowing
+        expr: sum(fleet_daemon_event_queue_depth) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: The daemon event pipeline is not draining.
+      - alert: FleetStorageDegraded
+        expr: fleet_daemon_storage_degraded == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The daemon cannot persist its durable event outbox.
+      - alert: FleetOutboxStalled
+        expr: max(fleet_daemon_outbox_oldest_pending_age_seconds) > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: The daemon has unacknowledged durable events older than one hour.
+      - alert: FleetAdmin5xx
+        expr: sum(rate(fleet_admin_http_requests_total{status=~"5.."}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: fleet-admin is returning server errors.
+      - alert: FleetNoEventSubscribers
+        expr: fleet_admin_machines_online > 0 and on() fleet_admin_websocket_connections == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Machines are online but no browser receives events.
+```
+
+## 验证
+
+```bash
+fleet status
+fleet doctor
+fleet admin health
+fleet admin config validate
+fleet daemon config validate
+```
+
+健康主机从 `fleet status` 以 `0` 退出，`fleet doctor` 没有 `FAIL`，`fleet admin health` 返回版本，并且不打印验证错误。`fleet doctor` 还会检查 OAuth：当配置了提供程序但没有 `server.public_url` 时失败，当该 URL 不是 HTTPS（localhost 之外）时发出警告，并打印要向每个提供程序注册的回调 URL。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| 状态以 `2` 退出 | 进程正在运行但健康或配置已降级 | 读取状态输出和角色日志；运行 `fleet doctor`。 |
+| 状态以 `1` 退出 | 角色已停止或无法启动 | 使用预期的 `--mode` 启动它，然后检查日志。 |
+| 两个进程争抢一个角色 | 监督程序和原生服务同时处于活动状态 | 停止一个管理器，然后使用明确的 `--mode` 重启。 |
+| 管理端退出并提示 "another fleet-admin is already using ..." | 两个管理端进程指向同一个 SQLite 数据库 | 停止另一个进程。管理端持有数据库旁边 `.lock` 文件的独占锁，因此第二个实例拒绝启动。 |
+| 端口已被占用 | 另一个进程占用了 `8787`（管理端）或 `18080`（守护进程） | 停止冲突，或更改绑定端口或守护进程端口。 |
+| 密钥或令牌权限被拒绝 | 文件模式过于开放或所有者错误 | 对密钥和令牌文件使用 `0600`，对数据目录使用 `0700`。 |
+| `storage_meta` 角色错误 | 管理端和守护进程指向同一个数据库或路径互换 | 为每个角色恢复正确的数据库路径。 |
+| 日志为空 | 选择了错误的日志来源或模式 | 使用 `--mode service` 或 `--mode supervisor` 重试。 |
+| 服务单元已安装但未激活 | 单元启动失败 | 运行 `fleet <role> logs`，然后在 Linux 上检查 `systemctl status`。 |
+| 升级没有效果 | 服务仍指向旧二进制文件 | 重新安装服务，或将 `--bin` 指向新二进制文件。 |
+
+关于确切标志，请参阅 [CLI](/fleet/reference/cli/) 和[配置](/fleet/reference/configuration/)。关于错误码，请参阅[错误](/fleet/reference/errors/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="故障排查" icon="ph:lifebuoy" href="/fleet/guides/troubleshooting/">
+    逐步处理具体的身份验证、连接和 Git 故障。
+  </Card>
+  <Card title="远程访问" icon="ph:globe" href="/fleet/guides/remote-access/">
+    服务更改后重新检查网络路径。
+  </Card>
+  <Card title="用户与角色" icon="ph:users-three" href="/fleet/guides/users-and-roles/">
+    将凭据轮换作为日常运维的一部分。
+  </Card>
+</CardGrid>

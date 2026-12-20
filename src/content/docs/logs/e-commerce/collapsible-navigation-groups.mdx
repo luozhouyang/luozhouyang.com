@@ -1,0 +1,252 @@
+---
+title: 用可折叠分组组织管理后台导航
+description: 如何将平铺的管理后台侧边栏重构为可折叠的导航分组，支持 localStorage 持久化和路由感知的自动展开。
+sidebar:
+  order: 29
+---
+
+管理后台一开始都很小。五个导航项，全部可见，没问题。然后你加了折扣码、联系咨询、支付设置、同步日志。突然侧边栏里有十二个平铺的项目，要找到“设置”就得滚过一堆你从来不碰的东西。
+
+这是一个 UI 问题，不是功能问题。功能本身没问题，只是导航没有和功能一起成长。
+
+解决办法不是汉堡菜单或命令面板——那些是在隐藏信息。解决办法是**分组**：相关项目折叠进带标签的区块，而你当前工作的区块保持展开。
+
+## 为什么平铺导航会失效
+
+垂直列表里的十二个项目会带来三个问题：
+
+1. **扫描时间。** 眼睛必须阅读每个标签才能找到正确的那一个。有了分组，你先扫 4 个分组标题，再看组内的 2-3 个项目。
+2. **视觉重量。** 十二个项目让侧边栏显得拥挤。其中大部分与你当前的任务无关。
+3. **没有层级信号。** “商品”和“同步日志”看起来同样重要。它们并不是。一个是日常工具，另一个是调试辅助。
+
+分组同时解决这三点：减少可见项目、让界面清爽，并通过结构传达重要性。
+
+## 分组结构
+
+在写代码之前，先决定如何分组。这是信息架构决策，不是 UI 决策：
+
+```
+仪表盘          （独立——始终可见）
+订单            （独立——始终可见）
+─ 商品目录 ─    （分组）
+   商品 / 分类 / 媒体
+─ 店铺前台 ─    （分组）
+   合集 / 场合 / 价格 / 折扣
+─ 客户 ─        （分组）
+   用户
+─ 系统 ─        （分组）
+   同步日志 / 设置
+查看店铺        （底部链接，不变）
+```
+
+为什么仪表盘和订单是独立的（不放进分组）？
+
+- **仪表盘**是落地页。它永远不应该被藏在折叠的分组里。
+- **订单**是访问最频繁的项目。为了到达订单而必须先点击展开“运营”分组，会给最常见的操作增加摩擦。
+
+为什么“商品目录”和“店铺前台”是两个独立分组，而不是合并成一个“商品”分组？
+
+- 商品目录关乎*你卖什么*（商品、分类、图片）。
+- 店铺前台关乎*你如何卖*（合集、定价、促销）。
+- 商品经理在商品目录里工作，营销人员在店铺前台里工作。心智模型不同。
+
+为什么“客户”只有一个项目（用户）？
+
+- 它是为未来预留的槽位：用户标签、群发邮件、客户分群。现在就有这个分组，以后添加项目时就不需要重构。
+
+## 行为规范
+
+交互模型有四条规则：
+
+1. **分组标题是按钮。** 点击切换展开/折叠。它们带有 `aria-expanded` 以支持无障碍访问。
+2. **页面加载时：自动展开当前路由所在的分组。** 如果你在 `/admin/discounts`，“店铺前台”分组是展开的。其余所有分组都折叠。
+3. **用户切换状态持久化到 localStorage。** 如果管理员手动打开了“商品目录”并关闭了“店铺前台”，该偏好会在页面导航后保留。
+4. **当前路由所在的分组始终展开。** 即使用户之前折叠过它。你不能导航到一个导航项被隐藏的页面。
+
+规则 4 覆盖规则 3。这是有意为之。如果你在 `/admin/products`，而商品目录分组是折叠的，你就看不到自己在哪里。这会让人迷失方向。当前位置必须始终可见。
+
+## 实现：数据结构
+
+导航数据从平铺数组变为混合结构：
+
+```typescript
+type NavItem = {
+  to: string;
+  label: string;
+  icon: string;
+};
+
+type NavGroup = {
+  id: string;
+  label: string;
+  items: NavItem[];
+};
+
+type NavEntry = NavItem | NavGroup;
+
+const NAV: NavEntry[] = [
+  { to: "/admin", label: "Dashboard", icon: "dashboard" },
+  { to: "/admin/orders", label: "Orders", icon: "shopping_cart" },
+  {
+    id: "catalog",
+    label: "Catalog",
+    items: [
+      { to: "/admin/products", label: "Products", icon: "inventory_2" },
+      { to: "/admin/categories", label: "Categories", icon: "category" },
+      { to: "/admin/media", label: "Media", icon: "photo_library" },
+    ],
+  },
+  {
+    id: "storefront",
+    label: "Storefront",
+    items: [
+      { to: "/admin/collections", label: "Collections", icon: "collections" },
+      { to: "/admin/occasions", label: "Occasions", icon: "celebration" },
+      { to: "/admin/prices", label: "Prices", icon: "payments" },
+      { to: "/admin/discounts", label: "Discounts", icon: "local_offer" },
+    ],
+  },
+  {
+    id: "customers",
+    label: "Customers",
+    items: [
+      { to: "/admin/users", label: "Users", icon: "group" },
+    ],
+  },
+  {
+    id: "system",
+    label: "System",
+    items: [
+      { to: "/admin/sync-logs", label: "Sync Logs", icon: "sync" },
+      { to: "/admin/settings", label: "Settings", icon: "settings" },
+    ],
+  },
+];
+```
+
+渲染时用一个类型守卫来区分二者：
+
+```typescript
+function isGroup(entry: NavEntry): entry is NavGroup {
+  return "items" in entry;
+}
+```
+
+## 实现：展开状态
+
+展开状态是一个 `Record<string, boolean>`——从分组 id 映射到展开/折叠：
+
+```typescript
+const STORAGE_KEY = "admin-nav-groups";
+
+function loadState(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveState(state: Record<string, boolean>) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+```
+
+挂载时，计算生效状态：
+
+```typescript
+function getEffectiveState(
+  stored: Record<string, boolean>,
+  currentPath: string,
+): Record<string, boolean> {
+  const state = { ...stored };
+
+  for (const entry of NAV) {
+    if (!isGroup(entry)) continue;
+
+    const containsCurrent = entry.items.some(
+      (item) => currentPath === item.to || currentPath.startsWith(item.to + "/"),
+    );
+
+    if (containsCurrent) {
+      state[entry.id] = true;  // force-expand (rule 4)
+    } else if (!(entry.id in state)) {
+      state[entry.id] = false; // default: collapsed
+    }
+  }
+
+  return state;
+}
+```
+
+`startsWith(item.to + "/")` 检查处理了像 `/admin/products/prod_123` 这样的嵌套路由——“商品目录”分组应当仍然处于展开状态。
+
+## 实现：动画
+
+可折叠区块需要平滑动画。CSS grid-rows 技巧避免了用 JavaScript 测量高度：
+
+```css
+.nav-group-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms ease;
+}
+
+.nav-group-content[data-expanded="true"] {
+  grid-template-rows: 1fr;
+}
+
+.nav-group-content > * {
+  overflow: hidden;
+}
+```
+
+为什么用 `grid-template-rows: 0fr → 1fr` 而不是 `max-height`？
+
+- `max-height` 需要猜一个值。猜小了内容会被裁切。猜大了动画节奏会不对（它会在不可见空间里播放动画）。
+- `grid-template-rows` 会动画到实际内容高度。无需猜测，不会裁切，节奏正确。
+
+## 视觉细节
+
+- **分组标题**使用更小的字号和柔和的颜色。它们是标签，不是导航目标。
+- **活跃分组标题**（包含当前路由）使用主色。微妙地暗示“你在这个区块里”。
+- **子项目**缩进到与父图标右边缘对齐。这样无需显式的树形线也能形成视觉上的树状结构。
+- **展开图标**旋转：折叠时是 `expand_more`，展开时是 `expand_less`。旋转通过 CSS transform 做动画。
+
+```tsx
+<button
+  onClick={() => toggleGroup(group.id)}
+  aria-expanded={expanded}
+  className="flex w-full items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
+>
+  <span className="material-symbols-outlined text-[18px]">
+    {expanded ? "expand_less" : "expand_more"}
+  </span>
+  <span className={containsActive ? "text-primary font-medium" : ""}>
+    {group.label}
+  </span>
+</button>
+```
+
+## 无障碍访问
+
+- 分组标题是 `<button>` 元素（不是带 onClick 的 `<div>`）。键盘用户可以 Tab 到它们，并按 Enter/Space。
+- `aria-expanded` 向屏幕阅读器传达状态。
+- 子项目是标准的 `<a>` 元素。不需要 ARIA 角色——它们就是链接。
+- 折叠的内容通过 `overflow: hidden` + `grid-template-rows: 0fr` 隐藏。屏幕阅读器会跳过它，因为它的高度为零。如果需要更严格的隐藏，可以加上带过渡延迟的 `visibility: hidden`。
+
+## 这不是什么
+
+- **不是树形视图。** 没有嵌套的子分组。两层（分组 → 项目）对于 12 个项目已经足够。
+- **不是响应式的。** 管理后台侧边栏是 `hidden md:flex`——它不会在移动端渲染。管理工作在桌面端进行。
+- **不是命令面板。** Cmd+K 搜索是另一个独立功能。分组用于空间导航，搜索用于回忆式导航。它们互为补充。
+
+## 最终效果
+
+之前：12 个项目，全部可见，毫无结构。
+之后：2 个独立项目 + 4 个分组（内部共 10 个项目），其中 3 个分组默认折叠。
+
+侧边栏显示 6 行而不是 12 行。管理员看到的是与当前任务相关的内容。添加新项目（用户标签、群发邮件）可以直接放进已有的分组，无需重构。
+
+有时候最好的功能，就是把你已经拥有的功能组织好。

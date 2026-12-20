@@ -1,0 +1,325 @@
+---
+title: 基于 Shingle 的算法
+description: 使用 NGram、QGram、Cosine、Jaccard、Sorensen-Dice、Overlap、Tversky 和 Tanimoto，通过 k-shingle 轮廓和集合比较字符串。
+sidebar:
+  order: 3
+---
+
+本页的大多数度量都会将字符串转换为其 **k-shingles**：每一个长度为 `k` 的连续窗口。对于 `k = 2`，`"night"` 变为 `ni`、`ig`、`gh` 和 `ht`。这些度量的区别在于是否保留每个 shingle 的出现次数，以及如何组合得到的集合。
+
+对于基于轮廓的度量，代价主要由 k-shingling 主导。对于大型数据集，请为每个字符串只计算一次轮廓，然后比较缓存的表示，而不是对每一对重新进行 shingling。
+
+## 轮廓与集合
+
+使用两种表示：
+
+- **轮廓**将每个不同的 shingle 映射到它出现的次数。`QGram` 和 `Cosine` 使用轮廓，因此重复的 shingle 会有贡献。
+- **集合**只包含每个不同的 shingle 一次，忽略计数。`Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky` 和 `Tanimoto` 使用集合。
+
+当 `k = 2` 时，`"aaaa"` 的轮廓是 `{'aa': 3}`，但集合是 `{'aa'}`。轮廓会看到额外的出现次数，因此 `QGram(2).distance("aaaa", "aa")` 为 `2`；集合度量会忽略它们，因此 `Jaccard(2).similarity("aaaa", "aa")` 为 `1.0`。
+
+```python
+from strsimpy.qgram import QGram
+
+qgram = QGram(2)
+print(sorted(qgram.get_profile("ABCD").items()))
+print(sorted(qgram.get_profile("a  b").items()))
+print(qgram.get_profile("aaaa"))
+```
+
+```text
+[('AB', 1), ('BC', 1), ('CD', 1)]
+[(' b', 1), ('a ', 1)]
+{'aa': 3}
+```
+
+### 空白规范化
+
+在进行 shingling 之前，本页中每个构建轮廓的类都会应用 Python 的 `re.sub(r"\s+", " ", text)`：每一段 Python 空白都变为一个 ASCII 空格。前导和尾随空白会被折叠为一个空格，但不会被移除。
+
+规范化在提取窗口之前发生，这就是为什么上面的 `qgram.get_profile("a  b")` 包含 shingles `"a "` 和 `" b"`。因此，对于给定的 `k`，`"Shang  Hai"` 和 `"Shang Hai"` 会产生相同的轮廓。
+
+`NGram` 是例外：它比较原始输入，不规范化空白。
+
+由于轮廓不记录其 shingle 大小，因此只应比较使用相同 `k` 构建的轮廓。为数据集中的所有字符串保留一个配置好的实例或一个显式的 `k`。
+
+## N-Gram（Kondrak）
+
+`NGram` 实现 Kondrak 的归一化 n-gram 距离。它不使用其他类的 shingle 轮廓机制：它比较原始字符序列，概念上在第一个字符串前添加 `n - 1` 个无法匹配输入字符的填充标记，以赋予开头更多权重，然后用最长原始字符串的长度对得到的编辑代价进行归一化。
+
+结果位于 `[0.0, 1.0]` 范围内；相同字符串的距离为 `0.0`。`NGram` 只暴露 `distance()`：没有 `similarity()`、没有 `get_k()`，也没有 `get_profile()`。构造函数为 `NGram(n=2)`，且 `n` 必须大于零（`NGram(0)` 会引发 `ValueError`）。`n` 属性可以读取和重新赋值。
+
+```python
+from strsimpy.ngram import NGram
+
+print(NGram(2).distance("ABCD", "ABTUIO"))
+print(NGram(2).distance("ShangHai", "Shang Hai"))
+print(NGram(2).distance("上海", "上海市"))
+```
+
+```text
+0.5833333333333334
+0.16666666666666666
+0.3333333333333333
+```
+
+由于 `"ShangHai"` 和 `"Shang Hai"` 相差一个空格，它们的距离是 `1/6` 而不是 `0`：输入空白是一个普通字符。Q-Gram 和集合度量会将连续的空白折叠为一个空格，但它们仍将那个单空格视为一个字符；它们对空格的存在并不敏感。在本实现中，填充也与每个输入字符都不同，因此输入中的换行符永远不会被误认为填充。
+
+## Q-Gram
+
+Q-Gram 距离（Ukkonen）是两个轮廓之差的 L1 范数：
+
+```text
+D(s0, s1) = SUM over shingles |count0(shingle) - count1(shingle)|
+```
+
+它统计出现次数，因此不相等的字符串对会产生整数 L1 距离。相等的原始字符串在 Python 绑定中会走快捷路径并返回 `0.0`（浮点数）。Q-Gram 是字符级对齐的一种廉价、基于轮廓的替代方案：轮廓一旦构建完成，比较它们的代价与不同 shingle 的数量呈线性关系，而不是完整编辑距离计算的二次代价。
+
+该类只提供距离；没有 `similarity()` 方法。如果需要归一化相似度，请使用本页中的某个相似度度量。
+
+```python
+from strsimpy.qgram import QGram
+
+qgram = QGram(2)
+print(qgram.get_profile("aaaa"))
+print(qgram.distance("ABCD", "ABCE"))
+print(qgram.distance("aaaa", "aa"))
+
+profile0 = qgram.get_profile("ABCD")
+profile1 = qgram.get_profile("ABCE")
+print(QGram.distance_profile(profile0, profile1))
+```
+
+```text
+{'aa': 3}
+2
+2
+2
+```
+
+`QGram.distance_profile()` 是一个静态方法，在实例上调用也可以。在 0.5.0 中，它和 `Cosine.similarity_profiles()` 既接受普通字典，也接受只读映射包装器，例如 `types.MappingProxyType` 和 `collections.UserDict`。
+
+构造函数默认 `k = 3`：`QGram(k=3)`。
+
+## 余弦相似度
+
+余弦相似度将每个轮廓视为计数向量：
+
+```text
+sim(s0, s1) = (V0 . V1) / (||V0|| * ||V1||)
+```
+
+计数很重要，但只通过它们的相对比例起作用，因此 `Cosine(2).similarity("aaaa", "aa")` 为 `1.0`。距离为 `1 - similarity`。
+
+```python
+from strsimpy.cosine import Cosine
+
+cosine = Cosine(2)
+s0 = "My first string"
+s1 = "My other string..."
+
+print(cosine.similarity(s0, s1))
+print(cosine.distance(s0, s1))
+print(cosine.similarity_profiles(cosine.get_profile(s0), cosine.get_profile(s1)))
+```
+
+```text
+0.5161854012087639
+0.4838145987912361
+0.5161854012087639
+```
+
+如果任一轮廓的范数为零（例如空白规范化后没有长度为 `k` 的 shingle），`similarity_profiles()` 返回 `0.0`，`distance()` 返回 `1.0`。直接处理字符串的方法会先对原始相等性做特殊处理，因此两个完全相同的仅含空白字符串的相似度仍为 `1.0`。
+
+```python
+from strsimpy.cosine import Cosine
+
+cosine = Cosine(4)
+print(cosine.similarity("    ", "foo bar"))
+print(cosine.distance("    ", "foo bar"))
+print(cosine.similarity("    ", "    "))
+print(cosine.similarity_profiles({}, {}))
+```
+
+```text
+0.0
+1.0
+1.0
+0.0
+```
+
+`Cosine` 必须显式指定 shingle 大小：`Cosine(k)`。没有默认值。
+
+## Jaccard 指数
+
+Jaccard 指数忽略计数，将每个字符串视为 shingle 的集合：
+
+```text
+sim(s0, s1) = |A intersect B| / |A union B|
+```
+
+距离为 `1 - similarity`。Jaccard 距离是一个度量，这使它适合依赖三角不等式的索引和最近邻搜索。
+
+```python
+from strsimpy.jaccard import Jaccard
+
+jaccard = Jaccard(2)
+print(jaccard.similarity("car", "bar"))
+print(jaccard.distance("car", "bar"))
+print(jaccard.similarity("aaaa", "aa"))
+```
+
+```text
+0.3333333333333333
+0.6666666666666667
+1.0
+```
+
+`Jaccard` 必须显式指定 shingle 大小：`Jaccard(k)`。相同的原始字符串在构建轮廓之前会特殊处理为 `1.0`。两个都产生空轮廓的不同字符串，其相似度为 `0.0`，距离为 `1.0`，因此仅含空白的输入表现如下：
+
+```python
+from strsimpy.jaccard import Jaccard
+
+print(Jaccard(3).similarity("   ", "   "))
+print(Jaccard(3).similarity("   ", "    "))
+```
+
+```text
+1.0
+0.0
+```
+
+第一对作为原始字符串相等。第二对不相等，并且两个输入在规范化后都无法产生 3-shingle，因此没有可比较的集合。
+
+## Sorensen-Dice 系数
+
+Sorensen-Dice 系数同样使用集合语义：
+
+```text
+sim(s0, s1) = 2 * |A intersect B| / (|A| + |B|)
+```
+
+距离为 `1 - similarity`。与 Jaccard 不同，这个距离不是度量。相同的原始字符串相似度为 `1.0`；如果两个不同字符串的轮廓都为空，则相似度为 `0.0` 而不是除以零。
+
+```python
+from strsimpy.sorensen_dice import SorensenDice
+
+dice = SorensenDice(2)
+print(dice.similarity("上海", "上海市"))
+print(dice.distance("上海", "上海市"))
+```
+
+```text
+0.6666666666666666
+0.33333333333333337
+```
+
+构造函数默认 `k = 3`：`SorensenDice(k=3)`。
+
+## Overlap 系数
+
+Overlap 系数（Szymkiewicz-Simpson）通过较小的集合来归一化交集：
+
+```text
+sim(s0, s1) = |A intersect B| / min(|A|, |B|)
+```
+
+由于分母是较小的集合，当一个 shingle 集合是另一个的子集时，相似度总是 `1.0`。这往往会产生比 Jaccard 或 Sorensen-Dice 更高的分数。距离为 `1 - similarity`，且不是度量。
+
+```python
+from strsimpy.overlap_coefficient import OverlapCoefficient
+
+print(OverlapCoefficient(3).similarity("eat", "eating"))
+print(OverlapCoefficient(3).distance("eat", "eating"))
+print(OverlapCoefficient(2).similarity("car", "bar"))
+print(OverlapCoefficient(2).distance("car", "bar"))
+```
+
+```text
+1.0
+0.0
+0.5
+0.5
+```
+
+构造函数默认 `k = 3`：`OverlapCoefficient(k=3)`。
+
+## Tversky 指数
+
+Tversky 指数通过独立地对两个集合差加权，对 Jaccard 和 Sorensen-Dice 进行推广：
+
+```text
+|A intersect B| / (|A intersect B| + alpha * |A - B| + beta * |B - A|)
+```
+
+输入会被转换为 k-shingle 的**集合**，因此重复的 shingle 只计数一次。当 `alpha = beta = 1.0` 时，该指数是 Jaccard 指数；当 `alpha = beta = 0.5` 时，它是 Sorensen-Dice 系数。
+
+```python
+from strsimpy.tversky import Tversky
+
+print(Tversky(1, 1.0, 1.0).similarity("abc", "bcd"))
+print(Tversky(1, 1.0, 0.0).similarity("abc", "ab"))
+print(Tversky(1, 1.0, 0.0).similarity("ab", "abc"))
+print(Tversky(2, 1.0, 1.0).similarity("aaa", "aa"))
+```
+
+```text
+0.5
+0.6666666666666666
+1.0
+1.0
+```
+
+当 `alpha != beta` 时，该指数是非对称的。`alpha` 为仅存在于第一个参数中的 shingle 加权，`beta` 为仅存在于第二个参数中的 shingle 加权。中间两个值是同一对字符串在相反方向上的结果，其中 `alpha = 1.0`、`beta = 0.0`：第一个字符串中多出的 shingle 会降低分数，而第二个字符串中多出的 shingle 不会。距离为 `1 - similarity`，因此在这种情况下它也是非对称的，并且不是度量。
+
+最后一个值说明了集合语义。对于 `k = 2`，`"aaa"` 和 `"aa"` 都产生集合 `{'aa'}`，因此相似度为 `1.0`。TextDistance 将重复的 shingle 作为多重集计数，对这一对会得到 `2/3`。
+
+构造函数为 `Tversky(k=3, alpha=1.0, beta=1.0)`。`alpha` 和 `beta` 都必须是有限的、非负的，且不能同时为零；否则构造函数会引发 `ValueError`。`alpha` 和 `beta` 可作为属性访问，`get_k()` 返回 shingle 大小。
+
+## Tanimoto 相似度
+
+对于二值向量或集合向量，标准的 Tanimoto 相似度恰好就是 Jaccard 指数：
+
+```text
+sim(s0, s1) = |A intersect B| / |A union B|
+```
+
+因此 `Tanimoto(k)` 委托给 `Jaccard(k)`，并共享其集合语义和空轮廓行为。距离为 `1 - similarity`，且是一个度量。
+
+```python
+from strsimpy.tanimoto import Tanimoto
+
+tanimoto = Tanimoto(2)
+print(tanimoto.similarity("night", "nacht"))
+print(tanimoto.distance("night", "nacht"))
+```
+
+```text
+0.14285714285714285
+0.8571428571428572
+```
+
+这里刻意不采用 TextDistance 的 Tanimoto，后者返回 `log2(Jaccard)`，对部分重叠会产生负相似度，对不相交输入会返回负无穷。本库实现标准的基于集合的系数。只暴露集合或二值定义；扩展的实值计数向量变体未实现。
+
+构造函数默认 `k = 3`：`Tanimoto(k=3)`。
+
+## Shingle 大小与轮廓辅助方法
+
+| 类 | 构造函数默认值 | Shingle 大小与轮廓 | 说明 |
+| --- | --- | --- | --- |
+| `NGram` | `NGram(n=2)` | `.n` 属性；无轮廓辅助方法 | 原始字符；仅 `distance()`；不规范化空白 |
+| `QGram` | `QGram(k=3)` | `get_k()`、`get_profile()`、`QGram.distance_profile()` | 轮廓；L1 距离；相等输入返回 `0.0` |
+| `Cosine` | 必须指定 `Cosine(k)` | `get_k()`、`get_profile()`、`similarity_profiles()` | 轮廓；距离为 `1 - similarity` |
+| `Jaccard` | 必须指定 `Jaccard(k)` | `get_k()`、`get_profile()` | 集合；度量距离 |
+| `SorensenDice` | `SorensenDice(k=3)` | `get_k()`、`get_profile()` | 集合 |
+| `OverlapCoefficient` | `OverlapCoefficient(k=3)` | `get_k()`、`get_profile()` | 集合；子集蕴含相似度 `1.0` |
+| `Tversky` | `Tversky(k=3, alpha=1.0, beta=1.0)` | `get_k()`、`get_profile()` | 集合；当 `alpha != beta` 时非对称 |
+| `Tanimoto` | `Tanimoto(k=3)` | `get_k()`、`get_profile()` | 集合；与 `Jaccard` 相同 |
+
+所有基于轮廓的类还暴露 `k` 属性用于表示 shingle 大小，而 `NGram` 使用 `n`。`get_profile()` 返回普通字典，因此可以缓存轮廓，并在之后使用 `QGram.distance_profile()` 或 `Cosine.similarity_profiles()` 进行比较。
+
+## 相关
+
+- [算法概览](/python-string-similarity/algorithms/)
+- [编辑距离算法](/python-string-similarity/algorithms/edit-distance/)：Levenshtein 以及 Q-Gram 所补充的其他字符级度量
+- [与其他库的兼容性](/python-string-similarity/guides/compatibility/)：与 TextDistance 的差异，包括 Tversky 集合语义和 Tanimoto

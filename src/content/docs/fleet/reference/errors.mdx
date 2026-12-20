@@ -1,0 +1,96 @@
+---
+title: 错误
+description: 稳定的错误码、HTTP 映射、配对与握手失败、工作区与 Git 冲突，以及 CLI 退出码。
+sidebar:
+  order: 5
+---
+
+每个 REST 失败、守护进程 RPC 错误和连接握手失败都使用同一种稳定的错误结构。
+
+## 错误结构
+
+```json
+{
+  "code": "not_found",
+  "message": "workspace ws_123 not found",
+  "details": { "workspace_id": "ws_123" }
+}
+```
+
+| 字段 | 必需 | 含义 |
+| --- | --- | --- |
+| `code` | 是 | 稳定的机器可读标识符。请匹配此字段，而不是 `message`。 |
+| `message` | 是 | 人类可读的解释。措辞可能会变化。 |
+| `details` | 否 | 可选的结构化上下文。 |
+
+HTTP 正文、机器连接上的 `error` 信封以及命令输出都使用相同的结构。内部故障会记录真实原因，但返回通用消息。
+
+## HTTP 状态映射
+
+| 代码 | HTTP | 发生时机 | 应对措施 |
+| --- | --- | --- | --- |
+| `invalid_request` | `400` | JSON 缺失或格式错误、必填字段为空、角色无效，或名称超过 120 个字符。 | 修正请求正文。`details` 和消息会指出具体字段。 |
+| `unauthorized` | `401` | Bearer 令牌缺失、格式错误、已撤销或未知。 | 使用当前的 `fla_` 或 `flu_` 令牌发送 `Authorization: Bearer <token>`。如果令牌已被撤销，请轮换令牌。 |
+| `forbidden` | `403` | 已通过身份验证但不被允许：只读 viewer 尝试写入、非 admin 尝试访问 admin 路由、组织不匹配、Git 写入被禁用，或缺少 Git 写入令牌。 | 使用具有写入或 admin 权限的角色，启用 `git.allow_writes`，或发送 `x-fleet-git-token`。 |
+| `not_found` | `404` | 未知资源，或资源归另一个组织所有。未匹配的 `/api/v1` 路由也使用此代码。 | 检查 ID 和组织范围。跨组织访问会故意返回 `404`，而不是 `403`。 |
+| `conflict` | `409` | 请求与当前状态冲突：移除仍有活动会话的工作区、在没有暂存内容时提交，或在存在冲突更改时检出。 | 解决下文所述的状态，然后重试。 |
+| `machine_offline` | `503` | 目标机器没有活跃的守护进程连接。 | 启动守护进程或等待其重新连接。`GET /api/v1/machines` 会显示状态。 |
+| `timeout` | `408` | 代理的守护进程请求超过了 `machines.request_timeout_ms`。 | 重试；如果持续存在，请检查守护进程负载和网络延迟。 |
+| `protocol_error` | `502` | 守护进程返回了无法使用的载荷，或连接违反了协议。 | 检查守护进程和 admin 版本。在机器重新连接后重试。 |
+| `internal` | `500` | 存储故障、序列化故障或其他意外的服务器错误。 | 重试一次。如果持续存在，请检查 admin 日志。响应会有意省略内部细节。 |
+
+## 配对与握手代码
+
+这些代码会出现在机器 WebSocket 握手过程中，并在配对后作为终止性断开原因出现。
+
+| 代码 | 发生时机 | 应对措施 |
+| --- | --- | --- |
+| `machine_not_paired` | 机器在没有固定密钥的情况下连接，或在配对前使用了令牌模式。 | 使用 `fleet daemon setup --server ... --code ...` 或 `fleet daemon pair` 进行配对。 |
+| `machine_token_required` | 机器已有固定密钥，但未提供机器令牌。 | 确保守护进程可以读取 `machine.key.token`，或重新配对以颁发一个令牌。 |
+| `pairing_code_invalid` | 配对码未知、已过期、尝试次数耗尽，或挑战签名被拒绝。 | 在 admin 上创建新的配对码并重试。检查守护进程时钟和密钥文件是否正确。 |
+| `machine_key_mismatch` | 出示的公钥与固定密钥不同且没有有效的轮换证明，机器令牌指向不同的机器 ID，或挑战 ID 未知。 | 使用 `fleet daemon rotate-key` 轮换密钥，让下一次握手出示轮换证明，或重新配对机器。 |
+| `machine_org_mismatch` | 机器已属于另一个组织，或组织分配与连接冲突。 | 以管理员身份使用 `fleet admin machines move-org <id> <org-id>` 移动机器，然后重新连接。 |
+| `forbidden` / revoked | 机器已被删除或撤销。 | 撤销是有意为之。使用 `fleet admin machines unrevoke <id>` 恢复访问，或删除并重新配对机器。 |
+
+终止性的配对和密钥错误会停止自动重连，直到操作员修复状态。瞬态网络和超时错误会继续按退避策略重试。
+
+## 会话、工作区与 Git 代码
+
+| 代码 | 发生时机 | 应对措施 |
+| --- | --- | --- |
+| `path_denied` | 文件、树、搜索或 Git 路径逃出了工作区根目录或 `workspace.allowed_roots`。 | 使用仍位于已注册根目录内的工作区相对路径。 |
+| `unsupported` | 提供程序未实现该操作，例如恢复通用 PTY 会话、批准 Claude 权限或请求结构化差异。 | 选择能力矩阵中包含该操作的提供程序。参见[提供程序](/fleet/reference/providers/)。 |
+| `provider_unavailable` | 请求的提供程序已注册，但其二进制文件或服务器不可用。 | 安装二进制文件、修正 `agent.*_bin`，或设置 OpenCode 服务器环境。 |
+| `conflict` | 阻止该操作的通用状态冲突。 | 解决底层状态；参见下文的具体情况。 |
+| `conflict`（工作区存在活动会话） | 删除仍有运行中或等待中会话的工作区。 | 使用 `fleet admin sessions close` 或 `sessions delete` 关闭或删除其会话，然后移除工作区。 |
+| `conflict`（无可提交内容） | 请求提交，但索引中没有已暂存的更改。 | 先暂存路径，或检查 `git.status`。 |
+| `conflict`（检出） | 分支检出会覆盖本地更改。 | 在检出前提交、贮藏或丢弃冲突的更改。 |
+| `not_a_repository` | Git 操作针对的工作区不是 Git 仓库。 | 仅在仓库工作区上运行该操作，或初始化一个仓库。 |
+| `file_too_large` | 文件超过 `workspace.max_file_bytes` 或请求的 `max_bytes`。 | 读取更小的范围或提高配置的限制。 |
+| `binary_file` | 因内容为二进制而拒绝读取文件。 | 使用支持二进制的客户端，或换一个文件。 |
+
+Git 写入失败会在返回错误前连同请求、结果和代码一起审计。
+
+## CLI 退出码
+
+| 命令 | 代码 | 含义 |
+| --- | --- | --- |
+| `fleet status`、`admin status`、`daemon status` | `0` | 健康：正在运行且健康端点有响应。 |
+| | `1` | 已停止：没有受管进程或可访问的服务。 |
+| | `2` | 降级：正在运行但不健康、与另一个监督器冲突，或尚未验证。 |
+| `fleet doctor` | `0` | 所有检查均通过。 |
+| | `1` | 至少一项检查报告 `FAIL`。警告不会使运行失败。 |
+| 任何其他命令 | `0` | 成功。 |
+| | 非零 | 校验、身份验证、确认或运行时错误。 |
+
+顶层 `fleet status` 在任一角色降级时返回 `2`，否则在任一角色停止时返回 `1`，否则返回 `0`。
+
+## 相关页面
+
+- [故障排查](/fleet/guides/troubleshooting/) 了解按症状组织的诊断与修复。
+- [CLI](/fleet/reference/cli/) 了解解析配对和服务状态的命令。
+- [配置](/fleet/reference/configuration/) 了解令牌、路径和权限。
+- [协议](/fleet/reference/protocol/) 了解握手顺序和终止性连接状态。
+- [REST API](/fleet/reference/api/) 了解端点约定和状态映射。
+- [工作原理](/fleet/how-it-works/) 了解系统概览。
+- [指南](/fleet/guides/) 了解恢复工作流。

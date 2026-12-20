@@ -1,0 +1,108 @@
+---
+title: OAuth 2.0 PKCE
+description: 使用 etsy-go 的 OAuth 2.0 授权码 + PKCE 辅助工具、作用域、刷新和自动刷新令牌源。
+sidebar:
+  order: 2
+---
+
+Etsy 要求原生应用使用 PKCE（`S256`），并要求提供 `https://` 重定向 URI。请使用系统浏览器进行授权，在回调时校验 `state`，并保留 `code_verifier` 直到令牌交换完成。
+
+## 端点
+
+`etsy-go` 默认指向 Etsy 官方端点：
+
+| 设置 | 默认值 |
+| --- | --- |
+| `DefaultAuthorizeURL` | `https://www.etsy.com/oauth/connect` |
+| `DefaultTokenURL` | `https://api.etsy.com/v3/public/oauth/token` |
+
+`OAuthConfig.AuthorizeURL` 和 `OAuthConfig.TokenURL` 可覆盖这些地址，主要用于测试。
+
+## 作用域
+
+已导出常用作用域常量：
+
+| 常量 | 值 |
+| --- | --- |
+| `ScopeShopsRead` | `shops_r` |
+| `ScopeShopsWrite` | `shops_w` |
+| `ScopeListingsRead` | `listings_r` |
+| `ScopeListingsWrite` | `listings_w` |
+| `ScopeTransactionsRead` | `transactions_r` |
+| `ScopeTransactionsWrite` | `transactions_w` |
+
+`RecommendedScopes()` 返回管理商品与订单履约的卖家工具常用作用域集合的新副本：`shops_r`、`listings_r`、`listings_w`、`transactions_r` 和 `transactions_w`。当 `OAuthConfig.Scopes` 为空时，会使用 `RecommendedScopes()`。
+
+## 授权码流程
+
+```go
+import (
+	"context"
+	"os"
+
+	etsy "github.com/luozhouyang/etsy-go"
+)
+
+oauthCfg := etsy.OAuthConfig{
+	ClientID:    os.Getenv("ETSY_API_KEY"),
+	RedirectURI: "https://localhost:47832/oauth/callback", // must match your registered HTTPS callback
+	Scopes:      etsy.RecommendedScopes(),
+}
+
+verifier := etsy.GeneratePKCEVerifier()
+authURL, err := oauthCfg.AuthCodeURL("single-use-state", verifier)
+if err != nil {
+	panic(err)
+}
+
+// Open authURL in a system browser. On callback, verify state, then exchange
+// code + verifier:
+token, err := oauthCfg.ExchangeCode(context.Background(), callbackCode, verifier)
+if err != nil {
+	panic(err)
+}
+```
+
+`GeneratePKCEVerifier` 返回由 `golang.org/x/oauth2` 生成的新随机 PKCE `code_verifier`。`AuthCodeURL` 使用 PKCE `S256` challenge 构建授权 URL。
+
+## 刷新令牌
+
+使用 `RefreshToken` 进行显式的刷新令牌交换：
+
+```go
+fresh, err := oauthCfg.RefreshToken(context.Background(), token.RefreshToken)
+if err != nil {
+	panic(err)
+}
+```
+
+或者创建一个自动刷新的 `oauth2.TokenSource` 并将其传给 API 客户端：
+
+```go
+tokenSource, err := oauthCfg.TokenSource(context.Background(), token)
+if err != nil {
+	panic(err)
+}
+
+client, err := etsy.NewClient(etsy.Config{
+	APIKey:      os.Getenv("ETSY_API_KEY"),
+	TokenSource: tokenSource,
+})
+```
+
+`TokenSource` 的优先级高于 `Config.AccessToken`。客户端会在每次请求时向令牌源请求令牌，并将结果作为 `Authorization: <TokenType> <AccessToken>` 发送；当令牌类型为空时默认使用 `Bearer`。
+
+## 校验
+
+`OAuthConfig` 会校验必需输入：
+
+- `ClientID` 为必填项。
+- `AuthCodeURL` 和 `ExchangeCode` 需要 `RedirectURI` 以及非空的 PKCE verifier。
+- `AuthCodeURL` 需要非空的 `state`。
+- `ExchangeCode` 需要非空的授权码。
+- `RefreshToken` 需要非空的刷新令牌。
+- `TokenSource` 需要非 nil 的令牌。
+
+## HTTP 客户端
+
+`OAuthConfig.HTTPClient` 可覆盖 OAuth HTTP 客户端。为 nil 时，使用超时为 30 秒（`DefaultHTTPTimeout`）的客户端。

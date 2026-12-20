@@ -1,0 +1,218 @@
+---
+title: "数据库设计：货件模型与外部履约跟踪"
+description: 当履约发生在你的系统之外时，如何建模货件——跟踪 Amazon FBA 订单、同步承运商事件，以及知道何时发送送达邮件。
+sidebar:
+  order: 24
+---
+
+你的商店接单。你的商店收钱。但你的商店不发包裹。Amazon FBA 发。
+
+这带来一个建模挑战：货件存在于别人的系统中。你无法控制它何时发货、由哪家承运商配送、何时送达。你只能观察。货件表是对外部现实的投影，由同步任务定期更新。
+
+本文介绍如何对这种观察建模——以及为什么它比看起来更难。
+
+## 核心问题：你到底在跟踪什么？
+
+货件不是一个包裹。货件是你的系统对某个包裹旅程的认知。这个区别很重要：
+
+- Amazon 创建履约订单。你不会立刻看到。
+- Amazon 分配承运商和运单号。你在下一次同步时得知。
+- 承运商在每个检查点扫描包裹。你在下一次同步时得知。
+- 包裹送达。你在下一次同步时得知。
+
+每一条货件数据按定义都是过期的。同步任务每 15 分钟跑一次。包裹可能 14 分钟前就已送达。你的系统还不知道。
+
+这意味着货件表是外部状态的缓存，而不是事实来源。请据此设计。
+
+## Schema
+
+```sql
+CREATE TABLE shipments (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  amazon_fulfillment_id TEXT NOT NULL,
+  carrier TEXT,
+  tracking_number TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  estimated_delivery_date INTEGER,
+  events_json TEXT,
+  synced_at INTEGER,
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+小表。七个有意义的列。我们逐一说明它们为何存在。
+
+## 与 Amazon 的关联
+
+```typescript
+amazonFulfillmentId: text("amazon_fulfillment_id").notNull(),
+```
+
+当你的系统调用 SP-API 创建履约订单时，Amazon 返回一个履约 ID。这是你用于后续所有查询的句柄：“履约 `amazon_fulfillment_id` 的状态是什么？”
+
+它是 `NOT NULL`，因为只有在履约请求成功后才创建货件行。如果 SP-API 拒绝请求，就不会有货件行——订单改为得到一个 `fulfillment_error`。
+
+为什么不把它当主键？因为 Amazon 的 ID 格式可能改变，也因为你最终可能支持非 Amazon 履约（第三方物流提供商）。你自己的 `id` 是稳定的。
+
+## 承运商与运单号：在获知之前可空
+
+```typescript
+carrier: text("carrier"),
+trackingNumber: text("tracking_number"),
+```
+
+两者都可空。履约订单刚创建时，Amazon 还没分配承运商。包裹在仓库队列中等待。承运商和运单号稍后才会在后续同步中出现。
+
+面向顾客的订单页在这些字段填充前显示“处理中”，之后切换为“已发货”并显示运单号。这个转换由同步任务更新这些字段来驱动。
+
+为什么承运商用字符串而不是枚举？因为 Amazon 使用数十家承运商（UPS、USPS、FedEx、DHL、区域承运商、Amazon Logistics）。维护一个跟随 Amazon 承运商列表的枚举是一场必败之战。字符串永远正确。
+
+## 状态：映射 Amazon 的状态机
+
+```typescript
+status: text("status").notNull().default("pending"),
+```
+
+状态值映射 Amazon 的履约生命周期：
+
+```
+pending → in_progress → shipped → delivered
+                ↓
+            cancelled
+```
+
+- `pending`：已创建履约订单，尚未取件。
+- `in_progress`：包裹已拣选、打包，正在运往承运商。
+- `shipped`：已交给承运商，运单号可用。
+- `delivered`：已确认送达扫描。
+- `cancelled`：Amazon 无法履约（FBA 仓库缺货、受限商品）。
+
+关键转换是 `shipped → delivered`。它触发“您的订单已送达”邮件。同步任务检测到这一转换并发出通知。
+
+## 事件 JSON：跟踪历史
+
+```typescript
+eventsJson: text("events_json"),
+```
+
+它把承运商的扫描事件存为 JSON 数组：
+
+```json
+[
+  {
+    "timestamp": "2026-07-25T14:30:00Z",
+    "location": "Portland, OR",
+    "status": "Delivered",
+    "description": "Package delivered to front door"
+  },
+  {
+    "timestamp": "2026-07-25T08:15:00Z",
+    "location": "Portland, OR",
+    "status": "Out for delivery",
+    "description": "Package on vehicle for delivery"
+  },
+  {
+    "timestamp": "2026-07-24T22:00:00Z",
+    "location": "Sacramento, CA",
+    "status": "In transit",
+    "description": "Arrived at sorting facility"
+  }
+]
+```
+
+为什么用 JSON 而不是 `shipment_events` 表？
+
+1. **读取模式。** 事件总是作为完整列表按时间顺序读取。它们从不被单独筛选（“显示波特兰的所有事件”）。JSON 数组完美服务于此。
+2. **写入模式。** 每次同步都会整体替换事件。SP-API 返回完整事件列表。你用新数组覆盖 `events_json`。规范化表需要先全删再全插，更慢且更易出错。
+3. **体量。** 一个典型货件有 5-15 个事件。约 2KB JSON。不值得为此付出单独一张表的 join 成本。
+
+这些事件显示在订单跟踪页上。顾客能看到完整旅程。不需要单独的“跟踪”微服务。
+
+## 预计送达：承诺
+
+```typescript
+estimatedDeliveryDate: integer("estimated_delivery_date", { mode: "timestamp" }),
+```
+
+Amazon 在创建履约订单时提供预计送达窗口。“已发货”邮件显示的就是它：“预计送达：2026 年 7 月 28 日。”
+
+它可空，因为并非总是可用。有些承运商不提供预估。有些国际货件时间线不确定。
+
+既然只是预估，为什么还要存？因为顾客需要一个参照点。“您的包裹将在 7 月 28 日左右送达”远比“您的包裹终将送达”好得多。即使差了一天，它也设定了预期。
+
+## 同步时间戳
+
+```typescript
+syncedAt: integer("synced_at", { mode: "timestamp" }),
+```
+
+这一行最后一次从 SP-API 更新是什么时候？它的作用与商品表的 `synced_at` 相同：
+
+1. 同步任务查询“过去 15 分钟未同步的货件”来找到待办工作。
+2. 管理后台显示“5 分钟前更新”以体现新鲜度。
+3. 如果某个货件卡在 `shipped` 状态好几天，`synced_at` 能告诉你同步任务到底还在不在跑。
+
+## 同步循环
+
+货件表由周期性的同步任务供给：
+
+```
+每 15 分钟：
+  1. SELECT shipments WHERE status NOT IN ('delivered', 'cancelled')
+  2. 对每个货件调用 SP-API getFulfillmentOrder(amazon_fulfillment_id)
+  3. 将返回的 status/events 与存储值比较
+  4. 如果发生变化：
+     a. UPDATE 货件行
+     b. 如果新状态 = 'shipped'：发送已发货邮件
+     c. 如果新状态 = 'delivered'：发送已送达邮件，更新订单状态
+     d. 如果新状态 = 'cancelled'：发送失败邮件，更新订单状态
+  5. UPDATE synced_at = now
+```
+
+同步任务是货件表的唯一写入者（除了履约时的初始创建）。没有任何顾客操作或管理员操作会直接修改货件数据。它是一个只读投影，由单一写入者更新。
+
+## 每个订单一个货件（通常如此）
+
+Schema 允许每个订单多个货件（`order_id` 上没有 UNIQUE）。为什么？
+
+因为 Amazon 可以把一个履约订单拆成多个包裹。如果顾客下单三件商品，其中一件在另一个仓库，Amazon 会发两个包裹。每个包裹有自己的运单号。
+
+实践中，这在独立商店规模下很少见。但 schema 无需修改就能支持。订单页会显示该订单的所有货件，每个都有自己的跟踪信息。
+
+## 与订单状态的关联
+
+货件状态驱动订单状态：
+
+```typescript
+// In the sync job:
+if (newShipmentStatus === "shipped") {
+  await db.update(orders)
+    .set({ status: "shipped" })
+    .where(eq(orders.id, shipment.orderId));
+}
+
+if (newShipmentStatus === "delivered") {
+  await db.update(orders)
+    .set({ status: "delivered" })
+    .where(eq(orders.id, shipment.orderId));
+}
+```
+
+订单状态由货件状态派生。订单不会独立转换到“已发货”——它等待货件告诉它。这让两张表保持一致。货件是物理现实的权威；订单反映它。
+
+## 这个模型不做什么
+
+- **不做实时跟踪。** 同步任务每 15 分钟跑一次。顾客看不到实时 GPS 更新。在独立商店规模下，15 分钟的滞后可以接受。实时跟踪需要承运商 webhook，那是另一套系统。
+- **不对退货/退款建模。** 退货通过 Amazon 的系统处理。店面不管理退货物流。如果需要，一张 `returns` 表会引用货件。
+- **不做多承运商比价。** 我们不比较 UPS 和 FedEx 的价格。Amazon FBA 选择承运商。我们只是观察。
+- **不做签名确认。** 有些承运商提供签收服务。我们不跟踪。如果顾客对送达有争议，那是客服对话，不是数据模型问题。
+
+## 设计原则
+
+货件表体现了与外部系统集成的一条关键原则：**为你观察到的东西建模，而不是为你控制的东西建模。**
+
+你无法控制 Amazon 何时发货。你无法控制他们用哪家承运商。你无法控制包裹何时送达。你只能轮询、比较、更新。Schema 反映了这一点：迟到的数据用可空字段，新鲜度用同步时间戳，形状会变的数据用 JSON blob。
+
+对抗外部系统的数据模型会导致脆弱的代码。接受它，并在其上构建一个干净的投影，会让系统在外部 API 变慢、变化或宕机时优雅降级。

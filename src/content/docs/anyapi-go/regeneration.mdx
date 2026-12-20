@@ -1,0 +1,48 @@
+---
+title: 代码生成
+description: 从上游 AnyAPI 的 OpenAPI 与目录快照重新生成 anyapi-go 的类型化提供方。
+sidebar:
+  order: 8
+---
+
+生成文件（`generated_*.go`）由上游 `getanyapi-com/sdks` 的 `openapi.json` 和 `catalog.json` 快照生成。原始 JSON 快照有意不提交，也不随 Go 模块分发。代码生成器位于 `generator/` 下独立的嵌套 Go 模块中，该模块不包含在已发布的根模块内。
+
+## 重新生成
+
+```sh
+cd generator
+go run . -out ..                        # fetch openapi.json + catalog.json from upstream main
+go run . -source /path/to/sdks -out ..  # or use local snapshots
+go run . -source /path/to/sdks -out .. -check
+```
+
+## 生成器标志
+
+| 标志 | 用途 |
+| --- | --- |
+| `-source DIR` | 包含 `openapi.json` 和 `catalog.json` 的本地目录。 |
+| `-openapi PATH\|URL` | 显式指定 OpenAPI 输入；默认为上游 `main` 快照。 |
+| `-catalog PATH\|URL` | 显式指定 catalog 输入；默认为上游 `main` 快照。 |
+| `-out DIR` | 写入 `generated_*.go` 的 Go 模块根目录（默认 `..`）。 |
+| `-revision LABEL` | 可选的上游修订版本，记录在生成文件的头部注释中。 |
+| `-check` | 将生成文件与磁盘内容比较，如发现漂移或过期的生成文件则失败。 |
+| `-ir-out FILE` | 写入提取出的中间表示 JSON 以供检查。 |
+
+## 生成原理
+
+生成器从 `getanyapi-com/sdks` 读取 `openapi.json` 和 `catalog.json`，并：
+
+1. 从 OpenAPI 3.1 schema 和目录条目中提取归一化的中间表示（IR），匹配上游 SDK 契约的命名、分页、封装展开、dash 归一化和分阶段 SKU 规则。
+2. 生成类型化的 Go 输入/数据结构体、平台命名空间、类型化运行方法和游标分页迭代器。
+3. 在 `-check` 模式下对照磁盘验证生成的目录树。
+
+原始 JSON 快照绝不会写入根 Go 模块（通过 `-ir-out` 输出的可选临时 IR 除外，该文件已加入 gitignore）。生成器有自己的 `go.mod`，因此根模块的使用者绝不会引入生成器源码或依赖。
+
+## 生成器测试
+
+```sh
+cd generator
+go test ./...
+```
+
+生成的代码已提交，并由根模块中的 CI 测试覆盖。

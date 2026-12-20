@@ -1,0 +1,141 @@
+---
+title: Git
+description: 查看状态和差异，然后在 Git 写策略约束下暂存、提交和切换分支。
+sidebar:
+  order: 4
+---
+
+Fleet 为工作区提供了一套聚焦的 Git 工作流：状态、差异、分支、暂存与取消暂存、提交以及检出。守护进程在机器上运行 Git；管理端代理请求并记录结果。
+
+## 目标
+
+安全地审查更改、创建提交，并在不离开 Fleet 的情况下切换或创建分支，同时遵守 Git 写策略。
+
+## 前提条件
+
+- 位于在线机器上且 `is_git_repository = true` 的工作区。
+- `admin` 或 `member` 用户。`viewer` 可以读取状态和差异，但不能写入。
+- 已启用 Git 写入操作。`git.allow_writes` 默认为 `true`；当其为 `false` 时，所有用户的暂存、提交和检出都会被禁用。
+- 如果配置了 `git.write_token`，调用方还必须提供它。在 Web UI 中，可在**设置 → Git 写入令牌**下设置。REST 客户端通过 `X-Fleet-Git-Token` 请求头发送。
+
+## 步骤
+
+<Steps>
+  <Step title="查看状态和差异">
+    打开工作区并选择**更改**窗格。它会列出已修改、已暂存、未跟踪和冲突的文件，并为每个文件提供统一差异。
+
+    只读 Git 端点对所有角色可用：
+
+    - `GET /api/v1/workspaces/{id}/git/status`
+    - `GET /api/v1/workspaces/{id}/git/diff`
+    - `GET /api/v1/workspaces/{id}/git/diff/summary`
+    - `GET /api/v1/workspaces/{id}/git/diff/raw`
+    - `GET /api/v1/workspaces/{id}/git/branches`
+    - `GET /api/v1/workspaces/{id}/git/log`
+
+    结构化文件差异在达到 5,000 行或 512 KiB 时停止，并设置 `truncated`。被截断的差异会显示**原始差异**操作，该操作会下载 `/git/diff/raw?path=...` 以获取完整补丁；即使原始下载也达到守护进程输出上限，仪表板也会报告这一点。API 调用方在将补丁视为完整之前，应检查 `X-Fleet-Truncated` 响应头。
+  </Step>
+
+  <Step title="暂存或取消暂存文件">
+    选择一个文件并选择**暂存**或**取消暂存**，或从窗格标题栏暂存全部内容。路径始终相对于工作区；绝对主机路径会被拒绝。
+
+    ```bash
+    curl -fsS -X POST \
+      -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
+      -H "X-Fleet-Git-Token: $FLEET_GIT_TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"paths":["src/parser.rs"]}' \
+      https://fleet.example.com/api/v1/workspaces/<workspace-id>/git/stage
+    ```
+
+    仅在配置了写入令牌时才发送 `X-Fleet-Git-Token` 请求头。
+
+    使用 `"paths":["."]` 暂存整个工作树。
+  </Step>
+
+  <Step title="提交">
+    在 UI 中输入非空的提交信息并确认。守护进程提交索引并返回提交哈希和分支。
+
+    <Tabs>
+      <TabItem label="Web UI">
+        填写提交信息，查看已暂存文件列表，然后选择**提交**。审计记录会记录该操作。
+      </TabItem>
+      <TabItem label="REST API">
+        ```bash
+        curl -fsS -X POST \
+          -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
+          -H "X-Fleet-Git-Token: $FLEET_GIT_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{"message":"Refactor parser entry point"}' \
+          https://fleet.example.com/api/v1/workspaces/<workspace-id>/git/commit
+        ```
+
+        传入 `"paths":["src/parser.rs"]` 仅提交这些路径，或传入 `"amend":true` 修改上一次提交。
+      </TabItem>
+    </Tabs>
+
+    空提交会返回 `409 conflict`。空提交信息或仅含空白的提交信息会以 `invalid_request` 被拒绝。
+  </Step>
+
+  <Step title="切换或创建分支">
+    使用“更改”窗格中的分支控件切换到现有分支或创建新分支。分支名称在检出前会经过验证。
+
+    ```bash
+    curl -fsS -X POST \
+      -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
+      -H "X-Fleet-Git-Token: $FLEET_GIT_TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"branch":"feature/parser","create":true}' \
+      https://fleet.example.com/api/v1/workspaces/<workspace-id>/git/checkout
+    ```
+
+    设置 `"create":false` 可切换到现有分支。如果工作树更改与目标分支冲突，请求会返回 `409 conflict`。
+  </Step>
+</Steps>
+
+## Fleet 不做什么
+
+Fleet 有意不提供 push、merge、rebase、reset、tag 或远程管理操作。`fleet` CLI 也没有 Git 子命令；受支持的操作请使用 Web UI 或 REST API，其余操作请使用 shell 或 CI。现有命令请参阅 [CLI](/fleet/reference/cli/)。
+
+每次写入都会记录操作者、工作区、操作、路径和结果。拒绝行为也会被审计，因此 `403` 在 `fleet admin audit` 中可见。
+
+## 验证
+
+```bash
+fleet admin audit --limit 20
+```
+
+- 文件在已暂存和未暂存分组之间移动。
+- 提交出现在工作区日志顶部。
+- 分支控件显示你检出的分支。
+- 审计条目记录 `git.stage`、`git.commit` 或 `git.checkout`，且 `outcome: ok`。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| 出现 `403` 且提示 "Git write operations are disabled" | `git.allow_writes = false` | 在管理端和守护进程配置中将其设为 `true`，然后重启两者。 |
+| 出现 `403` 且提示 "missing or invalid git write token" | 已设置 `git.write_token`，但调用方未提供 | 在设置中输入令牌，或在 REST 调用中发送 `X-Fleet-Git-Token`。 |
+| 出现 `409` 且提示 "nothing to commit" | 索引为空 | 提交前先暂存文件。 |
+| 出现 `400 invalid_request` 且提示 "commit message must not be empty" | 提交信息为空或仅含空白 | 输入非空的提交信息。 |
+| 出现 `409` 及冲突消息 | 本地更改与目标分支冲突，或存在合并状态 | 在 shell 中解决更改，然后重试检出。 |
+| `400 not_a_repository` | 工作区根目录不是 Git 仓库 | 注册一个仓库根目录并重新加载工作区。 |
+| `404 not_found` | 工作区 ID 错误，或该工作区属于另一个组织 | 使用自己组织中的工作区。 |
+| `503 machine_offline` | 所属守护进程已断开连接 | 启动守护进程并重试。 |
+| 绝对路径被拒绝 | 路径必须相对于工作区 | 使用如 `src/main.rs` 的路径，而不是 `/path/to/repo/src/main.rs`。 |
+
+关于查询参数和响应结构，请参阅 [Git API](/fleet/reference/api/git/)；关于共享错误信封，请参阅[错误](/fleet/reference/errors/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="管理会话" icon="ph:chat-circle-dots" href="/fleet/guides/sessions/">
+    返回产生这些更改的智能体会话。
+  </Card>
+  <Card title="用户与角色" icon="ph:users-three" href="/fleet/guides/users-and-roles/">
+    控制谁可以读取以及谁可以写入。
+  </Card>
+  <Card title="配置参考" icon="ph:sliders" href="/fleet/reference/configuration/">
+    查阅 `git.allow_writes`、`git.write_token` 和环境变量覆盖项。
+  </Card>
+</CardGrid>

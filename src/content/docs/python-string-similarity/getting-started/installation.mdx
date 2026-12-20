@@ -1,0 +1,89 @@
+---
+title: 安装
+description: 安装预构建的 strsimpy wheel，或从源码构建 Rust 扩展。
+sidebar:
+  order: 1
+---
+
+该包以 `strsimpy` 为名发布在 PyPI 上。对大多数用户来说，预构建的 wheel 是推荐选项；只有当你的平台没有兼容的 wheel，或你正在开发该库本身时，才需要从源码构建。
+
+## 从 PyPI 安装
+
+```bash
+pip install -U strsimpy
+```
+
+这是推荐方式。它会在受支持的平台上安装预构建的扩展模块，无需 Rust 工具链。
+
+<Aside type="caution" title="旧包名已弃用">
+请使用 `strsimpy`。历史上的 `strsim` 包名已弃用，不应再安装。
+</Aside>
+
+## 要求
+
+| 场景 | 要求 |
+| --- | --- |
+| 预构建 wheel | Python 3.10-3.13。无需 Rust 工具链。 |
+| 源码分发包 | Python 3.10-3.13、Rust 1.85 或更新版本，以及 C 编译器。 |
+| 可编辑开发安装 | 源码要求，外加一个 Git 检出。 |
+
+项目在 CI 中测试 Python 3.10、3.11、3.12 和 3.13。
+
+## 预构建 wheel
+
+发布的 wheel 是为 CPython 3.10 及更新版本构建的 abi3 wheel，因此单个 wheel 即可覆盖所有受支持的 Python 版本。
+
+| 平台 | 架构 | 说明 |
+| --- | --- | --- |
+| Linux | x86_64、aarch64 | manylinux (glibc) 和 musllinux (Alpine) |
+| macOS | x86_64、arm64 | Intel 和 Apple silicon |
+| Windows | x64 | |
+
+## 从源码构建
+
+如果没有兼容的 wheel，`pip` 会自动从源码分发包构建。要强制进行源码构建：
+
+```bash
+pip install --no-binary strsimpy strsimpy
+```
+
+源码构建需要 Rust 1.85 或更新版本的工具链以及 C 编译器。[maturin](https://www.maturin.rs/) 在 `pyproject.toml` 中声明为构建后端，因此 `pip` 会在需要时将其安装到隔离的构建环境中。
+
+## 可编辑开发安装
+
+如需开发该库本身，请克隆仓库并以可编辑模式安装：
+
+```bash
+git clone https://github.com/luozhouyang/python-string-similarity.git
+cd python-string-similarity
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -U pip
+pip install -e .
+```
+
+`pip install -e .` 使用 maturin 构建扩展并将其安装到活动环境中。当你在迭代 Rust 代码时，`maturin develop --release` 会就地重新构建并重新安装扩展。
+
+## 验证安装
+
+```bash
+python -c "import strsimpy; print(strsimpy.__version__)"
+```
+
+当前版本会输出：
+
+```text
+0.5.0
+```
+
+## Python API 兼容性
+
+Python API 与纯 Python 版本相比没有变化。0.4.0 版本将实现迁移到了 Rust，但导入方式、类名、构造函数选项和方法名都保持不变。
+
+```python
+from strsimpy import Levenshtein, JaroWinkler
+
+from strsimpy.levenshtein import Levenshtein as ModuleLevenshtein
+```
+
+两种导入路径解析到相同的类，因此现有代码和旧示例中使用的按模块导入方式都可以继续工作。

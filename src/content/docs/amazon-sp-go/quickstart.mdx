@@ -1,0 +1,102 @@
+---
+title: 快速开始
+description: 创建 amazon-sp-go 客户端、调用生成的 SP-API 包，并在使用 NewTransport 时使用独立的生成客户端。
+sidebar:
+  order: 1
+---
+
+## 安装
+
+```sh
+go get github.com/luozhouyang/amazon-sp-go@v1.0.0
+```
+
+需要 Go 1.26 或更高版本。
+
+## 创建客户端
+
+`NewClient` 会校验配置、创建一个共享的已认证
+`Transport`，并为每个 SP-API 模型构造生成的 `*ClientWithResponses`。每个模型都作为提升字段暴露，例如 `client.OrdersV0`、
+`client.Feeds20210630`、`client.Reports20210630` 等。
+
+```go
+client, err := spapi.NewClient(spapi.Config{
+	ClientID:        os.Getenv("SPAPI_CLIENT_ID"),
+	ClientSecret:    os.Getenv("SPAPI_CLIENT_SECRET"),
+	RefreshToken:    os.Getenv("SPAPI_REFRESH_TOKEN"),
+	RoleARN:         os.Getenv("SPAPI_ROLE_ARN"),
+	AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
+	SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+	Region:          spapi.RegionNA,
+})
+if err != nil {
+	panic(err)
+}
+```
+
+## 调用操作并获取类型化响应
+
+```go
+createdAfter := "2026-01-01T00:00:00Z"
+resp, err := client.OrdersV0.GetOrdersWithResponse(context.Background(), &ordersv0.GetOrdersParams{
+	MarketplaceIds: []string{"ATVPDKIKX0DER"},
+	CreatedAfter:   &createdAfter,
+})
+if err != nil {
+	panic(err)
+}
+
+switch {
+case resp.JSON200 != nil && resp.JSON200.Payload != nil:
+	for _, order := range resp.JSON200.Payload.Orders {
+		fmt.Println(order.AmazonOrderID)
+	}
+	if resp.JSON200.Payload.NextToken != nil {
+		fmt.Println("next token:", *resp.JSON200.Payload.NextToken)
+	}
+case resp.JSON429 != nil:
+	// Throttled; inspect resp.Headers429 for rate-limit and request ID headers.
+	fmt.Println("rate limited:", resp.HTTPResponse.StatusCode)
+default:
+	fmt.Printf("status %d: %s\n", resp.HTTPResponse.StatusCode, string(resp.Body))
+}
+```
+
+生成的客户端方法有两种形式：
+
+- `OperationWithResponse(...)` 返回类型化响应包装器，包含 `JSON200`、
+  `JSON400`、`JSON403`、`JSON404`、`JSON429`、`JSON500`、`JSON503`、
+  对应的 `HeadersNNN` 结构体、`HTTPResponse` 和 `Body`。
+- `Operation(...)` 返回底层的 `*http.Response`。
+
+接受请求体的操作还提供
+`...WithBodyWithResponse(...)` 变体，接受 `io.Reader` 和内容类型。
+
+## 独立的生成包
+
+你可以直接将生成的包与 `spapi.NewTransport` 一起使用：
+
+```go
+transport, err := spapi.NewTransport(cfg)
+if err != nil {
+	panic(err)
+}
+orders := ordersv0.NewClientWithResponses(
+	spapi.Endpoint(spapi.RegionNA, false),
+	ordersv0.WithHTTPClient(transport),
+)
+```
+
+`spapi.Endpoint(region, sandbox)` 返回区域 SP-API 端点；当
+`sandbox` 为 true 时会带上 `sandbox.` 主机前缀。请保持区域和 sandbox 标志
+与传输层配置一致，以确保请求签名与端点匹配。
+
+## 查看生成的包
+
+```sh
+go doc github.com/luozhouyang/amazon-sp-go
+go doc github.com/luozhouyang/amazon-sp-go/api/ordersv0
+```
+
+完整包列表请参阅 [API 包](/amazon-sp-go/api-packages/)，
+响应处理详情请参阅 [响应与错误](/amazon-sp-go/responses-and-errors/)。

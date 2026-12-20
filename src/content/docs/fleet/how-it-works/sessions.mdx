@@ -1,0 +1,246 @@
+---
+title: 会话
+description: 智能体会话的生命周期——创建、提示、流式输出、权限、中断、恢复、关闭以及重启恢复。
+sidebar:
+  order: 4
+---
+
+会话是一次智能体对话的持久句柄。它记录智能体使用的机器、工作区、提供方和工作目录，以及转录和权限请求。守护进程拥有实时会话；管理端保留元数据投影，并代理守护进程的转录。
+
+## 生命周期概览
+
+<pre class="mermaid">{`
+stateDiagram-v2
+  [*] --> Creating
+  Creating --> Starting: 提供方已解析
+  Creating --> Failed: 启动失败
+  Creating --> Terminated: 已中止
+  Starting --> Running: 进程就绪
+  Starting --> Failed: 启动错误
+  Starting --> Terminated: 已中止
+  Running --> WaitingForInput: 轮次完成
+  Running --> WaitingForPermission: 请求审批
+  Running --> Interrupted: 中断或关闭
+  Running --> Completed: 提供方已完成
+  Running --> Failed: 提供方错误
+  Running --> Terminated: 关闭
+  WaitingForInput --> Running: send_message
+  WaitingForInput --> Interrupted: 中断
+  WaitingForInput --> Completed: 提供方已完成
+  WaitingForInput --> Failed: 提供方错误
+  WaitingForInput --> Terminated: 关闭
+  WaitingForPermission --> Running: 已批准或已拒绝
+  WaitingForPermission --> WaitingForInput: 轮次完成
+  WaitingForPermission --> Interrupted: 中断
+  WaitingForPermission --> Failed: 提供方错误
+  WaitingForPermission --> Terminated: 关闭
+  Interrupted --> Running: 恢复
+  Interrupted --> Completed: 提供方已完成
+  Interrupted --> Failed: 提供方错误
+  Interrupted --> Terminated: 关闭
+  Completed --> Terminated: 关闭或清理
+  Failed --> Terminated: 关闭或清理
+  Terminated --> [*]
+`}</pre>
+
+`interrupted` 有意不是活跃状态。没有任何提供方进程拥有它，因此它不计为正在运行的会话，也不会阻止删除工作区。受支持的提供方可以恢复它。
+
+## 工作原理
+
+<Steps>
+  <Step title="创建">守护进程根据工作区策略解析 cwd，在 `creating` 状态创建会话，并发出 `session.created`。校验失败不会创建任何持久内容。</Step>
+  <Step title="启动">会话进入 `starting`。提供方成功启动后进入 `running`。提供方启动失败会发出 `session.error`，删除该行，并发出原因为 `provider start failed` 的 `session.deleted`。</Step>
+  <Step title="发送提示">`send_message` 要求会话处于 `running` 或 `waiting_for_input` 且没有进行中的轮次。运行时会记录用户消息，发出 `turn.started` 和 `message.completed`，并把内容交给提供方。</Step>
+  <Step title="流式输出">提供方会发出 `message.started`、短暂的 `message.delta` 事件以及最终的 `message.completed`。增量事件仅实时存在；最终消息才是权威的转录行。推理内容以实时 `agent.reasoning.delta` 事件到达，随后是一个持久的 `agent.reasoning.completed` 块。</Step>
+  <Step title="请求权限">结构化提供方会发出 `permission.requested`，会话进入 `waiting_for_permission`。批准或拒绝会发出对应事件，投递原生决策，并让会话返回 `running`。在 `accept-edits` 访问模式下，工作区范围内的编辑请求可以改为由策略批准：守护进程会发出带凭据（`auto_approved`、`policy_rule`）的 `permission.approved`，且不会弹出提示。`auto` 将此扩展到工作区读取。Shell、网络、删除和工作区之外的请求仍然会询问。`full-access` 会批准每个提供允许选项的请求，但前提是守护进程、控制平面和组织策略全部启用它。</Step>
+  <Step title="中断">中断会取消待处理权限，中断所有进行中的轮次，发出 `turn.interrupted`，并让会话进入 `interrupted`。</Step>
+  <Step title="恢复">仅允许从 `interrupted` 恢复，且仅当提供方报告支持 `resume` 时。会话返回 `running`。</Step>
+  <Step title="关闭或删除">关闭会终止提供方，并在终态 `terminated` 中保留历史。删除会移除这些行，发出 `session.deleted`，并丢弃该会话较早的待处理 outbox 条目。</Step>
+  <Step title="重启后恢复">守护进程会修复过期的子行，无上限地加载每个活跃会话，将其标记为 `interrupted` 并设置 `last_error.code = daemon_restarted`，同时设置 `metadata.restored = true`。恢复后的会话是只读的。</Step>
+</Steps>
+
+## 创建、发送提示与流式输出
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant A as 浏览器或 CLI
+  participant AD as fleet-admin
+  participant D as fleet-daemon
+  participant R as AgentRuntime
+  participant P as Provider
+
+  A->>AD: POST /api/v1/sessions
+  AD->>D: agent.sessions.create
+  D->>D: 按工作区策略解析 cwd
+  D->>R: start_session(provider, cwd, config)
+  R->>R: 状态 creating
+  R-->>AD: session.created
+  R->>P: start
+  P-->>R: ready
+  R->>R: 状态 running
+  R-->>AD: 会话元数据
+  AD-->>A: 会话
+
+  A->>AD: POST /api/v1/sessions/:id/messages
+  AD->>D: agent.sessions.send_message
+  D->>R: send_message
+  R->>R: 开始轮次，记录用户消息
+  R-->>AD: turn.started, message.completed
+  R->>P: send_message(content)
+  P-->>R: message.started, message.delta ...
+  R-->>AD: 实时事件
+  P-->>R: message.completed, turn.completed
+  R->>R: 状态 waiting_for_input
+`}</pre>
+
+## 权限审批
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant P as Provider
+  participant R as AgentRuntime
+  participant AD as fleet-admin
+  participant B as 浏览器
+
+  P->>R: permission.requested
+  R->>R: 登记待处理请求，状态 waiting_for_permission
+  R-->>AD: permission.requested
+  AD-->>B: 工具名称与输入
+  B->>AD: 批准或拒绝
+  AD->>R: agent.permissions.respond
+  R->>P: 原生决策
+  R-->>AD: permission.approved 或 permission.rejected
+  R->>R: 状态 running
+`}</pre>
+
+如果提供方没有原生审批通道，运行时会在本地解决该请求。投递失败会将请求标记为 `delivery_failed`，而不是假装它已成功。Claude 在此适配器中不暴露权限响应通道，因此其审批不会通过 Fleet 路由。
+
+## 状态转换表
+
+| 起始状态 | 允许的下一状态 | 说明 |
+| --- | --- | --- |
+| `creating` | `starting`、`failed`、`terminated` | 不能直接跳到 `running`；启动必须经过 `starting`。 |
+| `starting` | `running`、`failed`、`terminated` | 提供方成功启动是唯一成功的出口。 |
+| `running` | `waiting_for_input`、`waiting_for_permission`、`interrupted`、`completed`、`failed`、`terminated` | 正常操作状态。 |
+| `waiting_for_input` | `running`、`interrupted`、`completed`、`failed`、`terminated` | 新消息会让它返回 `running`。 |
+| `waiting_for_permission` | `running`、`waiting_for_input`、`interrupted`、`completed`、`failed`、`terminated` | 解决后返回 `running`。 |
+| `interrupted` | `running`、`completed`、`failed`、`terminated` | 当提供方支持时可恢复；从不是活跃状态。 |
+| `completed` | `terminated` | 终态历史在删除前仍可查询。 |
+| `failed` | `terminated` | 错误保留在 `last_error` 中。 |
+| `terminated` | 无 | 最终状态。 |
+
+对于 `creating`、`starting`、`running`、`waiting_for_input` 和 `waiting_for_permission`，`is_active` 返回 true。对于 `interrupted`、`completed`、`failed` 和 `terminated`，它返回 false。
+
+## cwd 策略
+
+| 输入 | 行为 |
+| --- | --- |
+| 仅有 `workspace_id`，没有 cwd | 默认为工作区根目录。 |
+| `workspace_id` 加 cwd | cwd 必须规范化到工作区根目录内；否则返回 `path_denied`。 |
+| 没有 `workspace_id`，但有 cwd | cwd 必须存在、是目录，并规范化到此守护进程上注册的某个工作区内；否则返回 `path_denied`。 |
+| 两者都没有 | 作为无效输入被拒绝。 |
+
+<Aside type="tip" title="比较规范路径，而非字符串前缀">
+  守护进程在比较之前会同时规范化工作区根目录和所请求的 cwd。像 `../outside` 这样的路径，或解析到根目录之外的符号链接，即使其文本以根目录字符串开头，也会被拒绝。
+</Aside>
+
+## 每用户展示状态
+
+固定、归档、标签、文件夹和已读标记都是设置它们的用户的个人状态。它们存放在按调用者作为键的独立管理端表中，绝不存放在会话行本身，因此守护进程的协调（它会重写会话自身的列）无法覆盖它们。
+
+| 关注点 | 存放位置 | 说明 |
+| --- | --- | --- |
+| 固定、归档、标签、文件夹 | `session_ui_state`、`session_folder_members` | 按用户保存；引导 token 使用一个共享的旧版键 |
+| 已读标记 | `session_reads` | 单调递增的水位线，而不是计数器 |
+| 未读 | 推导得出 | `last_activity_at > last_read_at`；终态会话永远不会未读 |
+| 智能体活动 | `agent_sessions.last_activity_at` | 由管理端的事件投影在助手消息、轮次完成、权限与问题请求、错误和通知时推进 |
+
+`archived` 是可见性，不是生命周期：归档会让会话从默认列表中隐藏，但不会关闭它。`terminated` 仍然是生命周期的结束状态。会话的 `ui` 字段由管理端按请求附加；守护进程从不发送它，因此忽略该字段的旧客户端不受影响。
+
+## 转录数据与保留策略
+
+守护进程拥有转录，并为每条消息、工具调用、轮次、权限、问题和已完成的推理块保留一行持久记录。智能体最新的计划按每个会话一行存储（`agent_plans`）：计划会相互替换，因此只有当前计划会保留，`session.get` 会将其作为 `plan` 返回（当智能体从未发布计划时省略该字段）。缺少该字段的旧版守护进程仍能为新客户端生成有效的详情响应。
+
+计划、通知、用量、活动和终端输出事件具有不同的生命周期：
+
+| 事件 | 持久性 | 客户端处理 |
+| --- | --- | --- |
+| `agent.plan.updated` | 持久，重启后恢复最新计划 | 重新加载后渲染为计划行 |
+| `agent.notice` | 持久，重连时重放 | 原地渲染；客户端侧有数量上限 |
+| `agent.reasoning.delta` | 仅实时 | 流式写入可折叠的思考行 |
+| `agent.reasoning.completed` | 持久，重连时重放 | 权威思考块；上限为 64 KiB |
+| `agent.usage.updated` | 仅实时 | 头部用量；重新加载后丢失 |
+| `agent.activity.changed` | 仅实时 | 活动指示器；重新加载后丢失 |
+| `agent.terminal.output` | 仅实时 | 仅用于显示的终端缓冲区，仅保留尾部 |
+
+仅实时事件用于在一轮运行期间驱动 UI。对 `session.get` 的重新获取是找回任何遗漏内容的恢复路径，这就是只有持久状态会被拉回转录的原因。
+
+## 管理端的会话视图
+
+管理端存储会话元数据以及内存中的会话到机器缓存，而不是转录或实时的权限/问题载荷。详情请求会将 `agent.sessions.get` 转发给守护进程，并返回守护进程的轮次、消息、工具调用、权限、问题以及推理块。如果机器离线或守护进程不再报告该会话，管理端会返回已存储的元数据并设置 `metadata.history_unavailable = true`，轮次、消息、工具调用、权限/问题/推理数组均为空，并将活跃会话标记为 `interrupted`。
+
+| 操作 | 管理端行为 |
+| --- | --- |
+| 列表 | 将已存储的元数据与实时的守护进程状态合并；除非 `include_closed=true`，否则终态会话保持隐藏。 |
+| 获取 | 在线时代理守护进程转录；否则返回元数据以及 `history_unavailable`。 |
+| 关闭 | 转发关闭操作，并让该行保持在终态 `terminated`。 |
+| 删除 | 转发 `agent.sessions.delete`，随后移除管理端行。 |
+| 删除工作区 | 当有活跃会话属于该工作区时返回 HTTP 409。 |
+
+## 设计决策
+
+| 决策 | 备选方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 显式转换矩阵 | 自由形式的状态赋值 | 非法转换会被拒绝，因此 UI 和管理端永远不会看到不可能的状态。 | 新增状态需要更新矩阵。 |
+| 每个会话同一时间只有一个进行中的轮次 | 并发轮次 | 提供方协议面向轮次；排序保持简单。 | 一轮运行期间不能发送第二条提示。 |
+| 持久的用户消息，短暂的增量 | 持久化每个增量 | 限制写入量；最终消息才具权威性。 | 重连可能会丢失部分文本。 |
+| `interrupted` 不是活跃状态 | 把所有非终态都计为活跃 | 没有进程拥有该会话；不会阻止删除工作区。 | 调用方必须显式恢复。 |
+| 恢复后的会话为只读 | 重启时自动恢复 | 避免崩溃后重复执行。 | 旧会话无法继续。 |
+| 关闭保留历史，删除移除历史 | 关闭时删除 | 保留审查与审计能力。 | 在显式删除前存储会增长。 |
+| cwd 必须位于工作区内 | 允许任意宿主目录 | 防止会话读写任意宿主路径。 | 必须先注册工作区。 |
+
+## 失败模式与保证
+
+| 失败 | 会发生什么 | 保证 |
+| --- | --- | --- |
+| cwd 逃逸出其工作区 | `path_denied`；不会创建会话。 | 会话无法指向未注册的路径。 |
+| 提供方启动失败 | `session.error`、清理、`session.deleted`。 | 没有幽灵会话或孤儿进程。 |
+| 在错误状态下发送消息 | RPC 以无效状态错误失败；不会开始轮次。 | 转录顺序得以保持。 |
+| 在一轮运行期间发送第二条消息 | 被单轮次规则拒绝。 | 轮次不会在会话内交错。 |
+| 提供方发送失败 | `turn.failed`、`session.error`，状态为 `failed`。 | 失败在会话上可见。 |
+| 对终态会话执行中断 | 空操作。 | 中断可安全重试。 |
+| 对未中断或不支持的会话执行恢复 | 以无效状态或不支持错误拒绝。 | 能力声明保持诚实。 |
+| 守护进程重启 | 活跃会话变为 `interrupted`，子进程被取消，事件被发出。 | 历史保留；转录仍可查询。 |
+| 管理端收到属于其他机器的会话事件 | 被丢弃但会确认。 | 一台机器无法修改另一台机器的会话。 |
+| 管理端收到未知会话的事件 | 不确认；重放会先投递 `session.created`。 | 创建顺序先于依赖它的事件。 |
+| 在存在活跃会话时删除工作区 | HTTP 409。 | 正在运行的智能体不会失去其工作目录。 |
+| 删除操作与较旧的 outbox 事件发生竞态 | 该会话较旧的条目会被丢弃。 | 游标不会因为管理端已无法拥有的事件而停滞。 |
+
+## 配置与限制
+
+| 设置 | 值 |
+| --- | --- |
+| 会话状态 | `creating`、`starting`、`running`、`waiting_for_input`、`waiting_for_permission`、`interrupted`、`completed`、`failed`、`terminated` |
+| 轮次状态 | `pending`、`running`、`completed`、`interrupted`、`failed` |
+| 消息角色 | `user`、`assistant`、`system` |
+| 工具调用状态 | `pending`、`running`、`completed`、`failed`、`cancelled` |
+| 权限状态 | `pending`、`approved`、`rejected`、`timed_out`、`cancelled`、`delivery_failed` |
+| 进行中的轮次 | 每个会话 1 个 |
+| 内存上限 | 2,000 个轮次、5,000 条消息、5,000 个工具调用 |
+| 持久历史 | 完整转录保留在 `daemon-storage` 中 |
+| 管理端请求超时 | 30 s |
+| 关闭可见性 | 除非 `include_closed=true`，否则隐藏终态会话 |
+| 重启标记 | `metadata.restored = true`、`last_error.code = daemon_restarted` |
+
+## 相关文档
+
+- [智能体运行时](/fleet/how-it-works/agent-runtime/) — 会话背后的进程层。
+- [事件](/fleet/how-it-works/events/) — 转录与状态事件如何传递。
+- [存储](/fleet/how-it-works/storage/) — 会话与转录存放的位置。
+- [连接](/fleet/how-it-works/connection/) — 承载会话 RPC 的传输。
+- [安全](/fleet/how-it-works/security/) — 结合上下文的权限与路径策略。
+- [会话指南](/fleet/guides/sessions/) — 创建和操作会话。
+- [错误参考](/fleet/reference/errors/) — `path_denied`、`daemon_restarted` 及相关错误码。
+- [协议参考](/fleet/reference/protocol/) — 会话 RPC 方法名。

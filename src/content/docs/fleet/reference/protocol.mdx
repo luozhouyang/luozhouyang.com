@@ -1,0 +1,336 @@
+---
+title: 线路协议
+description: Fleet 守护进程连接的连接信封、RPC 方法、事件帧、游标、心跳和重连行为。
+sidebar:
+  order: 3
+---
+
+守护进程向 admin 的 `/ws/machine` 维护一条出站 WebSocket 连接。两个方向都使用承载 JSON 信封的 WebSocket 文本帧。admin 对机器进行身份验证，将已授权的 RPC 请求转发给它，并接收事件后再转发给浏览器。
+
+当前协议版本为 `1`。admin 接受当前版本及前两个版本（即 N−2 窗口），因此守护进程升级最多可以比 admin 落后两个发布版本；窗口之外的版本会在握手期间、发送任何挑战之前被拒绝。比 admin 更新的守护进程也会被拒绝，因此当跨越超过两个协议版本时，请先升级 admin。
+
+## 信封
+
+| 字段 | 类型 | 必需 | 含义 |
+| --- | --- | --- | --- |
+| `version` | 数字 | 是 | 协议版本。当前为 `1`。 |
+| `stream_id` | 字符串 | 是 | 逻辑流名称。请求和响应使用 `default`；事件使用 `events`。仅供信息参考。 |
+| `message_id` | 字符串 | 请求和响应 | 关联 ID，通常为 `msg_...`。已知时，错误帧会回显请求 ID。 |
+| `type` | 字符串 | 是 | `request`、`response`、`error` 或 `event`。 |
+| `method` | 字符串 | 请求 | RPC 方法名称。 |
+| `event` | 字符串 | 事件 | 事件帧名称。 |
+| `sequence` | 数字 | 事件 | 由发送方分配的单调事件序列。用于信息性排序；admin 不使用它进行缺口检测。 |
+| `cursor` | 数字 | 持久事件 | 守护进程发件箱游标，由 admin 确认。 |
+| `payload` | 任意 | 是 | 由方法或事件定义的 JSON 值。 |
+
+### 请求
+
+```json
+{
+  "version": 1,
+  "stream_id": "default",
+  "message_id": "msg_01J...",
+  "type": "request",
+  "method": "workspace.tree.list",
+  "payload": { "workspace_id": "ws_123", "path": "src", "limit": 200 }
+}
+```
+
+### 响应
+
+响应会回显请求的 `message_id`，并在 `payload` 中携带方法结果。
+
+```json
+{
+  "version": 1,
+  "stream_id": "default",
+  "message_id": "msg_01J...",
+  "type": "response",
+  "payload": { "path": "src", "entries": [], "next_cursor": null }
+}
+```
+
+### 错误
+
+错误帧携带与 REST API 相同的稳定 `ApiError` 结构。
+
+```json
+{
+  "version": 1,
+  "stream_id": "default",
+  "message_id": "msg_01J...",
+  "type": "error",
+  "payload": { "code": "not_found", "message": "workspace ws_123 not found" }
+}
+```
+
+### 临时事件
+
+临时事件仅限实时，没有 `cursor`。重连后不会重放。
+
+```json
+{
+  "version": 1,
+  "stream_id": "events",
+  "type": "event",
+  "event": "agent.event",
+  "sequence": 7,
+  "payload": { "event_id": "evt_...", "type": "message.delta", "text": "Hel" }
+}
+```
+
+### 持久事件
+
+持久事件会附加发件箱 `cursor`。admin 使用 `events.ack` 确认该确切的游标。
+
+```json
+{
+  "version": 1,
+  "stream_id": "events",
+  "type": "event",
+  "event": "agent.event",
+  "sequence": 8,
+  "cursor": 42,
+  "payload": { "event_id": "evt_...", "type": "message.completed" }
+}
+```
+
+## 握手
+
+<pre class="mermaid">{`
+sequenceDiagram
+    participant D as fleet-daemon
+    participant A as fleet-admin
+    D->>A: connection.hello
+    A->>D: connection.auth_challenge
+    D->>A: connection.auth
+    A->>D: connection.accepted
+    loop Every heartbeat interval
+        D->>A: connection.heartbeat
+        A->>D: response (heartbeat_ack)
+    end
+    D->>A: event agent.event
+    A->>D: request events.ack
+`}</pre>
+
+1. 守护进程发送 `connection.hello`，其中包含其机器 ID、元数据、协议版本、公钥、可选配对码，以及它实现的能力。
+2. admin 校验版本窗口、机器、撤销状态和配对模式，然后发送带有 nonce 的 `connection.auth_challenge`。
+3. 守护进程使用其 Ed25519 密钥对 nonce 签名，并发送 `connection.auth`。如果其密钥已更改，还会包含由先前固定的密钥签名的轮换证明。
+4. admin 验证签名，消费配对码或记录轮换，注册连接，并发送 `connection.accepted`，其中包含连接 ID、协商后的心跳间隔、能力交集，以及（配对后）机器令牌和组织。
+
+如果凭据无法通过重试变为有效，则身份验证失败是终止性的：已撤销、未配对、需要令牌、配对码无效、密钥不匹配和组织不匹配。
+
+### 能力
+
+`connection.hello.capabilities` 是一个可选的字符串数组。admin 只保留它自己也实现的名称，并在 `connection.accepted.capabilities` 中回显该交集；未知名称会被忽略，因此省略该字段的旧版守护进程仍保持兼容。该数组最多包含 32 个条目。
+
+| 能力 | 含义 |
+| --- | --- |
+| `durable_events` | 守护进程附加发件箱游标并遵循 `events.ack`。 |
+| `ack_batch` | `events.ack` 在 `cursors` 中接受多个已应用的发件箱序列。 |
+| `idempotency` | 守护进程在变更类 RPC 上遵循 `options.idempotency_key`。 |
+| `token_rotation` | 守护进程在回复前持久化 `connection.rotate_token`。如果活动连接未声明支持该能力，admin 会拒绝轮换。 |
+
+`ack_batch` 会改变 `events.ack` 的结构：`cursor` 携带最新的已应用序列，`cursors` 携带批次中每个已应用的序列。`cursors` 为空时会省略。守护进程每个请求最多接受 1,024 个序列，并且只会在连续的已确认前缀上推进游标，同时保留乱序序列直到缺口补齐。
+
+能力描述的是单条连接生命周期内的行为。守护进程会在每次握手时重新声明这些能力，因此升级后的重连可以在不重启 admin 的情况下获得新能力。
+
+## 客户端状态
+
+<pre class="mermaid">{`
+stateDiagram-v2
+    [*] --> Disconnected
+    Disconnected --> Connecting
+    Connecting --> Authenticating
+    Authenticating --> Connected
+    Authenticating --> Failed
+    Connected --> Reconnecting
+    Connected --> Disconnected
+    Reconnecting --> Connecting
+    Failed --> [*]
+`}</pre>
+
+仅当发生终止性的身份验证错误时才会进入 `Failed`。其他所有失败都会回到 `Disconnected` 或 `Reconnecting`，并按退避策略重试。
+
+## 方法目录
+
+方法名称是稳定的 API。
+
+### 连接
+
+| 方法 | 方向 | 用途 |
+| --- | --- | --- |
+| `connection.hello` | 守护进程到 admin | 第一个帧；标识机器。 |
+| `connection.auth_challenge` | admin 到守护进程 | 服务器 nonce。 |
+| `connection.auth` | 守护进程到 admin | 已签名的挑战响应和可选的轮换证明。 |
+| `connection.accepted` | admin 到守护进程 | 连接 ID、心跳间隔、可选的机器令牌。 |
+| `connection.heartbeat` | 守护进程到 admin | 存活请求。 |
+| `connection.heartbeat_ack` | admin 到守护进程 | 对心跳的响应。 |
+| `connection.disconnect` | 任一方 | 请求断开连接。 |
+| `connection.rotate_token` | admin 到守护进程 | 通过已身份验证的连接提供替换用的机器令牌。守护进程会在回复前持久化它。 |
+
+### 事件与健康
+
+| 方法 | 方向 | 用途 |
+| --- | --- | --- |
+| `events.ack` | admin 到守护进程 | 确认已应用的持久发件箱序列：`cursor`，以及可选的 `cursors` 批次。 |
+| `health.get` | admin 到守护进程 | 守护进程的健康状态和版本。 |
+
+### 智能体
+
+| 方法 | 用途 |
+| --- | --- |
+| `agent.features.get` | 报告可选运行时特性，例如守护进程的 `full_access` 开关。对于旧版守护进程，字段默认为 `false`。 |
+| `agent.providers.list` | 列出提供程序描述符和能力。 |
+| `agent.sessions.create` | 启动会话。 |
+| `agent.sessions.list` | 列出会话。可选 `status` 过滤器和 `limit`；有数量限制的列表会先返回活动会话，然后返回最近更新的会话。 |
+| `agent.sessions.get` | 获取会话及其轮次、消息、工具调用和权限。可选的 `history_limit` 和 `history_before` 会返回一个按轮次对齐的分页，并带有 `history.has_more` 和 `history.next_before`。响应包含实时的 `queue`、提供程序的 `commands` 和带更新时间戳的 `subagents`、每进程的 `state_epoch`，以及从先前进程恢复的 `dropped_prompts`。 |
+| `agent.sessions.send_message` | 投递用户消息。 |
+| `agent.sessions.queue.get` | 读取实时提示队列。 |
+| `agent.sessions.queue.add` | 将消息排队到当前轮次之后。 |
+| `agent.sessions.queue.remove` | 移除一个已排队的提示。 |
+| `agent.sessions.queue.clear` | 移除所有已排队的提示。 |
+| `agent.sessions.queue.resume` | 在停止或失败后恢复自动调度。 |
+| `agent.sessions.queue.steer` | 提升一个已排队的提示并中断当前轮次。 |
+| `agent.sessions.interrupt` | 中断当前轮次。 |
+| `agent.sessions.resume` | 恢复可恢复的会话。 |
+| `agent.sessions.shutdown` | 停止智能体进程。 |
+| `agent.sessions.delete` | 删除会话及其历史记录。 |
+| `agent.permissions.list` | 列出会话的权限请求。 |
+| `agent.permissions.respond` | 批准或拒绝权限请求。 |
+
+### 工作区
+
+| 方法 | 用途 |
+| --- | --- |
+| `workspace.list` | 列出已注册的工作区。 |
+| `workspace.register` | 将目录注册为工作区。 |
+| `workspace.get` | 获取单个工作区。 |
+| `workspace.remove` | 注销工作区。 |
+| `workspace.tree.list` | 使用游标分页列出目录。 |
+| `workspace.file.read` | 读取文件，可选择基于 ETag 的条件读取。 |
+| `workspace.file.stat` | 获取文件状态，并返回大小、mtime、二进制标志和弱 ETag。 |
+| `workspace.file.range` | 读取一个有界字节范围，供 admin 的原始下载和 HTTP `Range` 端点使用。 |
+| `workspace.file.search` | 搜索文本文件。 |
+
+### Git
+
+| 方法 | 用途 |
+| --- | --- |
+| `git.status` | 工作树状态。 |
+| `git.diff` | 完整差异。 |
+| `git.diff.summary` | 差异统计。 |
+| `git.diff.raw` | 原始统一补丁；当结构化差异被截断时的完整回退。 |
+| `git.branches` | 分支列表。 |
+| `git.log` | 提交历史。 |
+| `git.stage` | 暂存路径。 |
+| `git.unstage` | 取消暂存路径。 |
+| `git.commit` | 创建提交。 |
+| `git.checkout` | 检出或创建分支。 |
+
+Git 写入方法在转发前由 admin 授权并审计。
+
+## 事件帧
+
+| 事件 | 含义 |
+| --- | --- |
+| `agent.event` | 规范化的智能体事件，例如 `message.delta`、`tool.completed`、`permission.requested`、`agent.plan.updated`、`agent.commands.updated`、`agent.subagents.updated` 或 `agent.queue.updated`。持久事件携带 `cursor`；仅实时事件（`message.delta`、`agent.activity.changed`、`agent.queue.updated`、`agent.subagents.updated`、终端输出及类似遥测）不携带。 |
+| `workspace.event` | 工作区变更，例如创建或删除文件。 |
+| `git.status.changed` | 工作树发生更改；请重新获取 Git 状态。 |
+| `machine.status` | 机器元数据或在线/离线状态发生变化。 |
+| `connection.state` | 机器连接变为在线或离线。 |
+
+协议中还有三个名称：`agent.session` 用于会话级通知，`platform.lagged` 用于订阅者落后时的浏览器事件套接字，`platform.heartbeat` 每 15 秒发出一次，以便浏览器客户端检测半开套接字。`platform.lagged` 和 `platform.heartbeat` 由 admin 生成，而不是守护进程。
+
+## 网关与平台事件
+
+`GatewayEvent` 是 admin 侧对连接活动的进程内表示：`MachineConnected`、`MachineDisconnected`、`MachineEvent` 和 `Heartbeat`。事件服务消费它，并为浏览器生成 `PlatformEvent` 值。
+
+`PlatformEvent` 携带：
+
+| 字段 | 含义 |
+| --- | --- |
+| `event_id` | 唯一事件 ID，通常为 `evt_...`。 |
+| `sequence` | 从守护进程携带的排序标签；投递正确性不依赖它。 |
+| `type` | 事件帧名称。 |
+| `timestamp` | 事件时间。 |
+| `machine_id`、`workspace_id`、`session_id` | 可选的作用域标识符。 |
+| `org_id` | 拥有该事件的组织。admin 根据机器的组织设置它，以便浏览器套接字限定投递范围。 |
+| `payload` | 事件特定的 JSON。 |
+
+admin 将转录、权限和问题事件转发给浏览器，但不会将它们镜像到 admin 存储中。会话创建快照、状态变更、标题、错误和删除会投影到 admin 数据库。
+
+浏览器套接字只投递 `org_id` 与票据组织匹配的事件；`platform.heartbeat` 和 `platform.lagged` 例外。bootstrap 令牌不能打开该套接字。
+
+## 序列与游标
+
+- 对于智能体事件，`sequence` 是按会话的发送方序列；服务器生成的事件使用按机器的计数器。它是信息性排序和诊断标签；admin 不使用它进行缺口检测。
+- `event_id` 是幂等键。持久智能体事件会在内存和 `processed_agent_events` 中去重，因此未确认写入后的重放最多只会被应用一次。
+- `cursor` 是持久事件的守护进程发件箱序列。admin 在应用事件后使用 `events.ack` 确认它。当双方都声明 `ack_batch` 时，确认会以最多 512 个已应用序列为批次，大约每 100 ms 发送一次。
+- 确认是幂等的，并且可能乱序到达；守护进程会保留发件箱直到缺口补齐，并且只会在连续前缀上推进游标。
+- 临时事件没有游标，绝不会重放，并且不得把持久 ID 从去重集合中挤掉。
+- 对于 admin 尚不知道的会话，其智能体事件会被延迟处理，admin 会请求一次经过防抖的 `agent.sessions.list` 对账。60 秒后仍无法解析会话时，该事件会被确认并计入 `fleet_admin_unresolved_session_events_total`，这样单个未知会话就不会无限期阻塞机器的发件箱。
+
+## 心跳
+
+守护进程每隔 `connection.heartbeat_interval_ms`（默认 `15000`）发送一次 `connection.heartbeat`。
+
+```json
+{
+  "sent_at": "2026-01-01T00:00:00Z",
+  "sequence": 12,
+  "uptime_secs": 3600,
+  "active_sessions": 2,
+  "status": "online"
+}
+```
+
+admin 以响应帧作答：
+
+```json
+{
+  "received_at": "2026-01-01T00:00:00Z",
+  "sequence": 12,
+  "server_time": "2026-01-01T00:00:00Z"
+}
+```
+
+admin 会在 `machines.heartbeat_timeout_ms`（默认 `45000`）之后将机器标记为离线。当守护进程在 `max(3 x heartbeat interval, 45 seconds)` 时间内未收到任何入站流量时，它会关闭自己的套接字。断开连接还会将该机器的活动会话投影为 `interrupted`，并设置 `last_error=machine_offline`；在网关消费者滞后后，admin 会根据实时连接对账其机器注册表。
+
+## 超时与退避
+
+| 行为 | 值 |
+| --- | --- |
+| 握手帧超时 | 10 秒。 |
+| 代理请求超时 | `machines.request_timeout_ms`，默认 30 秒。 |
+| 初始重连延迟 | 500 毫秒。 |
+| 重连增长 | 带抖动的指数增长，上限为 `connection.reconnect_max_ms`，默认 30 秒。 |
+| 退避重置 | 保持连接超过 30 秒会重置尝试计数器。 |
+
+终止性的身份验证错误会停止重连，直到操作员修复机器状态。
+
+## 大载荷与流帧
+
+文件和差异是请求/响应数据，而不是实时流：
+
+- 文件读取受 `workspace.max_file_bytes` 限制。大文件通过 `workspace.file.stat` 加 64 KiB 的 `workspace.file.range` 调用进行分页；admin 将它们作为 HTTP `Range`/分块下载提供。
+- 结构化差异按文件获取（带 `path` 的 `git.diff`），并先获取摘要。每个文件上限为 5,000 行或 512 KiB，并标记为 `truncated`；`git.diff.raw` 返回完整补丁，如果命令输出上限将其截断，该补丁自身也会被标记。不会流式传输任何内容。
+- 载荷可能携带大量数据的持久智能体事件上限为 1 MiB。冗长的字段会被截断，载荷会标记为 `truncated: true`；身份字段（`event_id`、ID 和 `type`）会保留，以确保去重和投影仍可工作。
+- 仅实时的流字符串（`message.delta.text`、`tool.input.delta.partial_input` 以及终端输出 text/data）每个字段上限为 256 KiB，并以相同方式标记。
+- 对于超过 4 MiB 的发件箱行，守护进程会确认并删除它，而不是永远重放，因此单个超大载荷不会阻塞后续事件。
+
+`StreamFrame` 定义了 `open`、`chunk`、`end` 和 `cancel` 帧，默认块大小为 64 KiB，最大块为 1 MiB，最多支持 64 个并发流。它保留用于真正的服务器推送数据，例如终端输出或实时智能体事件；当前实现并未使用它，二进制 WebSocket 帧会被忽略。
+
+## 取消
+
+协议类型中存在 `CancelRequest` 和 `timeout_ms` 请求选项，但尚未实现 RPC 取消。转发的请求要么完成、要么超时，要么以错误失败。不要依赖取消正在执行的方法。
+
+## 相关页面
+
+- [连接](/fleet/how-it-works/connection/) 了解上下文中的连接生命周期。
+- [注册](/fleet/how-it-works/enrollment/) 了解配对、密钥和令牌颁发。
+- [事件](/fleet/how-it-works/events/) 了解事件管道。
+- [工作区](/fleet/how-it-works/workspace/) 了解遍历和读取文件的方法。
+- [Git](/fleet/how-it-works/git/) 了解读取和写入方法组。
+- [错误](/fleet/reference/errors/) 了解协议和配对代码。
+- [故障排查](/fleet/guides/troubleshooting/) 了解连接失败。

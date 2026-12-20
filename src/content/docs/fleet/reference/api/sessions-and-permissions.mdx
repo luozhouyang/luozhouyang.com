@@ -1,0 +1,390 @@
+---
+title: 会话和权限
+description: Fleet admin API 的智能体会话生命周期、权限批准和用户问题端点。
+sidebar:
+  order: 3
+---
+
+会话表示机器上运行的智能体进程。这些端点创建、检查、控制和删除会话，并解决智能体提出的权限和用户问题请求。所有路径都以 `/api/v1` 开头。
+
+## 认证与授权
+
+调用使用 `Authorization: Bearer <token>`，其中令牌为 `fla_` admin 令牌或 `flu_` 用户令牌。会话从其机器继承所属组织，权限从其会话继承。跨组织查找返回 `404`。
+
+组织中的每个角色都可以读取会话和权限。创建、关闭、删除、发送消息、中断、恢复和批准需要 `member` 或 `admin`；认证中间件会以 `403` 拒绝 `viewer` 的非安全方法。
+
+每个以会话为范围的端点对未知会话或属于另一组织的会话都返回 `404`。权限和问题请求通过其会话解析，因此未知或超出范围的请求也返回 `404`。
+
+到达守护进程的操作需要实时机器套接字。离线机器返回 `503`，其 `code: "machine_offline"`。权限和问题负载仅限实时：admin 不会存储它们。当机器离线时，`permissions` 和 `questions` 数组为空，而不是从缓存提供。
+
+## 端点
+
+| 方法 | 路径 | 用途 | 认证 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/sessions?include_closed=` | 列出持久化和实时会话 | 任何拥有机器访问权限的角色 |
+| POST | `/api/v1/sessions` | 在机器上创建会话 | `member` 或 `admin` |
+| GET | `/api/v1/sessions/{id}` | 获取会话详情 | 任何拥有会话访问权限的角色 |
+| DELETE | `/api/v1/sessions/{id}` | 删除会话及其历史 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/close` | 关闭并归档会话 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/messages` | 发送用户消息 | `member` 或 `admin` |
+| GET | `/api/v1/sessions/{id}/queue` | 读取实时提示词队列 | 任何拥有会话访问权限的角色 |
+| POST | `/api/v1/sessions/{id}/queue` | 将提示词排到当前轮次之后 | `member` 或 `admin` |
+| DELETE | `/api/v1/sessions/{id}/queue` | 清空提示词队列 | `member` 或 `admin` |
+| DELETE | `/api/v1/sessions/{id}/queue/{prompt_id}` | 移除一个已排队的提示词 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/queue/resume` | 恢复自动队列调度 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/queue/{prompt_id}/steer` | 中断当前轮次并接下来运行此提示词 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/interrupt` | 中断当前轮次 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/resume` | 恢复已中断的会话 | `member` 或 `admin` |
+| GET | `/api/v1/sessions/{id}/options` | 读取提供程序选项快照 | 任何拥有会话访问权限的角色 |
+| PATCH | `/api/v1/sessions/{id}/options` | 更改一个提供程序选项 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/access-mode` | 更改 Fleet 访问模式 | `member` 或 `admin` |
+| GET | `/api/v1/orgs/{org_id}/access-modes` | 读取组织访问模式策略 | 任何 `member` |
+| PUT | `/api/v1/orgs/{org_id}/access-modes` | 替换组织访问模式策略 | `owner` |
+| GET | `/api/v1/machines/{id}/access-modes` | 读取管理机器会话的策略 | 任何拥有机器访问权限的角色 |
+| GET | `/api/v1/sessions/{id}/permissions` | 列出实时权限请求 | 任何拥有会话访问权限的角色 |
+| POST | `/api/v1/sessions/{id}/permissions/{permission_id}/approve` | 批准权限请求 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/permissions/{permission_id}/reject` | 拒绝权限请求 | `member` 或 `admin` |
+| GET | `/api/v1/sessions/{id}/questions` | 列出实时用户问题请求 | 任何拥有会话访问权限的角色 |
+| POST | `/api/v1/sessions/{id}/questions/{question_id}/answer` | 回答用户问题 | `member` 或 `admin` |
+| POST | `/api/v1/sessions/{id}/questions/{question_id}/reject` | 拒绝用户问题 | `member` 或 `admin` |
+
+会话创建、消息、中断、关闭、队列变更、权限决策和问题回答接受
+[`Idempotency-Key`](/fleet/reference/api/#idempotent-retries)，使重试的请求
+只执行一次。恢复不接受：恢复可安全重复，且不接收键。
+
+## 列出会话
+
+`GET /api/v1/sessions` 合并持久化的会话记录与已连接守护进程报告的实时会话列表，并返回 `200` 和一个 `AgentSession` 对象数组。守护进程失败采用尽力而为策略，绝不会使请求失败；持久化记录会保留。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `include_closed` | boolean | 否 | 包含 `terminated` 会话；默认 `false` |
+
+默认情况下列表隐藏已终止的会话，并包含活动、已中断、已完成和已失败的会话。结果按 `updated_at` 排序，最新的在前。
+
+合并过程会协调过期状态：
+
+- 离线机器上的活动会话变为 `interrupted`，带有 `metadata.machine_offline: true` 和一个 `machine_offline` 错误。
+- 守护进程不再报告的会话变为 `interrupted`，带有 `metadata.orphaned: true` 和一个 `session_not_reported` 错误。
+
+`AgentSession` 包含：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `id` | string | 稳定的会话 id |
+| `machine_id` | string | 所属机器 |
+| `workspace_id` | string，可选 | 关联的工作区 |
+| `provider` | string | 提供程序适配器 id，例如 `claude`、`codex` 或 `mock` |
+| `agent_type` | string | 具体智能体类型，例如 `claude-code` |
+| `status` | string | 生命周期状态 |
+| `cwd` | string | 工作目录 |
+| `title` | string，可选 | 显示标题 |
+| `created_at`, `updated_at` | timestamp | 生命周期时间戳 |
+| `last_error` | object，可选 | 最新错误，形式为 `{"code":"...","message":"..."}` |
+| `access_mode` | string | Fleet 权限模式：`ask`、`accept-edits`、`auto` 或 `full-access` |
+| `session_options` | object，可选 | 最后确认的提供程序选项快照 |
+| `metadata` | object | 提供程序特定和协调元数据 |
+
+状态为 `creating`、`starting`、`running`、`waiting_for_input`、`waiting_for_permission`、`waiting_for_question`、`interrupted`、`completed`、`failed` 和 `terminated`。
+
+## 创建会话
+
+`POST /api/v1/sessions` 要求机器的守护进程启动智能体，并返回 `200` 和新的 `AgentSession`。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `machine_id` | string | 是 | 运行智能体的已连接机器 |
+| `workspace_id` | string | 否 | 该机器上的工作区 |
+| `provider` | string | 否 | 提供程序适配器 id |
+| `cwd` | string | 否 | 工作目录；默认为工作区根目录 |
+| `title` | string | 否 | 显示标题 |
+| `model` | string | 否 | 提供程序模型 id |
+| `access_mode` | string | 否 | Fleet 权限模式；默认为 `ask` |
+
+守护进程还接受可选的 `system_prompt`、`allowed_tools`、`env` 和 `extra` 字段。它们会原样转发。
+
+提供 `workspace_id` 时，它必须属于 `machine_id`，否则请求返回 `400`。如果省略 `cwd`，则使用工作区根目录。
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 会话已创建 |
+| `400` | `machine_id` 为空，或工作区属于另一台机器 |
+| `404` | 调用方无法访问机器或工作区 |
+| `503` | 机器离线 |
+
+```bash
+curl -sS -X POST "$FLEET_URL/api/v1/sessions" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"machine_id":"m_abc","workspace_id":"ws_abc","provider":"claude","title":"Fix tests"}'
+```
+
+## 获取会话详情
+
+`GET /api/v1/sessions/{id}` 返回 `200` 和一个 `SessionDetail`：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `session` | object | `AgentSession` |
+| `turns` | array | `AgentTurn` 值 |
+| `messages` | array | `AgentMessage` 值 |
+| `tool_calls` | array | `AgentToolCall` 值 |
+| `permissions` | array | 实时 `AgentPermissionRequest` 值 |
+| `questions` | array | 实时 `AgentQuestionRequest` 值 |
+| `reasoning` | array | 持久化的推理块，最旧的在前 |
+| `plan` | object，可选 | 最新的 `AgentPlan`，当智能体从未发布过时省略 |
+| `queue` | object | 实时提示词队列；没有等待项时为空 |
+| `dropped_prompts` | array，可选 | 守护进程重启丢弃的提示词；仅文本 |
+| `state_epoch` | string，可选 | 守护进程实时状态实例的标识 |
+| `commands` | array，可选 | 当前可用的提供程序斜杠命令 |
+| `subagents` | array，可选 | 提供程序报告的分离子智能体会话 |
+| `subagents_updated_at` | timestamp，可选 | 子智能体列表最后变化的时间 |
+| `history` | object，可选 | 分页元数据；仅在有界请求中出现 |
+
+`queue` 对象携带 `revision`、`prompts`、`paused` 和可选的 `error`。每个排队的提示词都有 `id`、`content`、`attachment_count` 和 `created_at`。执行是实时状态：守护进程重启后内存中的队列为空。排队提示词的文本会镜像到守护进程存储中，以便重启时可以将其报告为 `dropped_prompts` 条目；附件负载从不持久化。
+
+当机器在线时，详情从守护进程代理获取。当机器离线，或守护进程不再知道该会话时，端点返回已存储的元数据，带有 `metadata.history_unavailable: true`，以及为空的 `turns`、`messages`、`tool_calls`、`permissions`、`questions`、`reasoning`，并且没有 `plan`。权限和问题负载从不由 admin 持久化；只有守护进程持久化最新的计划和推理块。
+
+未知会话或属于另一组织的会话返回 `404`。
+
+<Aside type="note" title="守护进程拥有转录记录">
+  admin 只存储会话元数据，不存储对话转录记录或实时权限和问题负载。离线会话可以读取，
+  但其历史记录故意为空，而不是从缓存部分重建。
+</Aside>
+
+### 历史分页
+
+添加 `limit` 和可选的 `before` 来限制转录记录：
+
+```bash
+curl -sS "$FLEET_URL/api/v1/sessions/sess_abc?limit=40" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+`limit` 接受 1–200 个轮次。页面按轮次对齐：轮次及其消息、工具调用和推理一起返回，外加页面时间窗口内未标记的智能体工作。最新页面还会携带实时权限和问题数组以及最新计划；较旧的页面省略它们。
+
+响应的 `history` 对象包含 `has_more`、可选的 `next_before` 和 `total_turns`。将 `next_before` 作为 `before` 传递以获取下一个更旧的页面：
+
+```bash
+curl -sS "$FLEET_URL/api/v1/sessions/sess_abc?limit=40&before=turn_abc" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+游标是已加载的最旧轮次，因此下一页会排除它。未知游标返回空页面且 `has_more: false`，而不会重复或猜测历史。`before` 需要 `limit`；两者都省略会返回完整转录记录并省略 `history`。
+
+## 删除会话
+
+`DELETE /api/v1/sessions/{id}` 向守护进程转发 `agent.sessions.delete`，移除 admin 的本地会话记录，并返回 `200` 和守护进程的 JSON 响应。与关闭不同，删除会永久移除历史。
+
+离线机器返回 `503`。未知或超出范围的会话返回 `404`。
+
+## 关闭会话
+
+`POST /api/v1/sessions/{id}/close` 转发 `agent.sessions.shutdown`，将会话标记为 `terminated`，并返回 `200` 和守护进程的 JSON 响应。当 `include_closed=true` 时，元数据和历史仍可在后续列表中获取。
+
+离线机器返回 `503`。
+
+## 发送消息
+
+`POST /api/v1/sessions/{id}/messages` 转发 `agent.sessions.send_message`，并返回 `200` 和守护进程的确认。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `content` | string | 是 | 用户消息文本 |
+| `attachments` | array | 否 | 附件，带 `name`、可选的 `mime_type` 和 base64 `data_base64` |
+
+守护进程将附件作为结构化图片部分传递给智能体。记录的用户消息只保留输入的文本以及 `[attachment: name (mime)]` 行，因此 base64 负载绝不会进入转录记录、事件流或消息存储。
+
+离线机器返回 `503`。
+
+## 提示词队列与转向
+
+在轮次运行时发送的提示词通常会被 `POST /sessions/{id}/messages` 以 `409` 拒绝。队列端点为其提供了一个安全的等待位置：
+
+- `POST /sessions/{id}/queue` 接受与发送消息相同的请求体，并返回一个 `QueuedPrompt`。附件会立即校验，其字节保留在守护进程上；只暴露其数量。
+- `GET /sessions/{id}/queue` 返回实时的 `SessionQueue`。
+- `DELETE /sessions/{id}/queue/{prompt_id}` 移除一个条目；`DELETE /sessions/{id}/queue` 清空所有条目。
+- `POST /sessions/{id}/queue/{prompt_id}/steer` 将提示词移到最前，中断当前轮次，并接下来运行它。
+- `POST /sessions/{id}/queue/resume` 清除暂停状态并恢复调度。
+
+当轮次结束时，守护进程会自动调度下一个提示词。手动中断会暂停自动调度，以免停止操作静默启动下一个提示词；投递失败也会暂停并记录 `error`，而不是循环重试。恢复即确认进行显式重试。被中断的会话在投递其排队提示词之前会先恢复。
+
+队列变更作为仅限实时的 `agent.queue.updated` 事件推送。重新加载的浏览器从会话详情中恢复同一队列。执行状态绝不会在重启后存活：守护进程会镜像排队的文本（绝不镜像附件字节），以便重启时可以将其移到会话详情的 `dropped_prompts` 中，而不是静默丢失。恢复的会话为只读，因此恢复的文本只能复制到新会话中。关闭或删除会话会丢弃其队列，包括任何丢弃提示词的恢复文本；两个对话框都会在这样做之前发出警告。
+
+详情响应还携带 `state_epoch`，它随每个守护进程进程而变化。看到不同 epoch 的客户端会丢弃其缓存的队列、提供程序命令和子智能体，而不是比较从零重新开始的修订。`subagents_updated_at` 使空的子智能体列表在错过事件后具有权威性，而每个会话 128 MiB 的队列预算限制了提示词和附件内容在内存中等待的量。
+
+## 会话选项
+
+`GET /api/v1/sessions/{id}/options` 以 `AgentSessionOptions` 对象返回最新的提供程序选项快照：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `session_id` | string | 所属会话 |
+| `revision` | number | 单调快照修订 |
+| `options` | array | 规范化选项描述符 |
+| `updated_at` | timestamp | 快照被确认的时间 |
+
+每个描述符都有 `id`、`name`、可选的 `description`、`category`（`model`、`model_config`、`thought_level`、`speed`、`mode` 或 `other`）、`kind`（`select` 或 `boolean`）、`current_value`、`choices`、`settable`、`apply`（`live`、`next_turn` 或 `new_session`）、`source`，以及可选的 `disabled_reason`。不公布选项的提供程序返回空数组；当守护进程无法再回答时，使用已存储的快照。
+
+`PATCH /api/v1/sessions/{id}/options` 更改一个选项并返回已确认的快照：
+
+```json
+{
+  "option_id": "model",
+  "value": "mock-2",
+  "expected_revision": 3
+}
+```
+
+`expected_revision` 是可选的。当提供且已过期时，如果另一客户端先更改了快照，请求会失败。值会根据描述符提供的选项进行校验。离线机器返回 `503`。
+
+## 访问模式与权限策略
+
+`POST /api/v1/sessions/{id}/access-mode` 更改 Fleet 权限模式：
+
+```json
+{ "access_mode": "accept-edits" }
+```
+
+`ask` 对每个权限请求都询问。`accept-edits` 仅自动批准提供程序分类的文件编辑，且其报告的路径解析后位于会话工作区内；shell 命令、网络访问、移动、删除、读取以及工作区外的路径仍会询问。`auto` 还会批准提供程序分类的读取，并遵循相同的工作区限制。
+
+`full-access` 自动批准每个提供程序提供允许选项的请求，包括 shell 命令、网络访问和删除。它默认禁用，并且需要全部三个门控：
+
+1. 守护进程的 `[features] full_access` 标志（或 `FLEET_FULL_ACCESS=true`）；
+2. 控制平面的 `[sessions] allow_full_access` 标志（或 `FLEET_ALLOW_FULL_ACCESS=true`）；
+3. 组织 `owner` 通过组织策略允许该模式。
+
+不提供允许选项的请求仍会询问或按失败关闭处理，因为 ACP 批准会选择智能体提供的某个选项。
+
+守护进程在发出权限事件之前会在本地评估策略。自动批准的请求携带 `auto_approved: true`、`decision_source: "policy"` 和一个 `policy_rule`（`workspace-edit`、`workspace-read` 或 `full-access`），以便转录记录可以显示回执，而不是未回答的提示。
+
+自动批准的路径会在决策被投递之前立即再次解析。任何包含符号链接组件的路径都会被拒绝，即使目标解析后位于工作区内，因为目标可能在检查与提供程序写入之间被替换。具有多个硬链接的文件也会被拒绝，因为其 inode 可能在工作区外可达。ACP v1 文件写入会从工作区目录描述符开始，对每个组件使用 `openat(O_NOFOLLOW)` 行走，因此解析后被替换的目录会使写入失败，而不是将其重定向。提供程序在收到批准后直接写入文件仍存在残余竞态，任何客户端检查都无法消除；工作区限制是权限门控，而不是针对被攻陷智能体进程的沙箱。提供程序模式选项不能通过通用会话选项端点用于扩大自动批准：模式目标必须保持在已确认的 Fleet 访问模式内，因此允许 plan-mode 切换，而在 `ask` 下会拒绝 bypass-permissions 目标。
+
+## 组织访问模式策略
+
+`GET /api/v1/orgs/{org_id}/access-modes` 返回有效策略：
+
+```json
+{
+  "org_id": "org_example",
+  "allowed_access_modes": ["ask", "accept-edits", "auto"],
+  "deployment_access_modes": ["ask", "accept-edits", "auto"],
+  "available_access_modes": ["ask", "accept-edits", "auto"]
+}
+```
+
+`deployment_access_modes` 列出控制平面可以应用的集合，`allowed_access_modes` 是组织配置的集合，`available_access_modes` 是它们的交集。`ask` 始终保留。`owner` 使用 `PUT` 替换策略：
+
+```json
+{ "allowed_access_modes": ["ask", "accept-edits", "auto"] }
+```
+
+请求部署未启用的模式返回 `400`；不是 `owner` 的 `member` 会收到 `403`。会话创建和访问模式更改在转发给守护进程之前会检查机器所属组织的策略。
+
+收窄策略具有追溯性。更新响应会添加一个 `enforcement` 摘要：模式不再被允许的活动会话，在其守护进程可达时切换为 `ask`；如果守护进程拒绝切换，会话会被关闭。离线机器上的会话无法到达，并报告为 `skipped_offline`；当机器重新连接时强制执行会再次运行，恢复时也会重新检查策略，因此会话无法以扩大后的模式回来。该次运行也会写入组织审计追踪。
+`GET /api/v1/machines/{id}/access-modes` 返回通过机器所属组织解析的相同有效策略，当调用方属于多个组织时，这正是会话控件所使用的策略。
+
+守护进程报告其自身的 `[features] full_access` 门控是否启用。当该门控关闭或机器离线时，以机器为范围的策略会移除 `full-access`，因此 UI 绝不会提供守护进程会拒绝的模式。会话创建和模式更改也会询问守护进程，如果那里未启用完整访问，则以明确的 `403` 失败。
+
+## 中断会话
+
+`POST /api/v1/sessions/{id}/interrupt` 转发 `agent.sessions.interrupt`，并返回 `200` 和守护进程的 JSON 响应。离线机器返回 `503`。
+
+## 恢复会话
+
+`POST /api/v1/sessions/{id}/resume` 转发 `agent.sessions.resume`，并返回 `200` 和守护进程的 JSON 响应。离线机器返回 `503`。
+
+## 列出权限
+
+`GET /api/v1/sessions/{id}/permissions` 返回 `200` 和一个从守护进程代理的实时 `AgentPermissionRequest` 值数组。admin 不存储权限负载：当机器离线，或守护进程不再知道该会话时，端点返回空数组。
+
+每个请求包含 `id`、`session_id`、可选的 `turn_id` 和 `tool_call_id`、`tool_name`、`description`、`input`、`options`、`status`、`created_at`，以及可选的 `resolved_at` 和 `expires_at`。提供程序分类的请求还携带可选的 `tool_kind` 和绝对 `affected_paths`。策略批准的请求会添加 `auto_approved: true`、`decision_source: "policy"` 和 `policy_rule`。状态为 `pending`、`approved`、`rejected`、`timed_out`、`cancelled` 和 `delivery_failed`。
+
+## 批准权限
+
+`POST /api/v1/sessions/{id}/permissions/{permission_id}/approve` 转发 `agent.permissions.respond`，并带 `approve: true`。
+
+请求体是可选的：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `option_id` | string | 否 | 要选择的提供程序原生选项，例如 `allow_once` |
+| `message` | string | 否 | 发回提供程序的备注 |
+
+当省略 `option_id` 时，守护进程选择提供程序报告的第一个 `allow_*` 选项。在守护进程解析请求后，响应是 `{"ok":true}`。
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 决策已投递给守护进程 |
+| `403` | 调用方是 `viewer` |
+| `404` | 会话或权限未知或超出范围 |
+| `409` | 权限已被解析；守护进程拒绝第二个决策 |
+| `503` | 机器离线 |
+
+```bash
+curl -sS -X POST "$FLEET_URL/api/v1/sessions/sess_abc/permissions/perm_abc/approve" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"option_id":"allow_once","message":"Approved for this run"}'
+```
+
+## 拒绝权限
+
+`POST /api/v1/sessions/{id}/permissions/{permission_id}/reject` 具有与批准相同的请求体、授权和状态码，但转发 `approve: false`。当省略 `option_id` 时，守护进程选择第一个 `reject_*` 选项。
+
+## 列出问题
+
+`GET /api/v1/sessions/{id}/questions` 返回 `200` 和一个从守护进程代理的实时 `AgentQuestionRequest` 值数组。与权限一样，用户问题仅限实时：离线机器返回空数组。
+
+每个请求包含 `id`、`session_id`、可选的 `turn_id` 和 `tool_call_id`、`questions`、`status`、`created_at`，以及可选的 `resolved_at` 和 `expires_at`。每个问题包含 `id`、可选的 `header`、`question`、`options`、`multi_select`、`allow_custom` 和 `is_secret`。问题状态为 `pending`、`answered`、`rejected`、`timed_out`、`cancelled` 和 `delivery_failed`。
+
+## 回答用户问题
+
+`POST /api/v1/sessions/{id}/questions/{question_id}/answer` 转发 `agent.questions.respond`，并带 `reject: false`。
+
+请求体是可选的：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `answers` | array | 仅回答时 | 每个问题一个 `AgentQuestionAnswer`，包含 `id`、`selected` 和可选的 `custom`。拒绝时省略。 |
+| `message` | string | 否 | 决策中携带的信息性备注；没有消息通道的提供程序会忽略它 |
+
+在守护进程解析请求后，响应是 `{"ok":true}`。守护进程会严格校验答案：每个问题必须恰好有一个答案且 `id` 唯一，单选问题最多接受一个 `selected` 标签，每个标签必须存在于问题的 `options` 中，`custom` 需要 `allow_custom`，并且 `custom` 上限为 8 KiB。违规返回 `400`。
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 答案已投递给守护进程 |
+| `400` | 答案校验失败，例如缺少答案、重复 id 或未提供的标签 |
+| `403` | 调用方是 `viewer` |
+| `404` | 会话或问题未知或超出范围 |
+| `409` | 问题已被解析；守护进程拒绝第二个决策 |
+| `503` | 机器离线 |
+
+## 拒绝用户问题
+
+`POST /api/v1/sessions/{id}/questions/{question_id}/reject` 具有与回答相同的请求体、授权和状态码，但转发 `reject: true`，因此提供程序会收到一个被拒绝的 elicitation 响应。
+
+<Aside type="caution" title="守护进程拥有决策">
+  权限和问题请求在守护进程上原子解析。admin 只缓存会话到机器的映射并代理决策，
+  因此同一请求的第二个决策返回 `409`。
+</Aside>
+
+<Aside type="caution" title="503 表示命令未被投递">
+  当机器离线时，消息、中断、恢复、关闭、删除、权限和问题决策不会排队。请在守护进程
+  重连后重试。读取会话元数据和转录记录仍然成功，但权限和问题数组为空。
+</Aside>
+
+## 相关链接
+
+- [REST API 概览](/fleet/reference/api/)
+- [机器](/fleet/reference/api/machines/)
+- [工作区和文件](/fleet/reference/api/workspaces-and-files/)
+- [会话指南](/fleet/guides/sessions/)
+- [工作原理](/fleet/how-it-works/)
+- [错误](/fleet/reference/errors/)

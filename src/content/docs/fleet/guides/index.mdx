@@ -1,0 +1,39 @@
+---
+title: 指南
+description: 面向任务的演练，涵盖注册机器、对外暴露管理端以及日常使用 Fleet。
+sidebar:
+  order: 4
+  group:
+    label: 指南
+---
+
+这些指南假设 Fleet 已安装且至少有一个管理端正在运行。每篇指南都会说明前提条件，给出可直接复制粘贴的步骤，并以验证步骤收尾。
+
+关于内部工作原理，请参阅[工作原理](/fleet/how-it-works/)。关于确切的标志和字段，请参阅[参考](/fleet/reference/)。
+
+<CardGrid>
+  <Card title="注册机器" icon="ph:key" href="/fleet/guides/enroll-a-machine/">
+    使用一次性代码将守护进程配对，将流程拆分到不同主机，并处理密钥轮换与吊销。
+  </Card>
+  <Card title="远程访问" icon="ph:globe" href="/fleet/guides/remote-access/">
+    通过 Cloudflare Tunnel 和 Access 发布管理端，或在 Tailscale tailnet 上保持其私有。
+  </Card>
+  <Card title="工作区" icon="ph:folders" href="/fleet/guides/workspaces/">
+    注册仓库、浏览文件树、搜索，以及安全地移除工作区。
+  </Card>
+  <Card title="会话" icon="ph:chat-circle-dots" href="/fleet/guides/sessions/">
+    创建会话、流式输出、批准权限、中断、恢复、关闭和删除。
+  </Card>
+  <Card title="Git" icon="ph:git-branch" href="/fleet/guides/git/">
+    查看状态和差异，然后在写策略约束下暂存、提交或切换分支。
+  </Card>
+  <Card title="用户与角色" icon="ph:users-three" href="/fleet/guides/users-and-roles/">
+    创建组织用户，分配 admin、member 或 viewer 角色，并轮换令牌。
+  </Card>
+  <Card title="运维" icon="ph:wrench" href="/fleet/guides/operations/">
+    使用状态检查、doctor、日志、备份、服务管理和升级。
+  </Card>
+  <Card title="故障排查" icon="ph:lifebuoy" href="/fleet/guides/troubleshooting/">
+    诊断常见的身份验证、连接、机器离线以及 Git 故障。
+  </Card>
+</CardGrid>

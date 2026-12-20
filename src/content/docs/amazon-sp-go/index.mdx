@@ -1,0 +1,103 @@
+---
+title: amazon-sp-go
+description: 用于 Amazon Selling Partner API (SP-API) 的 Go SDK，提供类型化 API 包以及自动化的 LWA、STS AssumeRole 和 SigV4 认证。
+sidebar:
+  order: 0
+---
+
+`amazon-sp-go` 是一个用于
+[Amazon Selling Partner API (SP-API)](https://developer-docs.amazon.com/sp-api/) 的 Go SDK。
+
+- 根据官方
+  [`amzn/selling-partner-api-models`](https://github.com/amzn/selling-partner-api-models)
+  Swagger 模型生成
+- **73 个 API 包**和 **395 个操作**，覆盖 Orders、Catalog、Feeds、
+  Reports、Finances、Listings、Fulfillment、Pricing、Sellers、Shipping、Vendor
+  API 等
+- 使用 `oapi-codegen` 生成的类型化请求/响应包装器，包括按状态码区分的响应载荷和响应头
+- 支持 Login with Amazon (LWA) refresh-token 与 grantless 流程、AWS STS `AssumeRole`
+  以及 AWS Signature Version 4 签名的认证传输层
+- 认证/签名仅使用标准库；生成的包只依赖很小的
+  `oapi-codegen/runtime`
+- 上游 Swagger JSON 从不随仓库分发；生成过程在临时目录中进行
+
+## 安装
+
+```sh
+go get github.com/luozhouyang/amazon-sp-go@v1.0.0
+```
+
+需要 Go 1.26 或更高版本（与 `oapi-codegen/runtime` 匹配）。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	spapi "github.com/luozhouyang/amazon-sp-go"
+	"github.com/luozhouyang/amazon-sp-go/api/ordersv0"
+)
+
+func main() {
+	client, err := spapi.NewClient(spapi.Config{
+		ClientID:        os.Getenv("SPAPI_CLIENT_ID"),
+		ClientSecret:    os.Getenv("SPAPI_CLIENT_SECRET"),
+		RefreshToken:    os.Getenv("SPAPI_REFRESH_TOKEN"),
+		RoleARN:         os.Getenv("SPAPI_ROLE_ARN"),
+		AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
+		SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		Region:          spapi.RegionNA, // or RegionEU / RegionFE
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	createdAfter := "2026-01-01T00:00:00Z"
+	resp, err := client.OrdersV0.GetOrdersWithResponse(context.Background(), &ordersv0.GetOrdersParams{
+		MarketplaceIds: []string{"ATVPDKIKX0DER"},
+		CreatedAfter:   &createdAfter,
+	})
+	if err != nil {
+		panic(err)
+	}
+	if resp.JSON200 != nil && resp.JSON200.Payload != nil {
+		for _, order := range resp.JSON200.Payload.Orders {
+			fmt.Println(order.AmazonOrderID)
+		}
+		if resp.JSON200.Payload.NextToken != nil {
+			fmt.Println("next token:", *resp.JSON200.Payload.NextToken)
+		}
+		return
+	}
+	// Generated response types expose each documented error payload:
+	fmt.Println("status:", resp.HTTPResponse.StatusCode, "body:", string(resp.Body))
+}
+```
+
+## 文档导航
+
+<CardGrid>
+  <Card title="快速开始" icon="ph:rocket" href="/amazon-sp-go/quickstart/">
+    创建客户端、调用生成的 API 包并处理类型化响应。
+  </Card>
+  <Card title="认证" icon="ph:key" href="/amazon-sp-go/authentication/">
+    LWA 令牌交换、STS AssumeRole、SigV4 签名、区域、沙箱与缓存。
+  </Card>
+  <Card title="配置" icon="ph:sliders-horizontal" href="/amazon-sp-go/configuration/">
+    所有 `Config` 字段、函数式选项、默认值与校验规则。
+  </Card>
+  <Card title="API 包" icon="ph:package" href="/amazon-sp-go/api-packages/">
+    全部 73 个生成的 API 包及其操作。
+  </Card>
+  <Card title="响应与错误" icon="ph:warning" href="/amazon-sp-go/responses-and-errors/">
+    类型化响应包装器、按状态码区分的载荷、响应头与 SDK 错误。
+  </Card>
+  <Card title="代码生成" icon="ph:code" href="/amazon-sp-go/regeneration/">
+    根据官方 Amazon SP-API 模型重新生成 API 包。
+  </Card>
+</CardGrid>

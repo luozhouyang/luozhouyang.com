@@ -1,0 +1,118 @@
+---
+title: 配置
+description: amazon-sp-go 的所有 Config 字段、函数式选项、默认值与校验规则。
+sidebar:
+  order: 3
+---
+
+## Config
+
+```go
+type Config struct {
+	ClientID     string
+	ClientSecret string
+	RefreshToken string
+	Scopes       []string
+
+	Region  Region
+	Sandbox bool
+
+	RoleARN         string
+	ExternalID      string
+	RoleSessionName string
+
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+
+	TokenURL         string
+	STSEndpoint      string
+	HTTPClient       *http.Client
+	EndpointOverride string
+}
+```
+
+| 字段 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `ClientID`, `ClientSecret` | 是 | — | Login with Amazon 应用凭证。会去除首尾空白；两者都必须非空。 |
+| `RefreshToken` | `RefreshToken` 或 `Scopes` 之一 | — | 使用 `grant_type=refresh_token` 换取 LWA 访问令牌。 |
+| `Scopes` | `RefreshToken` 或 `Scopes` 之一 | — | 当 `RefreshToken` 为空时启用 grantless `client_credentials`。空白作用域会被丢弃。 |
+| `Region` | 否 | `RegionNA` | `RegionNA`、`RegionEU` 或 `RegionFE`；不区分大小写并去除空白。未知值会被拒绝。 |
+| `Sandbox` | 否 | `false` | 指向区域沙箱主机。 |
+| `RoleARN` | 否 | — | 通过 STS `AssumeRole` 承担的卖家 IAM 角色。为空时，AWS 凭证直接对请求签名。 |
+| `ExternalID` | 否 | — | 传递给 STS `AssumeRole` 的可选 `ExternalId`。 |
+| `RoleSessionName` | 否 | `amazon-sp-go` | STS `RoleSessionName`。通过选项设置时不能为空。 |
+| `AccessKeyID`, `SecretAccessKey` | 是 | — | `RoleARN` 为空时直接对请求签名，或在设置 `RoleARN` 时认证 STS `AssumeRole` 调用。 |
+| `SessionToken` | 否 | — | 直接提供的临时凭证的可选会话令牌。 |
+| `TokenURL` | 否 | `https://api.amazon.com/auth/o2/token` | 覆盖 LWA 令牌端点。 |
+| `STSEndpoint` | 否 | `https://sts.amazonaws.com` | 覆盖 AWS STS 端点。 |
+| `HTTPClient` | 否 | `&http.Client{}` | 用于 LWA、STS 和 API 请求。 |
+| `EndpointOverride` | 否 | — | 为所有生成客户端替换计算出的 SP-API 区域端点。尾部斜杠会被去除。LWA 和 STS 不受影响。 |
+
+## 常量
+
+| 常量 | 值 |
+| --- | --- |
+| `Version` | `1.0.0` |
+| `DefaultTokenURL` | `https://api.amazon.com/auth/o2/token` |
+| `DefaultSTSEndpoint` | `https://sts.amazonaws.com` |
+| `DefaultRoleSessionName` | `amazon-sp-go` |
+
+## 函数式选项
+
+`NewClient(cfg, opts...)` 和 `NewTransport(cfg, opts...)` 接受：
+
+| 选项 | 作用 |
+| --- | --- |
+| `WithRegion(region)` | 设置并校验 SP-API 区域。 |
+| `WithSandbox(enabled)` | 启用或禁用区域沙箱端点。 |
+| `WithHTTPClient(client)` | 为 LWA、STS 和 API 调用覆盖 HTTP 客户端。拒绝 nil。 |
+| `WithTokenURL(url)` | 覆盖 LWA 令牌端点。拒绝空值。 |
+| `WithSTSEndpoint(url)` | 覆盖 AWS STS 端点。拒绝空值。 |
+| `WithExternalID(id)` | 设置可选的 STS `ExternalId`。 |
+| `WithRoleSessionName(name)` | 设置 STS `RoleSessionName`。拒绝空值。 |
+| `WithScopes(scopes...)` | 设置 grantless LWA 作用域（会复制）。 |
+| `WithEndpointOverride(endpoint)` | 替换计算出的 SP-API 端点。拒绝空值。 |
+
+选项在复制基础配置后按顺序执行，因此靠后的选项优先。
+
+## 校验规则
+
+`NewTransport`（因此也包括 `NewClient`）会校验规范化后的配置：
+
+- `ClientID` 和 `ClientSecret` 为必填。
+- 需要 `RefreshToken` 或至少一个非空 grantless 作用域。
+- `AccessKeyID` 和 `SecretAccessKey` 为必填。
+- 未知的 `Region` 会被拒绝，错误消息中会列出支持的值。
+- 显式选项值为空/nil 或格式错误时，会在发出任何请求之前以
+  配置 `*spapi.Error` 拒绝。
+
+配置错误以 `Status: 0` 的 `*spapi.Error` 返回。
+
+## 端点辅助函数
+
+```go
+fmt.Println(spapi.Endpoint(spapi.RegionNA, false))
+// https://sellingpartnerapi-na.amazon.com
+fmt.Println(spapi.Endpoint(spapi.RegionEU, true))
+// https://sandbox.sellingpartnerapi-eu.amazon.com
+```
+
+`Endpoint` 会规范化区域，对未知区域返回空字符串，
+并在 `sandbox` 为 true 时添加 `sandbox.` 前缀。
+
+## 带选项的示例
+
+```go
+client, err := spapi.NewClient(spapi.Config{
+	ClientID:        clientID,
+	ClientSecret:    clientSecret,
+	RefreshToken:    refreshToken,
+	AccessKeyID:     accessKeyID,
+	SecretAccessKey: secretAccessKey,
+},
+	spapi.WithRegion(spapi.RegionEU),
+	spapi.WithHTTPClient(customHTTPClient),
+	spapi.WithEndpointOverride("http://127.0.0.1:8080"),
+)
+```

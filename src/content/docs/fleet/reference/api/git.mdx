@@ -1,0 +1,231 @@
+---
+title: Git
+description: Fleet admin API 中用于工作区的 Git 读写端点。
+sidebar:
+  order: 2
+---
+
+这些端点公开已注册工作区的 Git 状态、分支、历史、差异和写入操作。admin 从不自行运行 Git；它将每个请求转发给拥有该机器的守护进程。所有路径都以 `/api/v1` 开头。
+
+## 认证与授权
+
+调用使用 `Authorization: Bearer <token>`，其中令牌为 `fla_` admin 令牌或 `flu_` 用户令牌。Git 访问需要拥有工作区访问权限，而工作区访问又需要拥有该工作区所在机器的访问权限。跨组织查找返回 `404`。
+
+组织中的每个角色都可以读取。写入需要 `member` 或 `admin` 角色；认证中间件会以 `403` 拒绝 `viewer` 的非安全方法。
+
+写入还会经过第二道策略检查：
+
+- 如果 `git.allow_writes` 为 `false`，每次写入都返回 `403`，其 `code: "forbidden"`，并附带 Git 写入已禁用的消息。
+- 如果配置了 `git.write_token`，请求还必须发送匹配的 `x-fleet-git-token`。缺少或错误的令牌返回 `403`，特意不使用 `401`，以免 SPA 将其视为过期的用户会话而退出登录。
+- 拒绝、成功写入和失败都会记录到审计日志中，包含动作名称、目标工作区，以及值为 `ok`、`denied` 或 `error` 的 `outcome`。
+
+每个操作对未知工作区或属于另一组织的工作区都返回 `404`。每个操作还需要一个实时机器套接字。离线机器返回 `503`，其 `code: "machine_offline"`。守护进程报告的冲突，例如空提交或会覆盖本地更改的检出，会返回 `409`。
+
+## 端点
+
+| 方法 | 路径 | 用途 | 认证 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/workspaces/{id}/git/status` | 仓库状态快照 | 任何拥有工作区访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/git/branches` | 列出本地和远程分支 | 任何拥有工作区访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/git/log` | 列出提交 | 任何拥有工作区访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/git/diff` | 完整统一差异 | 任何拥有工作区访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/git/diff/summary` | 按文件的差异摘要 | 任何拥有工作区访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/git/diff/raw` | 以文本形式返回原始统一差异 | 任何拥有工作区访问权限的角色 |
+| POST | `/api/v1/workspaces/{id}/git/stage` | 暂存路径 | `member` 或 `admin`，外加写入策略 |
+| POST | `/api/v1/workspaces/{id}/git/unstage` | 取消暂存路径 | `member` 或 `admin`，外加写入策略 |
+| POST | `/api/v1/workspaces/{id}/git/commit` | 创建提交 | `member` 或 `admin`，外加写入策略 |
+| POST | `/api/v1/workspaces/{id}/git/checkout` | 切换或创建分支 | `member` 或 `admin`，外加写入策略 |
+
+## 仓库状态
+
+`GET /api/v1/workspaces/{id}/git/status` 返回 `200` 和一个 `GitStatus`。
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `branch` | string，可选 | 当前分支 |
+| `ahead`, `behind` | integer | 与上游的偏离程度 |
+| `files` | array | `GitFileChange` 值 |
+| `head_oid` | string，可选 | 当前 HEAD 提交 |
+| `is_clean` | boolean | 当工作树和索引干净时为 true |
+| `detached` | boolean，可选 | 当 HEAD 处于分离状态时为 true |
+
+每个 `GitFileChange` 包含 `path`、可选的 `old_path`、`status`、`staged` 标志，以及可选的原始 `index_status` 和 `worktree_status` 字符。状态为 `modified`、`added`、`deleted`、`renamed`、`copied`、`untracked`、`conflicted`、`ignored` 或 `unmodified`。
+
+```bash
+curl -sS "$FLEET_URL/api/v1/workspaces/ws_abc/git/status" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+## 列出分支
+
+`GET /api/v1/workspaces/{id}/git/branches` 返回 `200` 和一个 `GitBranch` 值数组：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `name` | string | 分支名称 |
+| `is_current` | boolean | 对当前检出的分支为 true |
+| `is_remote` | boolean | 对远程跟踪分支为 true |
+| `upstream` | string，可选 | 上游引用 |
+| `ahead`, `behind` | integer | 与上游的偏离程度 |
+| `oid` | string，可选 | 分支尖端提交 |
+
+## 列出提交
+
+`GET /api/v1/workspaces/{id}/git/log` 返回 `200` 和一个 `GitLogEntry` 值数组。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `limit` | integer | 否 | 返回的最大提交数 |
+| `path` | string | 否 | 将历史限制到某个路径 |
+| `reference` | string | 否 | 作为起点的分支、标签或提交 |
+
+每个条目包含 `id`、`short_id`、`message`、`author`、`email`、`timestamp`，以及可选的 `parents` 和 `refs` 数组。
+
+## 完整差异
+
+`GET /api/v1/workspaces/{id}/git/diff` 返回 `200` 和一个 `GitDiff`。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `path` | string | 否 | 将差异限制到单个路径 |
+| `staged` | boolean | 否 | 比较索引与 HEAD，而非工作树与索引；默认 `false` |
+| `base` | string | 否 | 基准修订或范围，例如 `main..HEAD` |
+| `head` | string | 否 | 头部修订 |
+| `include_untracked` | boolean | 否 | 将未跟踪文件作为新增文件差异包含在内；默认 `false` |
+| `context_lines` | integer | 否 | 统一差异上下文行数 |
+| `ignore_whitespace` | boolean | 否 | 忽略仅空白字符的更改；默认 `false` |
+
+`GitDiff` 包含 `files` 数组，其中每个文件都有 `path`、可选的 `old_path`、`status`、`additions`、`deletions`、`is_binary`、`truncated` 和 `hunks`。每个 hunk 携带其行范围，以及带类型的 `context`、`added`、`deleted` 和 `no_newline` 行。
+
+守护进程将每个文件的结构化 hunk 限制为 5,000 行或 512 KiB 内容，以先达到者为准。被限制的文件会设置 `truncated: true` 并保留其开头的 hunk；当任一文件被限制时，`GitDiff.truncated` 为 true。使用 `GET /git/diff/raw` 获取完整补丁。先获取摘要，再获取单个 `path`，可以让大型变更集的响应保持有界。
+
+## 原始差异
+
+`GET /api/v1/workspaces/{id}/git/diff/raw` 返回原始 `git diff` 文本，`Content-Type: text/plain; charset=utf-8`。它接受与完整差异相同的查询字段，外加：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `download` | boolean | 否 | 添加 `Content-Disposition: attachment; filename="changes.diff"` |
+
+当守护进程的输出上限（默认每个流 16 MiB）截断补丁时，响应会携带 `X-Fleet-Truncated: true`。在将补丁视为完整之前请检查该头。
+
+<Aside type="note" title="未跟踪文件不会被合成">
+  原始端点返回的正是 `git diff` 打印的内容。当
+  `include_untracked=true` 时，结构化端点可以为未跟踪文件添加合成的
+  新增文件差异；原始端点会忽略该选项。
+</Aside>
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 补丁以文本形式返回 |
+| `400` | 修订或路径无效 |
+| `404` | 工作区未知或超出范围 |
+| `409` | 工作区不是 Git 仓库 |
+| `503` | 机器离线 |
+
+```bash
+curl -sS "$FLEET_URL/api/v1/workspaces/ws_abc/git/diff/raw?path=src/main.rs" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+## 差异摘要
+
+`GET /api/v1/workspaces/{id}/git/diff/summary` 接受与完整差异相同的查询字段，并返回 `200` 和一个 `GitDiffSummary`。
+
+摘要携带 `files`、可选的 `branch`，以及 `ahead` 和 `behind` 计数。每个文件条目都有 `path`、可选的 `old_path`、`status`、`additions`、`deletions`、`is_binary` 和 `staged`。在获取所选文件的完整差异之前，可用它渲染变更列表。
+
+```bash
+curl -sS "$FLEET_URL/api/v1/workspaces/ws_abc/git/diff/summary?staged=true" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+## 暂存路径
+
+`POST /api/v1/workspaces/{id}/git/stage` 暂存列出的路径，并返回 `200` 和 `{"ok":true}`。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `paths` | string[] | 是 | 相对于工作区的路径；`"."` 暂存整个工作树 |
+
+```bash
+curl -sS -X POST "$FLEET_URL/api/v1/workspaces/ws_abc/git/stage" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"paths":["src/main.rs"]}'
+```
+
+## 取消暂存路径
+
+`POST /api/v1/workspaces/{id}/git/unstage` 从索引中移除列出的路径，并返回 `200` 和 `{"ok":true}`。请求体与暂存时相同的 `paths` 数组。
+
+## 提交
+
+`POST /api/v1/workspaces/{id}/git/commit` 创建提交，并返回 `200` 和一个 `GitCommitResult`。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `message` | string | 是 | 提交消息；必须非空 |
+| `paths` | string[] | 否 | 仅提交这些路径，其余保持已暂存状态 |
+| `amend` | boolean | 否 | 修正上一个提交 |
+
+响应：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `commit` | string | 新提交的完整哈希 |
+| `branch` | string | 当前分支；处于分离状态时为 `HEAD` |
+| `summary` | string | 提交消息的第一行 |
+
+空提交或守护进程报告的其他冲突会返回 `409`，其 `code: "conflict"`。该失败以 `outcome: "error"` 记入审计。
+
+提交和检出接受
+[`Idempotency-Key`](/fleet/reference/api/#idempotent-retries)：使用相同键重试提交会返回第一个结果，而不会创建第二个提交。
+
+```bash
+curl -sS -X POST "$FLEET_URL/api/v1/workspaces/ws_abc/git/commit" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H "x-fleet-git-token: $FLEET_GIT_TOKEN" \
+  -H "Idempotency-Key: commit-2026-01-02-1" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"fix: handle empty config","paths":["src/config.rs"]}'
+```
+
+## 检出
+
+`POST /api/v1/workspaces/{id}/git/checkout` 切换分支，并返回 `200` 和一个 `GitCheckoutResult`，其中包含现在已检出的分支。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `branch` | string | 是 | 要切换到的分支 |
+| `create` | boolean | 否 | 切换前先创建该分支 |
+
+会覆盖本地更改的检出返回 `409`。离线机器返回 `503`。
+
+<Aside type="danger" title="写入令牌独立于用户令牌">
+  `x-fleet-git-token` 是在 admin 上配置的单独共享密钥。它不标识用户，因此审计条目仍将
+  bearer 令牌对应的用户记录为操作者。切勿将 Git 写入令牌作为 bearer 令牌发送，也切勿
+  将用户令牌发送到 `x-fleet-git-token` 中。
+</Aside>
+
+<Aside type="note" title="所有 Git 端点均为代理">
+  读取端点同样需要实时机器套接字，并在机器离线时返回 `503`。admin 不保留仓库缓存，
+  因此 Git 状态、分支、日志或差异都没有离线回退。
+</Aside>
+
+## 相关链接
+
+- [REST API 概览](/fleet/reference/api/)
+- [工作区和文件](/fleet/reference/api/workspaces-and-files/)
+- [Git 指南](/fleet/guides/git/)
+- [用户、组织和审计](/fleet/reference/api/users-orgs-audit/)
+- [错误](/fleet/reference/errors/)

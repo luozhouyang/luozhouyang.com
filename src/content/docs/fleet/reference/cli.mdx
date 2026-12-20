@@ -1,0 +1,266 @@
+---
+title: CLI
+description: fleet、fleet-admin 与 fleet-daemon 的完整命令树，包含全局标志、共享角色标志与退出码。
+sidebar:
+  order: 0
+---
+
+`fleet` 二进制是安装、进程管理以及两种服务角色的控制入口。它随附两个服务器二进制文件，可用来启动、检查并监督它们：`fleet-admin` 与 `fleet-daemon`。
+
+使用以下命令构建 CLI：
+
+<Tabs>
+  <TabItem label="Cargo">
+    ```sh
+    cargo build -p fleet-cli
+    ```
+  </TabItem>
+  <TabItem label="pnpm">
+    ```sh
+    pnpm build:cli
+    ```
+  </TabItem>
+</Tabs>
+
+使用 `cargo build -p fleet-admin -p fleet-daemon` 构建服务器二进制文件。
+
+## 全局标志
+
+每个 `fleet` 子命令都接受这些标志。
+
+| 标志 | 环境变量 | 默认值 | 用途 |
+| --- | --- | --- | --- |
+| `--admin-url <url>` | `FLEET_ADMIN_URL` | `http://127.0.0.1:8787` | 客户端命令使用的 Admin 基础 URL。 |
+| `--admin-token <token>` | `FLEET_ADMIN_TOKEN` | `cli.toml` token | Admin API 的 Bearer 令牌。 |
+| `--cli-config <path>` | `FLEET_CLI_CONFIG` | `~/.fleet/cli.toml` | CLI 配置文件。 |
+| `--json` | - | `false` | 输出原始 JSON 而非表格。`cli.toml` 中的 `output = "json"` 效果相同。 |
+
+## 共享角色标志
+
+`fleet admin ...` 与 `fleet daemon ...` 都接受这些全局角色标志，且可放在角色命名空间内的任意位置。
+
+| 标志 | 用途 |
+| --- | --- |
+| `--config <path>` | 角色 TOML。默认 `~/.fleet/<role>/config.toml`。 |
+| `--state-dir <path>` | 角色状态目录。默认 `~/.fleet/<role>`。 |
+| `--bin <path>` | 服务器二进制文件。默认依次为 `FLEET_ADMIN_BIN` 或 `FLEET_DAEMON_BIN`，然后是 `fleet` 的同级文件，最后是 `PATH`。 |
+
+没有 `--user` / `--system` 作用域选择器。Fleet 只有一种服务器配置档：配置和状态始终位于 `~/.fleet` 下，系统服务以调用用户身份运行。服务定义存放在平台服务管理器中；当 `start`、`stop`、`restart` 和 `install-service` 需要写入或控制系统单元时，会请求一次 sudo 权限。
+
+## 顶层命令
+
+```text
+fleet [global flags] <command>
+
+install --from-dir DIR [--prefix DIR] [--port PORT] [--yes] [--force] [--dry-run]
+install --repair [--prefix DIR] [--yes]
+status
+doctor
+upgrade [--version latest|vX.Y.Z] [--force] [--no-restart] [--yes] [--dry-run]
+uninstall [--keep-data | --delete-data] [--yes] [--dry-run]
+```
+
+`install` 是唯一的安装器入口点。它会拒绝以 root 身份运行，只写入归用户所有的文件而无需提权，然后使用固定的特权命令安装两个角色的服务和看门狗。`--repair` 会根据 `~/.fleet` 重新渲染服务定义，但不会替换二进制文件。`upgrade` 从已发布的版本替换正在运行的 `fleet` 旁边的二进制文件和 Web 资源；如果重启后的服务未进入就绪状态，则会回滚。`uninstall` 移除已安装的服务、看门狗和二进制文件；`--delete-data`（别名 `--purge`）还会移除配置和数据，而 `--keep-data` 是显式的默认行为。
+
+## Admin 命令
+
+```text
+fleet admin [role flags] <command>
+
+setup
+  --bind <host:port>            --database <path>
+  --web-dir <path>              --no-web
+  --rotate-admin-token          --no-cli-config
+  --install-service             --no-install-service
+  --start                       --yes
+  --dry-run
+
+config show [--reveal]
+config path
+config validate
+
+start    [--mode auto|service|supervisor] [--timeout 15]
+stop     [--mode auto|service|supervisor] [--timeout 15]
+restart  [--mode auto|service|supervisor] [--timeout 15]
+status   [--mode auto|service|supervisor] [--timeout 15]
+logs     [-f|--follow] [-n|--lines 200] [--mode ...] [--supervisor]
+run
+install-service   [--yes] [--dry-run]
+uninstall-service [--yes] [--dry-run]
+health
+
+machines list
+machines get <id>
+machines delete <id> [--yes]
+machines revoked
+machines unrevoke <id>
+machines reconnect <id>
+machines rotate-token <id> [--cancel]
+machines providers <id>
+machines move-org <id> <org-id>
+machines unowned
+machines claim <id> --org <org-id>
+machines pair-code [--org <id>] [--name <name>]
+
+workspaces list [--machine <id>]
+workspaces get <id>
+workspaces add --machine <id> --root <path> [--name <name>]
+workspaces remove <id> [--yes]
+
+sessions list
+sessions get <id>
+sessions create --machine <id> --workspace <id> [--provider <id>] [--title <text>] [--model <name>]
+sessions send <id> <message>
+sessions permissions <id>
+sessions interrupt <id>
+sessions resume <id>
+sessions close <id> [--yes]
+sessions delete <id> [--yes]
+
+users list [--org <id>]
+users create --org <id> --email <email> --name <name> --role owner|admin|member|viewer
+users delete <id> [--yes]
+users rotate-token <id> [--yes]
+users disable <id> [--yes]
+users enable <id> [--yes]
+
+orgs list
+orgs create --name <name>
+orgs members --org <id>
+orgs invite --org <id> --email <email> --role owner|admin|member|viewer
+
+backup [--out <path>] [--force]
+restore --from <path> [--yes]
+
+audit [--limit 100] [--out <path>]
+permissions approve <session_id> <permission_id>
+permissions reject <session_id> <permission_id>
+```
+
+`permissions approve` 和 `permissions reject` 作用于会话内的某条权限请求；因为权限是会话作用域的，所以两个参数都是必需的。`machines delete` 撤销机器而不是抹去其审计历史；可用 `machines unrevoke` 恢复。`machines rotate-token` 要求守护进程在线；守护进程必须先持久化新令牌，admin 才会记录此次轮换，而 `--cancel` 会放弃一次从未被确认的轮换。`machines unowned` 列出所属组织已被删除的机器，`machines claim` 将其分配给一个活跃组织；两者都需要 bootstrap admin 令牌。删除组织只会解除其与机器的关联，绝不会删除机器。`users create` 和 `users rotate-token` 会恰好打印一次 Bearer 令牌。`admin config validate` 解析 Admin TOML，还会检查已记录的守护进程配置是否存在路径冲突。
+
+`backup` 请求正在运行的 admin 提供一致的 SQLite 快照，并使用仅所有者可访问的权限写入；当 admin 持有数据库锁时，`restore` 会拒绝执行；它会将先前的数据库保留为 `.bak` 文件，并在安装备份前删除过期的 WAL 文件。`audit --out` 将条目写入 JSON 文件而不是打印出来。
+
+## 守护进程命令
+
+```text
+fleet daemon [role flags] <command>
+
+setup
+  --org <id>                    --server <ws://host:port/ws/machine>
+  --code <pairing-code>         --name <machine-name>
+  --key-file <path>             --database <path>
+  --workspace <path> (repeat)
+  --store-token                 --configure-only
+  --allow-insecure
+  --install-service             --no-install-service
+  --start                       --yes
+  --dry-run
+
+config show
+config path
+config validate
+
+start    [--mode auto|service|supervisor] [--timeout 15]
+stop     [--mode auto|service|supervisor] [--timeout 15]
+restart  [--mode auto|service|supervisor] [--timeout 15]
+status   [--mode auto|service|supervisor] [--timeout 15]
+logs     [-f|--follow] [-n|--lines 200] [--mode ...] [--supervisor]
+run
+install-service   [--yes] [--dry-run]
+uninstall-service [--yes] [--dry-run]
+
+pair --server <ws-url> --code <code> [--name <name>]
+providers
+workspace add <root> [--name <name>]
+workspace list
+workspace remove <id> [--yes]
+rotate-key
+identity show
+```
+
+`daemon config validate` 解析守护进程 TOML，并对照已记录的 admin 配置进行检查。`daemon pair` 保存机器令牌而不重写配置；`daemon setup` 写入配置，然后执行配对。`daemon providers`、`daemon workspace` 和 `daemon rotate-key` 通过 `fleet-daemon` 执行相应的本地操作。
+
+## 网络、设置与诊断
+
+```text
+fleet network detect
+fleet network wizard
+  [--mode tailscale|cloudflare] [--hostname <name>]
+  [--admin-config <path>] [--daemon-config <path>]
+  [--cloudflared-config <path>] [--yes]
+
+fleet network connect
+  --provider tailscale|cloudflare
+  [--hostname <name>] [--execute] [--yes]
+  [--admin-config <path>] [--daemon-config <path>]
+  [--cloudflared-config <path>]
+  [--cloudflare-api-token <token>] [--cloudflare-account-id <id>]
+  [--access-email <email>] [--access-domain <domain>] [--access-everyone]
+  [--skip-access] [--skip-service] [--install]
+
+fleet setup [--role admin|daemon|cli] [--yes] [-- <role arguments>]
+fleet status
+fleet doctor
+
+fleet config init [--admin-url <url>] [--admin-token <token>]
+                  [--output table|json] [--force]
+fleet config show [--reveal]
+fleet config validate
+fleet config path
+```
+
+`fleet setup` 是一个交互式调度器：省略 `--role` 时会提示选择角色，并将剩余参数转发给对应角色的 setup 命令。`fleet status` 汇总两个角色的状态。`fleet doctor` 对二进制文件、配置、权限、数据库隔离和健康状态执行只读诊断。
+
+除非传入 `--execute`，否则 `fleet network connect` 只预览其计划。Cloudflare API 令牌也可以来自 `CLOUDFLARE_API_TOKEN`。
+
+<Aside type="note" title="隐藏命令">
+`fleet __supervise` 是一个内部回退监督器入口点。它不会出现在帮助信息中，也不属于受支持的命令面。
+</Aside>
+
+## 直接服务器入口点
+
+服务器二进制文件也可以独立运行。它们接受 `--config <path>`，并读取与 CLI 相同的环境变量。
+
+```text
+fleet-admin [--config <path>] [serve]
+  [--bind <host:port>] [--db <path>]
+  [--admin-token <token>] [--web-dir <path>]
+
+fleet-daemon [--config <path>] [serve]
+fleet-daemon register-workspace <root> [--name <name>]
+fleet-daemon providers
+fleet-daemon list-workspaces
+fleet-daemon remove-workspace <id> [--yes]
+fleet-daemon rotate-key
+fleet-daemon pair --server <ws-url> --code <code> [--name <name>]
+```
+
+不提供子命令时，两个二进制文件都会运行各自的服务器。推荐使用 `fleet` 角色命名空间作为接口，因为它们会为你解析路径和平台服务。
+
+`--mode service` 选择原生服务后端：Linux 上为 systemd、macOS 上为 launchd，或 Windows 上为任务计划程序。两个 Windows 角色都使用带有已存储凭据的启动任务，因此以调用用户身份运行。`--mode supervisor` 强制使用回退监督器。`install-service` 和 `uninstall-service` 使用固定的特权命令写入和移除平台产物；在 Unix 上会请求一次 sudo，在 Windows 上则需要提权（UAC）。
+
+## 退出码
+
+`fleet status`、`fleet admin status` 和 `fleet daemon status` 使用相同的约定：
+
+| 代码 | 含义 |
+| --- | --- |
+| `0` | 健康：角色正在运行，且其健康端点有响应。 |
+| `1` | 已停止：没有受管进程或可访问的服务在运行。 |
+| `2` | 降级：正在运行但不健康、与另一个监督器冲突，或尚未验证。 |
+
+顶层 `fleet status` 综合两个角色：任一角色降级则返回 `2`，否则任一角色停止则返回 `1`，否则返回 `0`。
+
+当所有检查都通过时，`fleet doctor` 返回 `0`；当任一检查报告 `FAIL` 时返回 `1`；仅有警告不会改变退出码。
+
+所有其他命令成功时以 `0` 退出，出错时以非零状态退出。身份验证、校验和确认失败也会以非零状态退出。
+
+## 相关页面
+
+- [配置](/fleet/reference/configuration/) 了解 TOML 键、环境变量和文件位置。
+- [REST API](/fleet/reference/api/) 了解这些命令调用的端点。
+- [错误](/fleet/reference/errors/) 了解 API 代码、配对代码以及应对措施。
+- [工作原理](/fleet/how-it-works/) 了解这些命令背后的架构。
+- [指南](/fleet/guides/) 了解按任务组织的演练。
+- [故障排查](/fleet/guides/troubleshooting/) 了解按症状组织的修复方法。

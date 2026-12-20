@@ -1,0 +1,64 @@
+---
+title: 变更日志
+description: strsimpy 0.5.0 的发布亮点以及完整 GitHub 发布历史的链接。
+sidebar:
+  order: 3
+---
+
+`strsimpy` 0.5.0 是当前版本。本页总结其公开变化；0.4.x 及更早版本的完整历史维护在 [GitHub Releases](https://github.com/luozhouyang/python-string-similarity/releases) 上。
+
+## 0.5.0
+
+### 新增 token 与集合度量
+
+- 新增 `Tversky`、`Tanimoto`、`Bag` 和 `MongeElkan`。
+- `Tversky` 使用 k-shingle **集合**而非多重集，并会校验 `alpha` 和 `beta`。
+- `Tanimoto` 实现标准集合系数，等同于 Jaccard，而非 TextDistance 的 `log2` 变体。
+- `MongeElkan` 使用空白分词和标准的 Monge-Elkan 分母。
+
+### 新增基于编辑的度量
+
+- 新增 `MLIPNS`，一种二元产品名称启发式。
+- 新增 `StrCmp95`，即美国人口普查比较例程，带有仅 ASCII 的混淆表加分。
+- 新增 `RatcliffObershelp`，具有与 `difflib` 兼容的平局处理。
+
+### 序列对齐
+
+- 新增 `NeedlemanWunsch`、`SmithWaterman` 和 `Gotoh`。
+- 每个类都暴露 `score(s0, s1)` 和 `alignment(s0, s1)`。
+- Smith-Waterman 返回矩阵中的最大单元格，即正确的局部对齐分数。Gotoh 显式处理空输入并支持仿射空位。
+
+### 压缩
+
+- 新增 `NormalizedCompressionDistance`，使用游程编码器。
+- 仅提供 `"rle"` 压缩器。值取决于压缩器，相同输入不保证得分为 0，结果也不保证落在 `[0, 1]` 内。
+
+### 文档
+
+- 记录了与 TextDistance 的语义、限制和差异，包括 Tversky 的集合语义、标准 Tanimoto 定义、不对称的 Ratcliff-Obershelp 平局处理、原始对齐分数 API 以及仅 RLE 的压缩器。
+
+## 升级说明
+
+- 本版本是增量式的：现有类名、构造函数选项、方法和按模块导入都保持不变。
+- 该包是通过 PyO3 暴露的 Rust 扩展。预构建的 abi3 wheel 在 Linux、macOS 和 Windows 上支持 Python 3.10 及更新版本；源码构建需要 Rust 1.85 或更新版本以及 `maturin`。
+- 使用以下命令检查已安装的版本：
+
+```python
+import strsimpy
+
+print(strsimpy.__version__)
+```
+
+```text
+0.5.0
+```
+
+- 在从另一个库切换度量之前，请查看[语义、限制与差异](/python-string-similarity/guides/compatibility/)，并使用 [API 参考](/python-string-similarity/reference/api/)查询完整的构造函数和返回类型索引。
+
+## 完整发布历史
+
+GitHub Releases 页面包含每个已发布版本，包括添加了 `OptimalStringAlignment.alignment()`、pickle 支持和 Rust 核心的 0.4.x 系列：
+
+- [所有发布](https://github.com/luozhouyang/python-string-similarity/releases)
+- [v0.5.0 发布](https://github.com/luozhouyang/python-string-similarity/releases/tag/v0.5.0)
+- [仓库](https://github.com/luozhouyang/python-string-similarity)

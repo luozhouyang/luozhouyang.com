@@ -1,0 +1,116 @@
+---
+title: 响应与错误
+description: 处理 amazon-sp-go 的类型化响应包装器、按状态码区分的载荷、响应头、底层方法与 SDK 错误。
+sidebar:
+  order: 5
+---
+
+## 类型化响应包装器
+
+生成的 `...WithResponse` 方法会返回按操作区分的响应结构体。
+例如，`GetOrdersWithResponse` 返回 `*ordersv0.GetOrdersAPIResponse`：
+
+```go
+type GetOrdersAPIResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *GetOrdersResponse
+	JSON400      *GetOrdersResponse
+	JSON403      *GetOrdersResponse
+	JSON404      *GetOrdersResponse
+	JSON429      *GetOrdersResponse
+	JSON500      *GetOrdersResponse
+	JSON503      *GetOrdersResponse
+
+	Headers200 *GetOrdersAPIResponse200Headers
+	Headers400 *GetOrdersAPIResponse400Headers
+	Headers403 *GetOrdersAPIResponse403Headers
+	Headers404 *GetOrdersAPIResponse404Headers
+	Headers429 *GetOrdersAPIResponse429Headers
+	Headers500 *GetOrdersAPIResponse500Headers
+	Headers503 *GetOrdersAPIResponse503Headers
+}
+```
+
+每个操作都会暴露其 SP-API 模型所记录的载荷字段和响应头结构体。响应头结构体携带 SP-API
+响应头，例如 `XAmznRequestID` 和 `XAmznRateLimitLimit`。
+
+## 选择方法
+
+- **`OperationWithResponse(...)`** 返回类型化包装器，包含按状态码解析的载荷、响应头、`HTTPResponse` 和原始 `Body`。
+- **`OperationWithBodyWithResponse(..., contentType, body, ...)`** 会为接受请求体的操作生成。
+- **`Operation(...)`** 是返回 `*http.Response` 的底层方法。
+
+生成的响应结构体还提供访问器辅助方法，例如 `GetJSON200()`
+和 `GetBody()`。
+
+## 处理成功与 HTTP API 错误
+
+网络错误和 SDK 错误会作为方法的 `error` 结果返回。HTTP API
+错误则改在类型化响应上暴露，具体由模型记录：
+
+```go
+resp, err := client.OrdersV0.GetOrdersWithResponse(ctx, params)
+if err != nil {
+	// Transport or SDK error (including auth errors).
+	return err
+}
+
+if resp.JSON200 != nil && resp.JSON200.Payload != nil {
+	// Handle success.
+	return nil
+}
+
+if resp.JSON429 != nil {
+	// Throttled. Check Headers429 for rate-limit and request ID headers.
+	return fmt.Errorf("rate limited: %v", resp.Headers429)
+}
+
+return fmt.Errorf("SP-API status %d: %s", resp.HTTPResponse.StatusCode, string(resp.Body))
+```
+
+部分模型在成功和错误载荷上都定义了共享的 `Errors` 字段；
+在读取字段前，请始终检查具体的响应类型及其 JSON200 载荷。
+
+## SDK 错误
+
+根包为配置和认证失败定义了两类错误：
+
+```go
+type Error struct {
+	Message   string
+	Status    int
+	Code      string
+	RequestID string
+}
+
+type AuthError struct {
+	Detail Error
+}
+```
+
+- SDK 配置和认证失败时返回 `*Error`。
+- LWA 令牌交换或 AWS STS `AssumeRole`
+  请求失败时返回 `*AuthError`。它会解包为 `*Error`，因此调用方可以匹配任一类型。
+
+```go
+var authErr *spapi.AuthError
+if errors.As(err, &authErr) {
+	log.Printf("auth failed status=%d code=%s request_id=%s: %s",
+		authErr.Detail.Status, authErr.Detail.Code, authErr.Detail.RequestID, authErr.Detail.Message)
+}
+
+var sdkErr *spapi.Error
+if errors.As(err, &sdkErr) {
+	log.Printf("sdk error status=%d: %s", sdkErr.Status, sdkErr.Message)
+}
+```
+
+`AuthError.Detail.Status` 是 LWA 或 STS 在可用时返回的 HTTP 状态码；
+`Code` 携带 LWA `error` 或 STS `Code`；`RequestID` 来自
+`x-amzn-requestid`、`x-amz-request-id` 或 STS XML `RequestId`。
+
+## 超时
+
+LWA 和 STS 认证请求使用从请求上下文派生的 30 秒超时；
+调用方的 `context.Context` 仍控制 API 操作，并可以取消认证或 API 调用。

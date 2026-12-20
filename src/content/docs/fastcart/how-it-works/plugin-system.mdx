@@ -1,0 +1,520 @@
+---
+title: 插件系统
+description: Fastcart 如何打包、安装并在共享的 workerd 宿主中执行按能力范围限定作用域的插件。
+sidebar:
+  order: 2
+---
+
+插件让商家无需 fork Fastcart 或重新构建 Rust 服务器就能添加能力。插件是一个**由运营者安装的 JavaScript 产物**，带有声明的能力集合、内容寻址的摘要以及一个或多个 UI 界面。它在共享的 `workerd` 进程中运行，只能通过宿主 API 访问业务数据，无法直接打开数据库或访问互联网。
+
+本页介绍其设计：为什么边界是这样的、清单与产物契约、生命周期、四条执行路径、UI 运行时、安全模型，以及 v1 实现的限制和权衡。
+
+## 为什么需要插件系统
+
+如果没有插件边界，每一个商家特定的改动都会变成对核心的改动：一个新的支付组件、一个聊天气泡或一个订单侧边栏会被编译进管理后台的 bundle，并随服务器一起重新部署。这会把发布节奏与每个商家绑定在一起，并让第三方代码成为受信任核心的一部分。
+
+Fastcart 选择了**应用平台形态**，而不是进程内插件形态：
+
+- 插件是独立的产物，按店铺安装并独立升级。
+- 核心暴露一个小型、带版本的能力 API，而不是其内部服务。
+- 插件代码在核心进程之外执行，并且不会获得数据库句柄。
+- 管理后台扩展运行在沙箱 iframe 中；店铺前台扩展通过引导脚本在客户端挂载。
+- 安装、升级和回滚是数据库状态变更，而不是服务器重启。
+
+v1 的决策有意保持保守：由运营者安装并审查的插件、只读业务数据、没有插件自有的表、没有市场，也没有每插件的 OS 进程。确切边界见[限制与非目标](#limits-and-non-goals)。
+
+## 设计概览
+
+<PluginArchitecture />
+
+系统有四个平面：
+
+| 平面 | 所在位置 | 决定什么 |
+| --- | --- | --- |
+| 声明 | 包中的 `plugin.json` | 插件请求什么：作用域、目标、任务、设置 schema |
+| 分发 | 内容寻址的产物存储 | 安装了哪些代码；摘要即不可变标识 |
+| 安装 | 店铺 SQLite | 对该店铺是否启用，以及其设置、KV、事件和任务 |
+| 执行 | 共享的 `workerd` 插件宿主 + 宿主 API | 代码在运行时实际能做什么 |
+
+清单是授权声明；Rust 是执行强制点。插件无法通过发送不同的头来扩大自己的作用域，因为每次宿主调用都会针对安装记录以及一个签名 token 进行检查，该 token 指明了店铺、插件、摘要、操作者和已授予的作用域。
+
+## 包与清单
+
+插件是一个根目录下包含 `plugin.json` 的 `tar.gz`：
+
+```text
+chat-widget/
+├── plugin.json
+├── worker/index.js        # fetch / admin / events / jobs handlers
+├── ui/settings.html       # admin iframe pages
+├── storefront/boot.js     # custom element / mount logic
+└── storefront/boot.css
+```
+
+宿主在写入任何内容之前会验证归档：
+
+- 归档总计 ≤ 20 MB，文件数 ≤ 2,000，单个文件 ≤ 5 MB，解压后 ≤ 40 MB；
+- 没有符号链接、绝对路径、`..`、重复条目或异常条目类型；
+- 每个被引用的入口、UI 文件、店铺前台文件和设置 UI 都存在；
+- 每个 JavaScript 模块默认 ≤ 4 MB；
+- `plugin.json` 符合清单 schema。
+
+摘要基于规范化的文件树计算。产物存储按摘要幂等：相同的字节只存储一次。安装一个已经安装的插件 ID 会被当作重复项拒绝。默认限制可通过插件配置调整。
+
+### `plugin.json`
+
+```json title="plugin.json"
+{
+  "schema_version": "1",
+  "id": "chat-widget",
+  "name": "Live Chat",
+  "version": "1.0.0",
+  "api_version": 2,
+  "runtime": {
+    "engine": "workerd",
+    "compatibility_date": "2026-11-01",
+    "compatibility_flags": ["nodejs_compat"]
+  },
+  "entry": { "type": "worker", "path": "worker/index.js" },
+  "capabilities": {
+    "data": ["catalog.read", "orders.read"],
+    "storage": ["kv.read", "kv.write"],
+    "secrets": ["secrets.read"],
+    "events": ["order.placed"],
+    "network": ["api.example.com"],
+    "admin": ["admin.ui"],
+    "storefront": ["store.read"]
+  },
+  "extensions": {
+    "admin": [
+      { "target": "admin.nav.section", "label": "Live Chat", "route": "/apps/chat-widget" },
+      {
+        "target": "admin.page.settings.tabs",
+        "title": "Live Chat",
+        "entry": "ui/settings.html",
+        "height": 420
+      }
+    ],
+    "storefront": [
+      {
+        "kind": "embed",
+        "placement": "body:end",
+        "entry": "storefront/boot.js",
+        "css": "storefront/boot.css",
+        "pages": ["*"],
+        "exclude_paths": ["/checkout/*"]
+      }
+    ]
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "greeting": { "type": "string", "default": "Hi! How can we help?" },
+        "accent": { "type": "string", "default": "#2563eb" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "rpc": ["conversations.list", "conversations.reply"],
+  "rpc_permissions": {
+    "conversations.list": "plugins.read",
+    "conversations.reply": "plugins.write"
+  },
+  "jobs": [{ "name": "sync-conversations", "schedule": "*/5 * * * *" }]
+}
+```
+
+`api_version` 必须与宿主插件 API 匹配（当前为 `2`）。`schema_version` 为 `1`。兼容日期必须落在宿主支持的范围内，并且 `nodejs_compat` 是唯一被接受的兼容标志。
+
+### 能力
+
+能力按领域分组，分组限定了哪些作用域是有效的。
+
+| 分组 | 允许的值 | 效果 |
+| --- | --- | --- |
+| `data` | `catalog.read`、`orders.read`、`customers.read`、`content.read`、`carts.read` | 通过宿主 API 读取限定作用域的业务数据 |
+| `storage` | `kv.read`、`kv.write` | 每插件、每店铺的键值存储 |
+| `secrets` | `secrets.read` | 通过宿主 API 读取具名密钥；值静态加密，且管理 API 只写 |
+| `storefront` | `store.read`、`customer.read`、`storefront.component` | 店铺前台上下文；店铺前台 token 仅限于一小部分只读作用域。声明组件贡献需要 `storefront.component` |
+| `events` | 诸如 `order.placed` 的事件名 | 订阅 outbox 事件；最多 20 个 |
+| `network` | 小写主机名（最多 10 个） | 通过出口代理调用白名单内的 HTTPS 主机 |
+| `network_auth` | 已存在于 `network` 中的主机 | 将插件的 `Authorization` 头转发到这些主机 |
+| `admin` | `admin.ui`、`plugins.settings` | 渲染管理后台 UI 并读取已发布的设置 |
+| `extensions.admin` | 管理后台目标 | 隐式授予 `admin.ui` |
+| `extensions.storefront` | 店铺前台嵌入 | 隐式授予 `storefront.ui` |
+| `jobs` | 声明的任务（最多 10 个） | 隐式授予 `jobs.enqueue` |
+
+`core.context` 始终被授予。诸如 `catalog.write`、`orders.write`、`inventory.write`、`settings.write` 和 `payments.write` 之类的写入作用域预留给后续的宿主 API 版本，并会在安装时被拒绝。
+
+### 管理后台目标
+
+v1 启用六个目标：
+
+| 目标 | 位置 | 所需权限 |
+| --- | --- | --- |
+| `admin.nav.section` | 导航，追加条目 | `plugins.read` |
+| `admin.page.overview.after-header` | 概览，头部之后 | `plugins.read` |
+| `admin.page.orders.details.side` | 订单详情，右栏 | `orders.read` |
+| `admin.page.products.details.side` | 商品详情，右栏 | `products.read` |
+| `admin.page.customers.details.side` | 客户详情，右栏 | `customers.read` |
+| `admin.page.settings.tabs` | 设置，新标签页 | `settings.read` |
+
+已知但预留的目标（例如 `admin.global.banner`）会被拒绝，而不是被静默忽略。每个插件最多声明十个管理后台扩展，管理后台每个插槽**最多渲染三个**扩展，按 `priority` 排序。
+
+### 店铺前台嵌入
+
+v1 支持一种店铺前台类型：`embed`，位置为 `head:start`、`head:end`、`body:start` 或 `body:end`。`pages` 和 `exclude_paths` 决定引导脚本在哪里加载。每个插件最多声明五个店铺前台扩展。
+
+服务端渲染插槽和主题块位置被推迟。当前模型在页面加载后挂载客户端自定义元素。
+
+### 声明式贡献
+
+清单可以在 `provides` 中最多声明 20 个贡献。宿主会验证并索引这些声明；声明本身不会加载或执行插件代码。
+
+| 类型 | 必填字段 | 可选字段 |
+| --- | --- | --- |
+| `storefront_capability` | `id`、`version`（至少为 1）、`title` | `config_schema`（一个 JSON Schema 对象） |
+| `storefront_component` | `id`、`title` | `category`、`editor_manifest`（一个对象）、`entry`、`requires` |
+
+```json
+"capabilities": { "storefront": ["store.read", "storefront.component"] },
+"provides": [
+  { "kind": "storefront_capability", "id": "search", "version": 1, "title": "Search" },
+  {
+    "kind": "storefront_component",
+    "id": "hero-banner",
+    "title": "Hero banner",
+    "entry": "components/hero.js",
+    "requires": [{ "id": "search", "version": 1 }]
+  }
+]
+```
+
+贡献 ID 遵循插件 ID 规则。`(kind, id, version)` 在清单内必须唯一。组件的 `entry` 必须是归档中随附的安全相对 `.js`/`.mjs` 路径。只有当清单同时请求了 `storefront.component` 店铺前台作用域时，才能声明 `storefront_component`。每个 `requires` 条目指明一个能力 ID，可以固定版本，也可以为可选；每个组件的依赖 ID 唯一。
+
+宿主会构建一个以 `(kind, id, version)` 为键的贡献索引，并报告跨插件冲突的提供方。主题和店铺绑定使用该索引；贡献本身不授予任何执行权限。
+
+### 店铺前台能力示例
+
+插件可以暴露一个按店铺限定作用域的 HTTP 能力，用来替代或配合 embed 使用。聊天模板声明了一个 `storefront_capability` 贡献以及管理员可以绑定的配置：
+
+```json
+"capabilities": { "storefront": ["store.read"] },
+"provides": [
+  {
+    "kind": "storefront_capability",
+    "id": "livechat",
+    "version": 1,
+    "title": "Live chat",
+    "config_schema": {
+      "type": "object",
+      "properties": {
+        "greeting": { "type": "string" },
+        "accent": { "type": "string" },
+        "position": { "type": "string", "enum": ["bottom-right", "bottom-left"] }
+      },
+      "additionalProperties": false
+    }
+  }
+]
+```
+
+管理员将该贡献绑定到一个已启用的提供方：
+
+1. `GET /api/v1/admin/capabilities` 返回来自已启用插件的所有贡献以及店铺当前的绑定（`plugins.read`）。
+2. 使用 `{"plugin_id":"chat-widget","version":1,"enabled":true,"config":{"greeting":"Hi! How can we help?"}}` 调用 `PUT /api/v1/admin/capabilities/livechat/binding` 来插入或更新绑定。清单必须声明确切的 ID 和版本，配置会依据 `config_schema` 验证；未知属性会被拒绝（`plugins.write`）。
+3. `DELETE /api/v1/admin/capabilities/livechat/binding` 解除该能力的绑定。
+
+管理后台 UI 在 **配置 → 能力** 下提供相同的目录和绑定。如果升级或回滚不再提供某个已启用的绑定，该操作会被拒绝；移除插件会清除其绑定，因此存储的绑定始终与已安装的清单匹配。
+
+当绑定及其提供方插件均已启用时，`/store/capabilities/livechat` 和 `/store/capabilities/livechat/{*path}` 会转发到插件 worker 的 `/capabilities/livechat...`，店铺从 `Host` 解析。短期店铺前台上下文 token 会替换调用方的凭据，客户端提供的 `x-fastcart-*` 头会被剥离，并且请求按能力和客户端限流。未绑定的能力、已禁用的绑定或插件，或者更新后的清单不再提供该版本的绑定，都会返回 `404`，因此调用方必须将该路由视为可选。
+
+店铺前台运行时会解析已启用的绑定为授权，并通过可信的 `x-fastcart-capabilities` 请求头传递给主题。该头携带每个能力的版本、公开端点和绑定配置；[店铺前台 SSR](/fastcart/how-it-works/storefront-ssr/) 页面记录了编码方式、可信头规则和 SDK 解析器。主题在其清单中声明它需要什么：
+
+```json
+{
+  "requires": {
+    "capabilities": [{ "id": "livechat", "version": 1 }]
+  }
+}
+```
+
+当某个非可选要求没有由已启用提供方支持的已启用绑定时，激活和回滚会因冲突而失败；当主题在没有它的情况下仍能渲染时，请将该要求标记为 `"optional": true`。聊天模板的 `storefront/boot.js` 展示了优雅降级：它使用同源凭据探测 `/store/capabilities/livechat/session`，遇到 `404` 时保留内置的问候语和主题色，并回退到插件旧的 `/apps/chat-widget/*` 路径，而不是调用未绑定的能力。
+
+### 店铺前台组件
+
+`storefront_component` 贡献描述主题可以渲染的一个页面块。宿主验证并索引该声明；它不渲染组件。管理后台页面编辑器和主题使用该索引。
+
+`GET /api/v1/admin/components`（`plugins.read`）列出已启用插件声明的组件：
+
+```json
+{
+  "components": [
+    {
+      "plugin_id": "chat-widget",
+      "plugin_name": "Chat widget",
+      "plugin_version": "1.0.0",
+      "digest": "9f2c…",
+      "id": "livechat-button",
+      "title": "Live chat button",
+      "category": "commerce",
+      "editor_manifest": { "title": "Live chat button", "fields": { "greeting": { "type": "text" } } },
+      "entry": "/_fastcart/extensions/chat-widget/9f2c…/components/livechat.js",
+      "requires": [{ "id": "livechat", "version": 1, "optional": false }]
+    }
+  ]
+}
+```
+
+- 只列出已启用的插件，无效清单会被跳过，而不是让响应失败。
+- `editor_manifest` 是形状类似主题编辑器组件的编辑器元数据。页面编辑器将该贡献注册为带命名空间的块类型 `plugin:{plugin_id}:{id}`，因此两个插件可以声明相同的组件 ID。内置块类型始终优先，插件组件会加入匹配的内置分类或 **插件组件** 分类，格式错误的字段或插槽元数据会在到达面板之前被丢弃。
+- `entry` 是相对于店铺前台的 URL。该文件通过与店铺前台扩展相同的、按摘要限定作用域的不可变路由（`/_fastcart/extensions/{plugin}/{digest}/{path}`）从插件归档提供；已禁用的插件或摘要不匹配会返回 `404`。它是同源 ES 模块，因此由主题决定如何挂载。
+- `requires` 是组件元数据。非可选要求意味着该组件只应在绑定的能力可用时使用；当组件可以优雅降级时请标记为 `optional`。运行时可用性来自主题在 `x-fastcart-capabilities` 中的能力授权，而不是来自此端点。
+
+已保存的页面块在类型中指明其提供方。当插件被禁用、移除或升级但不再包含该贡献时，页面数据保持不变：编辑器将这些受影响的块列为不可用，店铺前台会渲染占位符。移除该块是编辑器的显式操作。
+
+插件组件是增量的：如果目录请求失败，页面编辑器会保留内置目录并保持可用。
+
+## 生命周期
+
+<PluginLifecycle />
+
+### 安装
+
+1. 作者运行 `fastcart-plugin init`，实现 worker 和各界面，然后 `fastcart-plugin pack` 写出确定性的归档并打印其摘要。
+2. 运营者从 **管理后台 → 插件** 上传归档。该路由需要 `plugins.install`。
+3. 宿主验证归档和清单，按摘要存储产物，并写入一条 `enabled = 0` 的安装记录。
+4. 安装按店铺进行。同一插件安装到三个店铺时，会有三条独立的记录、设置、KV 命名空间和配额。
+
+### 启用
+
+启用时会依据清单的 JSON Schema 验证当前设置，然后将 `enabled = 1`。此时插件宿主**尚未**启动；它在第一次请求时惰性启动。如果服务器配置中 `plugins.enabled` 为 false，安装、升级和启用会返回 `409`，而列出、设置、禁用、回滚和删除仍可用，以便运营者准备或清理。
+
+### 加载与调用
+
+1. 第一个请求调用插件宿主管理器。
+2. 如果共享宿主未运行，它会启动一个 `workerd` 进程，生成静态 Cap'n Proto 配置，并等待 `/__fastcart/health`。
+3. 网关将请求解析为 `{plugin}@{digest}` 并调用 `LOADER.get(...)`。
+4. 加载器使用运行时 token 从内部运行时端点获取 bundle JSON，惰性编译模块图，并按 loader ID 缓存。
+5. 插件仅接收 `env.FASTCART_API`（共享桥接）和 `env.FASTCART_PLUGIN_ID`；其 `globalOutbound` 为 `null`。
+
+### 升级
+
+- 归档必须包含相同的插件 ID；相同的摘要会被当作重复项拒绝。
+- 如果新版本新增了作用域，除非传入 `accept_new_scopes`，否则升级失败。API 强制执行该同意；管理后台 UI 尚未渲染能力差异，因此升级前请审查清单。
+- 旧摘要存储为 `previous_digest`；事件订阅会依据新清单重建。
+- 新摘要获得新的 loader ID，因此下一次请求会编译新版本。无需重启进程，也无需重新生成配置。
+
+### 回滚与移除
+
+- 回滚交换活跃摘要与上一个摘要，并依据较旧的清单重新验证设置。没有上一个摘要时，调用会失败。
+- 禁用会立即停止路由。移除要求先禁用插件；它会删除安装、订阅、投递、任务、KV、密钥和日志。产物保留在内容寻址存储中，直到垃圾回收发现没有引用为止。
+
+## 执行路径
+
+| 路径 | 入口与 worker 路由 | Token 操作者 | 限制 |
+| --- | --- | --- | --- |
+| 管理后台 RPC | `POST /api/v1/admin/plugins/{id}/rpc` → `/admin/{method}` | 操作的管理员 + 权限 | 10 s · 512 KB |
+| 店铺前台 | `/apps/{id}/*` → `fetch(request)` | 店铺前台访客 | 30 s · 8 MB |
+| 事件 | 分发器 → `/events` | 事件 ID | 30 s · 8 MB |
+| 任务 | 分发器或手动运行 → `/jobs/{name}` | 任务 ID | 60 s · 8 MB |
+
+店铺前台路由还支持 WebSocket 升级；宿主将其隧道传输到插件网关。管理后台 UI 资产**不**通过 worker 代理：Rust 提供按摘要限定作用域的文件并打开沙箱 iframe。
+
+店铺前台调用会收到**缩减的作用域集合**：只有 `catalog.read`、`store.read`、`customer.read` 和 `carts.read` 能在过滤后保留。KV 写入、出口和事件/任务作用域可供管理后台 RPC 和后台投递使用，但不适用于面向浏览器的店铺前台请求。
+
+### 店铺前台或 RPC 调用
+
+<PluginInvocationSequence />
+
+宿主 API 是唯一的业务接口。它目前暴露：
+
+```text
+GET  /internal/plugins/v1/context
+GET  /internal/plugins/v1/products
+GET  /internal/plugins/v1/products/{id}
+GET  /internal/plugins/v1/orders
+GET  /internal/plugins/v1/orders/{id}
+GET  /internal/plugins/v1/customers/{id}
+GET  /internal/plugins/v1/customer/me
+GET  /internal/plugins/v1/pages/{handle}
+GET  /internal/plugins/v1/secrets/{name}
+GET  /internal/plugins/v1/kv/{namespace}/{key}
+PUT  /internal/plugins/v1/kv/{namespace}/{key}?ttl=seconds
+DELETE /internal/plugins/v1/kv/{namespace}/{key}
+POST /internal/plugins/v1/egress
+POST /internal/plugins/v1/log
+```
+
+`/customer/me` 返回绑定到上下文 token 的已登录店铺前台客户；一旦会话中间件完成认证，店铺前台 token 就会携带客户 ID。浏览器扩展运行时为不安全的 `/apps` 调用添加双提交 CSRF 头，因此插件的 POST 请求可以为已登录客户工作，而不会将其会话暴露给 worker。
+
+插件密钥使用认证密码加密，密钥派生自 `[plugins] context_secret`。管理 API 列出名称并替换或删除值，但从不返回它们；worker 只能通过 `/secrets/{name}` 并使用 `secrets.read` 作用域读取值。请使用此 API 存储凭据，而不是放在 `settings` 中，因为 `settings` 会返回给 worker 并渲染在管理后台扩展清单中。未设置 `context_secret` 时密钥写入会被拒绝，因为生成的密钥会在重启时改变，导致存储的值无法读取。KV 写入接受以秒为单位的 `ttl`（最长 30 天）；过期行会立即被忽略，并由维护清理任务删除。
+
+业务端点检查上下文 token 上所需的作用域；`/context` 和 `/log` 需要始终授予的 `core.context` 作用域，因此 UI 挂载 token 无法调用宿主 API。该 token 是一个 HMAC-SHA256 值，有效期为 30 秒，绑定到插件、店铺、摘要、操作者和作用域，并携带 `jti`。调用可以包含 `x-fastcart-call-id`；宿主会记录它，以拒绝同一调用的重放。管理后台 RPC token 仅携带清单作用域与操作用户权限的交集，因此插件无法扩大只读管理员对订单或客户的访问权限。
+
+### 事件与任务
+
+<PluginAsyncSequence />
+
+**事件。** 业务写入会提交一条 outbox 行。分发器认领到期事件，为每个已启用的订阅者创建一条投递记录（`plugin_id + event_id` 唯一），并向 `/events` POST `{ event, attempt }`。2xx 将投递标记为完成。低于 500 的非 2xx 响应将其标记为死信。5xx、超时或传输错误会以指数退避重试（`5 × 2^n` 秒）；五次尝试后投递进入死信。投递是至少一次，因此插件必须幂等并使用 `event.id`。
+
+**任务。** 清单最多可以声明十个任务。五字段 UTC cron 计划每分钟最多将一条任务行入队一次；插件也可以声明不带计划的任务，并让宿主手动运行它们。默认尝试五次，任务处理器接收任务负载和尝试次数。
+
+## 管理后台 UI 运行时
+
+管理后台扩展是 iframe 页面，而不是编译进管理后台 bundle 的 React 组件：
+
+1. 管理后台获取 `/api/v1/admin/plugins/extensions`，该端点展平每个已启用插件的管理后台目标，并为 HTML 条目添加签名的 `src`。
+2. `<PluginSlot target="...">` 按目标和当前用户的权限过滤，按优先级排序，并最多渲染三个 frame。空插槽不渲染任何内容，因此不会产生布局偏移。
+3. iframe 使用 `sandbox="allow-scripts allow-forms"`，**不包含** `allow-same-origin`，因此它具有不透明源，无法读取管理后台 cookie 或 `localStorage`。
+4. HTML 响应禁用 `connect-src` 和 `form-action`，并仅允许同源或 data 图片，因此页面无法调用网络或通过表单外泄。资产按摘要限定作用域并不可变缓存。
+5. 宿主和 frame 通过每挂载通道交换 `postMessage` 信封。frame 发送 `ready`、`resize`、`navigate`、`toast`、`open:external` 和 `rpc`；宿主回复 `init`、`rpc:result` 以及上下文/主题更新。
+6. `rpc` 调用代理到 `POST /api/v1/admin/plugins/{id}/rpc`，该端点检查管理后台会话、CSRF、操作用户的权限和已声明的方法列表。插件从不接收会话 cookie。
+
+`admin.nav.section` 在 `/apps/{pluginId}` 下添加一个整页插件路由；无需动态路由注册。
+
+## 店铺前台注入
+
+店铺前台嵌入会在 SSR 响应渲染之后注入：
+
+1. 宿主选择带有店铺前台扩展、`pages` 匹配且 `exclude_paths` 不匹配的已启用插件。
+2. 它为每个 `css` 文件注入一个样式表链接和一个带版本的引导脚本，并将扩展清单内联到页面中。
+3. 主题可以声明显式标记：
+
+   ```html
+   <!--fastcart:extensions-head-->
+   <!--fastcart:extensions-body-->
+   ```
+
+   基于 React 的模板使用 JSX 安全的等价写法：
+
+   ```html
+   <script type="application/fastcart-extensions" data-slot="head"></script>
+   ```
+
+4. 如果标记不存在，注入器会回退到 `</head>` / `</body>`，并为 body 保留 32 KB 的尾部。标记检测是常量内存且对对流式传输友好。
+5. 幂等哨兵（`<!--fastcart:extensions-injected-->`）让第二次处理成为空操作。注入仅对完整的 `200 text/html` 文档执行，且不支持的内容编码会被跳过。
+6. 引导运行时每个入口只导入一次；插件注册自定义元素并挂载到 Shadow DOM。注入的标签由宿主根据已验证的清单字段生成，绝不来自插件提供的 HTML。
+7. 注入发生在 SSR 缓存查找**之后**，因此启用或禁用插件绝不会污染页面缓存。
+
+该模型是增量和客户端的。插件可以添加聊天气泡、分析或 cookie 横幅；它不能替换核心组件或注入服务端渲染的 HTML。
+
+## 安全与信任边界
+
+| 威胁 | 控制 | 残余风险 |
+| --- | --- | --- |
+| 读取其他店铺的数据 | token 绑定店铺；宿主 API 从 token 和路径解析店铺；没有数据库句柄 | 安装到多个店铺的插件可以读取每个店铺，这与任何应用平台一样 |
+| 窃取管理后台 cookie | 不透明源 iframe、不转发 cookie、宿主代理 RPC | 对默认目标无 |
+| 调用任意内部 API | 桥接硬编码 `/internal/plugins/v1/`，Rust 按端点检查作用域 | 无；插件无法重新指向该前缀 |
+| 外泄数据 | `globalOutbound: null`、出口白名单、私有地址阻止、配额 | 白名单中的主机仍可能被滥用；需要审查 |
+| 对宿主进行 DoS | 每插件并发、截止时间、响应上限、看门狗重启 | 没有硬性 CPU 终止；同步循环可能阻塞其他插件并触发整个宿主重启 |
+| 对管理后台进行 XSS | iframe 沙箱、禁用 `connect-src` 和 `form-action` 的 CSP、仅同源/data 图片、通道验证、无 `allow-same-origin` | 有意不提供全屏/覆盖层目标 |
+| 注入恶意店铺前台脚本 | 同源托管、CSP、运营者审查 | 客户端嵌入共享页面的权限；这是应用嵌入模型所固有的 |
+| 伪造身份 | HMAC token、店铺/摘要/操作者绑定、一次性调用 ID | 持有自己 token 的插件可在 30 s 内重放，除非它发送调用 ID |
+| 供应链受损 | 不可变摘要、安装同意、审查 | v1 没有发布者签名或撤销源 |
+| 读取宿主文件 | `node:fs` 是虚拟文件系统；没有宿主磁盘绑定 | `/tmp` 是每隔离环境的临时空间，非持久 |
+| 逃逸隔离环境 | workerd 由上游维护；被视为非 OS 边界 | v1 没有每插件进程隔离 |
+
+从表中可以得出两条规则：
+
+- workerd 隔离环境是**可靠性和能力边界**，而不是操作系统安全边界。v1 面向由运营者安装并审查的插件。
+- 插件 UI 被沙箱化，但店铺前台嵌入是普通的同源脚本。请像审查主题代码一样审查它们。
+
+## 限制与资源控制
+
+| 控制 | 默认值 |
+| --- | --- |
+| 请求截止时间 | 管理后台 10 s · 店铺前台 30 s · 事件 30 s · 任务 60 s |
+| 并发 | 每插件 8 个进行中的请求；队列截止时间 30 s |
+| 公开流量 | 每店铺、插件和客户端地址每分钟 120 个 `/apps` 请求 |
+| 响应大小 | 管理后台 512 KB · 店铺前台/事件/任务 8 MB |
+| 看门狗 | 超时后 5 s 宽限期，然后重启整个插件宿主 |
+| 重启 | 最多连续 5 次启动失败 |
+| 归档 | 压缩后 20 MB · 2,000 个文件 · 5 MB/文件 · 解压后 40 MB |
+| 模块 | 每个 JavaScript 模块默认 4 MB |
+| 出口 | 每天 1,000 个请求 · 每天 100 MB · 响应 5 MB · 请求 1 MB · 10 个主机 |
+| 出口 URL 规则 | 仅 HTTPS、端口 443、无 IP 字面量、无 userinfo、禁用重定向 |
+| KV | 每值 256 KB · 每插件/店铺 10 MB · 100,000 个键 · 最长 TTL 30 天 |
+| 密钥 | 每值 16 KB · 名称 64 字节 · 静态加密 · 管理 API 只写 |
+| 事件 | 20 个订阅 · 5 次投递尝试 · 指数退避 · 终态保留 30 天 |
+| 任务 | 10 个任务 · 5 次尝试 · 五字段 UTC cron，一分钟分辨率 · 终态保留 30 天 |
+| 日志 | 消息 4 KB · 保留 7 天 |
+| 管理后台 UI | 10 个扩展 · 每插槽渲染 3 个 · 高度 80–1,200 px |
+| 贡献 | 每插件 20 个声明 |
+
+上述每个运行时值都由 Rust 强制执行。加载器自身的 `limits` 字段不被依赖；固定版本的构建接受它，但不强制执行 CPU 或子请求限制，这就是看门狗重启进程的原因。
+
+## 限制与非目标
+
+v1 有意不包含：
+
+- **每插件的 OS 进程隔离。** 所有插件共享一个 `workerd` 进程和一个 Worker Loader，每个插件一个 V8 隔离环境。同步循环可能阻塞健康的插件；宿主截止时间和看门狗是唯一的止停手段。
+- **插件签名、市场或发布者账号。** `signatures[]` 已预留并被忽略。安装同意和运营者审查是来源控制手段。
+- **业务数据写入。** `catalog.write` 和 `orders.write` 等作用域已预留并被拒绝。
+- **插件自有的 SQL 表或迁移。** 状态存在于 KV、设置、宿主拥有的行和日志中。
+- **插件之间的直接调用。** 插件之间没有绑定。
+- **服务端渲染的店铺前台插槽或块位置。** v1 仅挂载客户端嵌入。
+- **超出所列宿主端点之外的公开插件 API。** 能力接口随宿主 API 版本增长。
+- **多节点协调。** 安装和配额按店铺和按进程计算，与单节点架构一致。
+
+## 权衡
+
+### 带来的好处
+
+- **安装或升级无需重启。** 加载器惰性解析 `{id}@{digest}`；旧实例变得不可达。
+- **可见的授权面。** 每项能力和目标都在安装时声明并展示给商家。
+- **没有数据库或环境网络权限。** 桥接和 `globalOutbound: null` 消除了整类意外的访问。
+- **高效的密度。** 在设计验证中，一个共享进程测得每个已加载插件约 1.75–2 MB，冷启动约 62 ms。
+- **多个界面，一个包。** 管理后台 RPC 和 UI、店铺前台 HTTP 和嵌入、事件和任务共享一个产物和一套 token 模型。
+- **持久的集成。** 基于 outbox 的事件和带租约的任务能在重启后继续，并以退避方式重试。
+
+### 需要付出的代价
+
+- **共享命运。** 失控的插件可能延迟其他插件；停止它会重启宿主，并让所有进行中的插件请求失败。
+- **比容器更弱的隔离。** V8 隔离环境不是 OS 边界，因此 v1 信任运营者。
+- **没有市场级的来源保障。** 目前没有签名、撤销列表或发布者身份。
+- **有意保持小规模的 API。** 只读作用域、六个管理后台目标和客户端嵌入无法覆盖所有扩展想法。
+- **需要运维更多运行时面。** 插件宿主需要 workerd 二进制文件、生成的配置、回环端口、健康检查和日志保留。
+- **实验性加载器依赖。** 插件宿主运行 `workerd serve --experimental`；升级时必须重新运行兼容性测试套件。
+
+## 开发者工作流
+
+```bash
+# Scaffold one of minimal, admin or chat
+fastcart-plugin init my-plugin --template chat
+cd my-plugin
+
+# Rebuild while developing
+fastcart-plugin dev .
+
+# Produce dist/my-plugin-<version>.tar.gz and print its digest
+fastcart-plugin pack .
+
+# Validate manifest and referenced files without packaging
+fastcart-plugin doctor .
+```
+
+然后在 **管理后台 → 插件** 上传归档。插件安装后处于禁用状态；审查能力列表并启用它。演示脚本 `./scripts/plugin-demo.sh` 构建聊天示例、创建隔离店铺、安装并启用插件，并启动 API 和管理后台。
+
+相关的服务器配置：
+
+```toml title="config/config.toml"
+[plugins]
+enabled = true
+root = "./data/plugins"
+workerd_binary = "./experiments/workerd/bin/workerd"
+runtime_dir = "./data/plugins/runtime"
+max_archive_bytes = 20971520
+max_module_bytes = 4194304
+```
+
+环境变量覆盖项包括 `FASTCART_PLUGINS_ENABLED`、`FASTCART_PLUGINS_ROOT`、`FASTCART_PLUGIN_WORKERD_BINARY`、`FASTCART_PLUGIN_RUNTIME_DIR`、`FASTCART_PLUGIN_RUNTIME_TOKEN` 和 `FASTCART_PLUGIN_CONTEXT_SECRET`。
+
+## 相关
+
+- [系统架构](/fastcart/how-it-works/) — 该运行时接入的进程、存储和模块边界。
+- [店铺前台 SSR](/fastcart/how-it-works/storefront-ssr/) — 独立的渲染运行时。
+- [插件系统设计](https://github.com/luozhouyang/fastcart/blob/main/.livingdocs/architecture/workerd-plugin-system.md)
+- [插件清单模式](https://github.com/luozhouyang/fastcart/blob/main/schemas/plugin-manifest/manifest.schema.json)
+- [聊天插件模板](https://github.com/luozhouyang/fastcart/tree/main/templates/plugin-chat)

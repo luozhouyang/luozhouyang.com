@@ -1,0 +1,412 @@
+---
+title: 编辑距离算法
+description: strsimpy 0.5.0 中的 Levenshtein、归一化和加权编辑距离、Damerau-Levenshtein、Optimal String Alignment、MLIPNS 和 Strcmp95。
+sidebar:
+  order: 1
+---
+
+编辑距离算法统计将一个字符串变为另一个字符串所需的操作数。本页介绍 strsimpy 0.5.0 中七个基于编辑的计算器。所有类都可以从包根导入，这里展示的历史按模块导入方式仍然受支持。
+
+所有算法都基于 Unicode 码点运行，与 Python 的 `len()` 和索引语义一致：一个 emoji 或 CJK 字符算作一个字符。
+
+## 概览
+
+| 计算器 | 返回值 | 归一化 | 度量 | 时间复杂度 |
+| --- | --- | --- | --- | --- |
+| `Levenshtein` | 距离 | 否 | 是 | `O(m*n)` |
+| `NormalizedLevenshtein` | 距离和相似度 | 是 | 否 | `O(m*n)` |
+| `WeightedLevenshtein` | 距离 | 否 | 否 | `O(m*n)` |
+| `Damerau` | 距离 | 否 | 是 | `O(m*n)` |
+| `OptimalStringAlignment` | 距离和对齐 | 否 | 否 | `O(m*n)` |
+| `MLIPNS` | 二值相似度和距离 | 是 | 否 | `O(max(m,n))` |
+| Strcmp95 | 相似度和距离 | 是 | 否 | `O(m*n)` |
+
+**距离**对于相同字符串为 0，并随着字符串差异增大而增大。**相似度**对于相同字符串为 1，对于完全不同的字符串为 0。**度量**还满足三角不等式，`d(x, y) <= d(x, z) + d(z, y)`。
+
+<Aside type="note" title="返回类型">
+  当两个输入相同时，`Levenshtein`、`Damerau` 和 `OptimalStringAlignment` 返回浮点数 `0.0`。对于其他每一对输入，它们返回 Python `int`。这反映了最初纯 Python API 的行为。`WeightedLevenshtein` 始终返回 `float`，`MLIPNS` 精确返回 `0.0` 或 `1.0`。
+</Aside>
+
+## 选择计算器
+
+<Steps>
+  <Step title="统计简单编辑">当插入、删除和替换的代价都为一单位时使用 `Levenshtein`。</Step>
+  <Step title="跨长度比较得分">使用 `NormalizedLevenshtein` 获取 `[0.0, 1.0]` 范围内的距离，并将其补数作为相似度。</Step>
+  <Step title="建模领域特定代价">当某些替换比其他替换更廉价时（例如 OCR 混淆或相邻键盘按键），使用 `WeightedLevenshtein`。</Step>
+  <Step title="允许相邻换位">使用 `Damerau` 获得带相邻换位的真正度量，或者在“每个子串只编辑一次”的限制可接受时使用 `OptimalStringAlignment`。</Step>
+  <Step title="匹配产品名称或人口普查姓名">仅在下文描述的狭窄用例中使用 `MLIPNS` 或 Strcmp95；两者都不是通用相似度。</Step>
+</Steps>
+
+## Levenshtein
+
+Levenshtein 距离是将 `s0` 转换为 `s1` 所需的单字符插入、删除和替换的最小次数。本实现使用带两个滚动行的 Wagner-Fischer 动态规划算法，因此以 `O(m*n)` 时间运行，并使用 `O(len(s1))` 额外空间。
+
+递推式为：
+
+```text
+d(i, j) = min(
+    d(i - 1, j) + 1,                              # deletion
+    d(i, j - 1) + 1,                              # insertion
+    d(i - 1, j - 1) + (s0[i - 1] != s1[j - 1])    # match or substitution
+)
+
+d(i, 0) = i
+d(0, j) = j
+```
+
+```python
+from strsimpy import Levenshtein
+
+levenshtein = Levenshtein()
+
+print(levenshtein.distance("kitten", "sitting"))
+print(levenshtein.distance("flaw", "lawn"))
+print(levenshtein.distance("Saturday", "Sunday"))
+print(levenshtein.distance("abc", "abc"))
+```
+
+```text
+3
+2
+3
+0.0
+```
+
+最后一个值是浮点数 `0.0`，而不是整数 `0`。Levenshtein 距离是一个度量：它是对称的，仅在字符串相等时为零，并满足三角不等式。
+
+## 归一化 Levenshtein
+
+`NormalizedLevenshtein` 将 Levenshtein 距离除以较长字符串的长度，从而将距离映射到 `[0.0, 1.0]`。相似度是距离的补数。
+
+```text
+distance(s0, s1)   = levenshtein(s0, s1) / max(len(s0), len(s1))
+similarity(s0, s1) = 1 - distance(s0, s1)
+```
+
+如果两个字符串都为空，距离为 `0.0`，相似度为 `1.0`。
+
+```python
+from strsimpy import NormalizedLevenshtein
+
+normalized = NormalizedLevenshtein()
+
+print(normalized.distance("kitten", "sitting"))
+print(normalized.similarity("kitten", "sitting"))
+print(normalized.distance("abc", "abd"))
+print(normalized.similarity("abc", "abd"))
+print(normalized.distance("", "abc"))
+print(normalized.similarity("", ""))
+```
+
+```text
+0.42857142857142855
+0.5714285714285714
+0.3333333333333333
+0.6666666666666667
+1.0
+1.0
+```
+
+<Aside type="caution" title="已归一化，但不是度量">
+  结果始终位于 `[0.0, 1.0]`，但通过较长字符串进行归一化会破坏三角不等式。当你需要用于索引或最近邻搜索的真正度量时，请直接使用 `Levenshtein`。
+</Aside>
+
+## 加权 Levenshtein
+
+`WeightedLevenshtein` 使用与 Levenshtein 相同的动态规划，但接受三个可选的可调用对象，它们返回每种操作的代价。省略的可调用对象默认代价为 `1.0`。
+
+```text
+d(i, j) = min(
+    d(i - 1, j) + deletion_cost(s0[i - 1]),
+    d(i, j - 1) + insertion_cost(s1[j - 1]),
+    d(i - 1, j - 1) + substitution_cost(s0[i - 1], s1[j - 1])
+)
+```
+
+这些可调用对象接收单字符 Python 字符串；替换可调用对象接收源字符和目标字符。替换相等字符的代价始终为 `0.0`。代价函数引发的异常会传播给调用者。
+
+```python
+from strsimpy import WeightedLevenshtein
+
+
+def insertion_cost(char):
+    return 1.0
+
+
+def deletion_cost(char):
+    return 1.0
+
+
+def substitution_cost(char_a, char_b):
+    if char_a == "t" and char_b == "r":
+        return 0.5
+    return 1.0
+
+
+weighted = WeightedLevenshtein(
+    substitution_cost_fn=substitution_cost,
+    insertion_cost_fn=insertion_cost,
+    deletion_cost_fn=deletion_cost,
+)
+
+print(weighted.distance("String1", "String2"))
+print(weighted.distance("t", "r"))
+print(weighted.distance("tr", "rt"))
+```
+
+```text
+1.0
+0.5
+1.5
+```
+
+最后一个值是 `1.5`：示例只对 `t` 被替换为 `r` 给予折扣（`0.5`），而 `r` 被替换为 `t` 仍然花费 `1.0`。如果两个方向都应获得折扣，请让可调用对象保持对称。
+
+插入和删除代价也可以不同：
+
+```python
+weighted = WeightedLevenshtein(
+    insertion_cost_fn=lambda char: 2.0,
+    deletion_cost_fn=lambda char: 3.0,
+)
+
+print(weighted.distance("", "ab"))
+print(weighted.distance("ab", ""))
+```
+
+```text
+4.0
+6.0
+```
+
+## Damerau-Levenshtein
+
+`Damerau` 实现带相邻换位的无限制 Damerau-Levenshtein 距离。一次操作可以是插入、删除、替换，或两个相邻字符的换位。与 Optimal String Alignment 不同，没有子串被限制只能编辑一次。结果是一个度量。
+
+其递推是 Levenshtein 递推加上一个换位项。设 `i1` 为 `i` 之前最后一个包含 `s1[j - 1]` 的行，`j1` 为 `j` 之前最后一个包含 `s0[i - 1]` 的列。则：
+
+```text
+d(i, j) = min(
+    d(i - 1, j) + 1,
+    d(i, j - 1) + 1,
+    d(i - 1, j - 1) + (s0[i - 1] != s1[j - 1]),
+    d(i1 - 1, j1 - 1) + (i - i1 - 1) + 1 + (j - j1 - 1)
+)
+```
+
+```python
+from strsimpy import Damerau
+
+damerau = Damerau()
+
+print(damerau.distance("ABCDEF", "ABDCEF"))
+print(damerau.distance("ABCDEF", "BACDFE"))
+print(damerau.distance("ABCDEF", "ABCDE"))
+print(damerau.distance("CA", "AC"))
+print(damerau.distance("ABCDEF", "POIU"))
+```
+
+```text
+1
+2
+1
+1
+6
+```
+
+`ABCDEF` 到 `ABDCEF` 需要一次相邻换位（`DC` 变为 `CD`）；`ABCDEF` 到 `BACDFE` 需要两次。与 Levenshtein 一样，相同输入返回浮点数 `0.0`。
+
+## Optimal String Alignment
+
+`OptimalStringAlignment` 实现受限的 Damerau-Levenshtein 距离，也称为 Optimal String Alignment（OSA）。它在 Levenshtein 基础上添加了一个换位递推，但限制任何子串不得被编辑超过一次。这使其比无限制变体更容易推理，但它**不是度量**。
+
+```text
+d(i, j) = min(
+    d(i - 1, j) + 1,
+    d(i, j - 1) + 1,
+    d(i - 1, j - 1) + (s0[i - 1] != s1[j - 1])
+)
+
+if i > 1 and j > 1
+   and s0[i - 1] == s1[j - 2]
+   and s0[i - 2] == s1[j - 1]:
+    d(i, j) = min(d(i, j), d(i - 2, j - 2) + 1)
+```
+
+```python
+from strsimpy import OptimalStringAlignment
+
+osa = OptimalStringAlignment()
+
+print(osa.distance("CA", "ABC"))
+print(osa.alignment("CA", "ABC"))
+print(osa.distance("CA", "AC"))
+print(osa.alignment("CA", "AC"))
+print(osa.distance("AC", "ABC"))
+```
+
+```text
+3
+[('delete', 'C', ''), ('insert', '', 'B'), ('insert', '', 'C')]
+1
+[('transpose', 'CA', 'AC')]
+1
+```
+
+`alignment()` 将以应用顺序把得分背后的编辑脚本作为 `(op, source, target)` 元组返回。操作为 `insert`、`delete`、`substitute` 或 `transpose` 之一。插入的 source 字符串为空；删除的 target 字符串为空；换位携带两个相邻的源字符和两个目标字符。元组的数量始终等于 `distance(s0, s1)`。
+
+<Aside type="caution" title="不是度量">
+  三角不等式可能不成立。使用上面的值，`d("CA", "ABC") = 3`，而 `d("CA", "AC") + d("AC", "ABC") = 1 + 1 = 2`。在需要度量的地方不要使用 OSA；请改用 `Damerau`。
+</Aside>
+
+## MLIPNS
+
+MLIPNS（Modified Language-Independent Product Name Search）是一种来自产品名称匹配的二值相似度度量（Shannaq 和 Alexandrov, 2010）。它使用类似汉明距离、能容忍不同长度的不匹配计数来比较字符串，然后宽容有限数量的不匹配。结果始终精确为 `0.0` 或 `1.0`，并且 `distance` 是 `1 - similarity`。
+
+默认值为 `threshold=0.25` 和 `max_mismatches=2`。首先，算法统计重叠前缀加上长度差异上的不匹配数，并计算：
+
+```text
+mismatch_ratio = ham / maxlen
+```
+
+当 `mismatch_ratio <= threshold` 时，它接受这一对。否则，它最多运行 `max_mismatches` 个额外轮次；每一轮通过将 `ham` 和 `maxlen` 都减一来宽容一个不匹配，然后再次检查比率。如果 `maxlen` 达到 `0`，这一对也会被接受；这是非常短的输入被宽松处理的另一个原因。两个输入始终以对称方式比较。
+
+```python
+from strsimpy import MLIPNS
+
+mlipns = MLIPNS()
+
+print(mlipns.similarity("abcg", "abcdeg"))
+print(mlipns.similarity("abcg", "abcdefg"))
+print(mlipns.similarity("ab", "cd"))
+print(mlipns.similarity("abcd", "wxyz"))
+print(mlipns.distance("ab", "cd"))
+```
+
+```text
+1.0
+0.0
+1.0
+0.0
+0.0
+```
+
+构造函数接受阈值和额外轮次数：
+
+```python
+print(MLIPNS(threshold=0.5, max_mismatches=2).similarity("abcg", "abcdefg"))
+print(MLIPNS(threshold=0.0, max_mismatches=2).similarity("abcg", "abcdefg"))
+```
+
+```text
+1.0
+0.0
+```
+
+<Aside type="danger" title="不是通用相似度">
+  该度量对短字符串刻意宽松：`"ab"` 和 `"cd"` 得分为 `1.0`，`"上海"` 和 `"北京"` 也是如此。`threshold` 必须是有限值且在 `0` 和 `1` 之间（否则会引发 `ValueError`），并且结果始终是二值的。它不是度量。仅将其作为它原本设计的产品名称启发式使用。
+</Aside>
+
+## Strcmp95
+
+Strcmp95 是美国人口普查局使用的字符串比较例程（Winkler, 1990）。它是一种 Jaro-Winkler 变体，对常见的 OCR 或语音混淆字符对（`0`/`O`、`1`/`I`、`A`/`E`、`B`/`V` 等）给予部分分数。
+
+在比较之前，两个输入都会去除首尾的 Python 风格空白并转换为大写。结果位于 `[0.0, 1.0]` 范围内，`distance` 为 `1 - similarity`。主权重计算如下：
+
+```text
+num_sim = num_com + 0.3 * n_simi
+weight  = (num_sim / len(s0) + num_sim / len(s1)
+           + (num_com - n_trans) / num_com) / 3
+```
+
+这里 `num_com` 是精确字符匹配数，`n_simi` 统计混淆表中的字符对，`n_trans` 是换位数。当 `weight > 0.7` 时，除非第一个字符是 ASCII 数字，否则会应用最多四个字符的公共前缀加成：
+
+```text
+weight += min(0.1, 1 / max_len) * prefix * (1 - weight)
+```
+
+```python
+from strsimpy.strcmp95 import StrCmp95
+
+strcmp = StrCmp95()
+
+print(strcmp.similarity("MARTHA", "MARHTA"))
+print(strcmp.similarity("DWAYNE", "DUANE"))
+print(strcmp.similarity("DIXON", "DICKSONX"))
+print(strcmp.similarity("  martha  ", "marhta"))
+print(strcmp.distance("MARTHA", "MARHTA"))
+```
+
+```text
+0.9611111111111111
+0.873
+0.8393333333333334
+0.9611111111111111
+0.03888888888888886
+```
+
+带填充的小写输入与大写输入得分相同，因为规范化会先发生。
+
+### 混淆表部分分数
+
+部分分数仅在至少已存在一个精确匹配时才适用，并且仅适用于原始 C 实现所使用的 ASCII 范围内的字符。如果没有精确匹配，即使混淆表包含该字符对，相似度也为 `0.0`：
+
+```python
+print(strcmp.similarity("O", "0"))
+print(strcmp.similarity("A0", "AO"))
+```
+
+```text
+0.0
+0.7899999999999999
+```
+
+`"A0"` 和 `"AO"` 共享一个精确的 `A`，因此 `0`/`O` 字符对获得部分分数，得分约为 `0.79`。
+
+### 长字符串选项
+
+传入 `long_strings=True` 以启用原始算法中的额外长字符串调整。默认值为 `False`。
+
+```python
+default = StrCmp95()
+long_strings = StrCmp95(long_strings=True)
+
+print(default.similarity("abcdefghiX", "abcdefghij"))
+print(long_strings.similarity("abcdefghij", "abcdefghiX"))
+print(long_strings.long_strings)
+```
+
+```text
+0.96
+0.9714285714285714
+True
+```
+
+### Unicode 注意事项
+
+非 ASCII 字符仍然可以精确匹配，但它们永远不会获得混淆表分数。大写转换是使用 Rust 的 Unicode 表按码点应用的，对于少数特殊码点，这可能与 Python 的 `str.upper()` 不同；`ß` 到 `SS` 等常见情况的行为相同。
+
+```python
+print(strcmp.similarity("Ä", "A"))
+print(strcmp.similarity("ß", "SS"))
+print(strcmp.similarity("上海", "上每"))
+```
+
+```text
+0.0
+1.0
+0.6666666666666666
+```
+
+<Aside type="caution" title="Strcmp95 的限制">
+  部分分数仅限 ASCII，因此 `Ä` 和 `A` 得分为 `0.0`。一个字符对需要至少一个精确匹配，混淆表才会生效，这就是 `"O"` 对 `"0"` 得分为 `0.0` 的原因。非 ASCII 字符串使用相同的 Jaro-Winkler 机制进行比较，不使用混淆表。
+</Aside>
+
+## 相关
+
+- [序列相似度算法](/python-string-similarity/algorithms/sequence-similarity/)：Jaro-Winkler、最长公共子序列、Metric LCS 和 Ratcliff-Obershelp。
+- [序列对齐](/python-string-similarity/algorithms/alignment/)：来自 Needleman-Wunsch、Smith-Waterman 和 Gotoh 的原始对齐得分。
+- [基于 Shingle 的算法](/python-string-similarity/algorithms/shingle-based/)：n-gram、Q-Gram 和基于集合的度量。
+- [基于 Token 的算法](/python-string-similarity/algorithms/token-based/)：Bag 距离和 Monge-Elkan。
+- [算法概览](/python-string-similarity/algorithms/)
+- [兼容性指南](/python-string-similarity/guides/compatibility/)：与 TextDistance 和 java-string-similarity 的差异。

@@ -1,0 +1,71 @@
+---
+title: 简介
+description: Fastcart 是一个使用 Rust 和 React 构建的轻量级、自托管、多店铺电商平台。
+sidebar:
+  order: 0
+---
+
+Fastcart 是一个使用 Rust 和 React 构建的轻量级、自托管、多店铺电商平台。
+它将单个 Rust 模块化单体与每个店铺一个 SQLite 数据库、运营用的 React
+管理后台，以及进程隔离的通用 SSR 运行时结合在一起。
+
+<Aside type="tip" title="初次使用？">
+  请从[快速开始](/fastcart/quickstart/)入手，构建工作区、创建你的第一个店铺，并在本地运行
+  API 和管理后台。
+</Aside>
+
+## 你可以做什么
+
+- **运行你自己的电商技术栈。** 单个二进制文件、SQLite 存储，不强制依赖 Docker、Redis、
+  PostgreSQL 或消息代理。
+- **运营多个店铺。** 每个店铺拥有隔离的数据库，并在店铺前台路由中根据请求的 `Host`
+  头来解析。
+- **扩展平台。** 电商模块是相互独立的 crate，能力通过 provider 接口、插件、工作流，
+  以及可审计的 AI 工具注册表暴露出来。
+
+## 开始使用
+
+<Steps>
+  <Step title="构建工作区">
+    ```sh
+    cargo build --workspace
+    ```
+  </Step>
+  <Step title="初始化平台">
+    ```sh
+    cargo run -p fastcart-cli -- init --dir .
+    ```
+  </Step>
+  <Step title="创建店主账号">
+    ```sh
+    cargo run -p fastcart-cli -- user create \
+      --email owner@example.com --password 'change-me-please'
+    ```
+  </Step>
+  <Step title="创建店铺">
+    ```sh
+    cargo run -p fastcart-cli -- store create \
+      --name "Demo Store" --slug demo --domain shop.example.com \
+      --owner-email owner@example.com
+    ```
+  </Step>
+  <Step title="启动 API">
+    ```sh
+    cargo run -p fastcart-cli -- serve
+    ```
+  </Step>
+</Steps>
+
+API 默认监听 `http://localhost:8080`。在另一个终端中，使用 `pnpm dev:admin` 运行管理后台，并打开 `http://localhost:5174`。
+
+## 探索平台
+
+- [快速开始](/fastcart/quickstart/) — 安装、引导初始化并运行 Fastcart。
+- [工作原理](/fastcart/how-it-works/) — 进程、存储和模块架构，以及其中的权衡取舍。
+- [店铺前台 SSR](/fastcart/how-it-works/storefront-ssr/) — 框架构建产物如何变成一个受监管的 `workerd`
+  运行时并渲染页面。
+- [插件系统](/fastcart/how-it-works/plugin-system/) — 按能力范围划分的扩展及其运行时。
+- [仓库 README](https://github.com/luozhouyang/fastcart#readme) — 后端模块、API 和
+  配置。
+- [架构决策](https://github.com/luozhouyang/fastcart/tree/main/.livingdocs/adr) —
+  平台设计背后的记录。

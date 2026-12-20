@@ -1,0 +1,311 @@
+---
+title: 在 Cloudflare Workers 上使用 SMTP 和 React Email 发送交易邮件
+description: 在 Cloudflare Workers 上使用 worker-mailer、React Email 模板、基于 D1 的重试机制以及 HMAC 签名的订单链接，构建可靠的交易邮件系统。
+tags: [cloudflare, workers, email, smtp, react-email]
+sidebar:
+  order: 28
+---
+
+当客户在你的独立商店下单时，他们期望在几秒内收到确认邮件。订单发货时，他们希望看到物流跟踪信息。当出现问题时，他们需要立即得知。交易邮件不是可选项——它是客户信任的基石。
+
+但问题在于：如果你的整个后端都运行在 Cloudflare Workers 上，你不能简单地 `npm install nodemailer` 就完事。Workers 默认没有原始 TCP socket，没有常驻进程来运行邮件队列，而且一次失败的 SMTP 连接不应该阻塞你的 Webhook 处理程序。
+
+本文介绍我们如何构建一套完全运行在 Cloudflare Workers 上的生产级邮件通知系统——具备可靠投递、自动重试、美观的模板以及安全的订单跟踪链接。
+
+## 为什么这在 Workers 上很难
+
+让我们想想传统服务器免费为你提供了什么：
+
+1. **持久连接。** 一个长期运行的 Node.js 进程可以维护 SMTP 连接池。
+2. **后台任务。** 发送失败的邮件可以由队列 worker（BullMQ、Inngest 等）重试。
+3. **文件系统。** 模板可以从磁盘读取，日志可以写入文件。
+
+Workers 这些都没有。每次请求都是独立的执行上下文。没有“下一个 tick”可以重试。没有进程来保持连接打开。
+
+所以我们需要围绕三个约束重新思考架构：
+
+- **基于 TCP socket 的 SMTP**——借助 `nodejs_compat` 标志和 `cloudflare:sockets` 可以实现，但每个连接都是按请求建立的
+- **重试必须在外部进行**——cron 触发器或定时端点
+- **状态必须存放在 D1 中**——数据库就是我们的队列
+
+## 架构概览
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    业务事件                                      │
+│                                                                 │
+│  order_confirmed    order_shipped    order_delivered    order_failed │
+└────────┬────────────────┬────────────────┬────────────────┬──────┘
+         │                │                │                │
+         ▼                ▼                ▼                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     events.ts                                    │
+│                                                                 │
+│  1. 从 D1 加载订单上下文（订单、明细、用户邮箱）                 │
+│  2. 生成 HMAC 签名的订单 URL                                     │
+│  3. 将 React Email 模板渲染为 HTML 字符串                        │
+│  4. 调用 sendEmail()                                            │
+└────────────────────────────┬────────────────────────────────────┘
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     sender.ts                                    │
+│                                                                 │
+│  1. INSERT email_logs 行（status=pending）                       │
+│  2. 通过 worker-mailer 尝试 SMTP 发送（5 秒超时）                │
+│  3a. 成功 → UPDATE status=sent                                   │
+│  3b. 失败 → UPDATE status=failed, last_error                     │
+└────────────────────────────┬────────────────────────────────────┘
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     retry.ts（cron，每 15 分钟）                  │
+│                                                                 │
+│  SELECT * FROM email_logs                                       │
+│  WHERE status='failed' AND attempts < 3                         │
+│  → 逐条重新发送，更新状态                                        │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+关键洞察：**数据库就是队列**。我们不需要 Redis、RabbitMQ 或任何外部队列服务。D1 提供持久化状态，cron 触发器提供周期性执行。
+
+## 为什么选择 worker-mailer？
+
+Cloudflare Workers 通过 `nodejs_compat` 兼容性标志获得了 TCP socket 支持。`worker-mailer` 库将其封装为一个简洁的 SMTP 客户端：
+
+```typescript
+import { WorkerMailer } from "worker-mailer";
+
+const mailer = await WorkerMailer.connect({
+  host: config.host,
+  port: 465,
+  secure: true,
+  credentials: { username, password },
+  authType: "login",
+  socketTimeoutMs: 5000,
+  responseTimeoutMs: 5000,
+});
+
+await mailer.send({
+  from: { name: "RealParkly", email: "orders@realparkly.com" },
+  to: "customer@example.com",
+  subject: "Order Confirmed",
+  html: "<h1>Thank you!</h1>",
+});
+```
+
+为什么不使用基于 HTTP 的邮件 API（Resend、SendGrid、Mailgun）？三个理由：
+
+1. **成本。** 如果你已经有邮箱，SMTP 是免费的。API 服务按邮件数量收费。
+2. **简单。** 一个依赖，无需 API key 管理，没有厂商锁定。
+3. **控制权。** 你拥有 SMTP 服务器配置、DKIM、SPF、DMARC。
+
+代价是：SMTP 连接比 HTTP API 更慢（约 200-500ms）且可靠性更低。这正是我们构建重试系统的原因。
+
+## 发送并记录模式
+
+最重要的设计决策：**永远不要在没有先记录意图的情况下发送邮件**。
+
+```typescript
+async function sendEmail(db: Database, params: SendEmailParams): Promise<void> {
+  const [log] = await db
+    .insert(emailLogs)
+    .values({
+      eventType: params.eventType,
+      orderId: params.orderId ?? null,
+      toEmail: params.toEmail,
+      subject: params.subject,
+      html: params.html,
+      status: "pending",
+      attempts: 0,
+    })
+    .returning();
+
+  try {
+    const mailer = await createMailer();
+    await mailer.send({ /* ... */ });
+    await db.update(emailLogs)
+      .set({ status: "sent", attempts: 1 })
+      .where(eq(emailLogs.id, log.id));
+  } catch (error) {
+    await db.update(emailLogs)
+      .set({ status: "failed", attempts: 1, lastError: msg.slice(0, 512) })
+      .where(eq(emailLogs.id, log.id));
+  }
+}
+```
+
+为什么这个顺序很重要：
+
+- 如果 Worker 在发送途中被终止（CPU 时间超限、DDoS 防护），`pending` 行告诉我们曾经尝试发送一封邮件，但我们不知道它是否到达。
+- 如果 SMTP 失败，带有 `lastError` 的 `failed` 行为我们提供了可观测性。
+- `html` 列存储渲染后的邮件——重试时无需重新渲染模板或重新查询订单数据。
+
+这就是为无服务器环境适配的**发件箱模式（outbox pattern）**：先写意图，再执行，之后对账。
+
+## 重试：由 Cron 驱动的方法
+
+在传统系统中，你会使用带指数退避的任务队列。在 Workers 上，我们使用一个 cron 触发器调用经过身份验证的端点：
+
+```typescript
+export async function retryFailedEmails(db: Database) {
+  const pending = await db
+    .select()
+    .from(emailLogs)
+    .where(and(
+      eq(emailLogs.status, "failed"),
+      lt(emailLogs.attempts, 3)  // max 3 attempts
+    ))
+    .limit(20);  // batch size to stay within CPU limits
+
+  for (const log of pending) {
+    try {
+      const mailer = await createMailer();
+      await mailer.send({ /* from stored html */ });
+      await db.update(emailLogs)
+        .set({ status: "sent", attempts: log.attempts + 1 })
+        .where(eq(emailLogs.id, log.id));
+    } catch (error) {
+      await db.update(emailLogs)
+        .set({ attempts: log.attempts + 1, lastError: msg })
+        .where(eq(emailLogs.id, log.id));
+    }
+  }
+}
+```
+
+值得注意的设计决策：
+
+- **最多尝试 3 次。** 之后邮件就永久失败了。应当触发告警（我们会记录日志，监控系统会捕获它）。
+- **批量上限 20 封。** Workers 有 CPU 时间限制。处理 20 封邮件、每封超时 5 秒已经相当激进。
+- **存储 HTML。** 我们不重新渲染。订单状态可能在原始事件之后发生变化。邮件应当反映触发那一刻的状态。
+- **没有指数退避。** 使用 15 分钟的 cron 间隔，尝试会发生在 t+15min、t+30min、t+45min。对交易邮件来说足够了。
+
+## React Email 模板
+
+为什么用 React Email 而不是纯 HTML 字符串？
+
+1. **组件复用。** 一个共享的 `EmailLayout` 在所有模板中统一处理品牌、字体和页脚。
+2. **类型安全。** Props 是有类型的——你不可能忘记传 `orderId`。
+3. **本地开发。** `@react-email/render` 在运行时把组件转换为 HTML 字符串，不需要构建步骤。
+
+```tsx
+export function OrderConfirmedEmail(props: OrderConfirmedProps) {
+  return (
+    <EmailLayout>
+      <Heading>Order Confirmed</Heading>
+      <Text>
+        Thank you! Order <strong>{props.orderId.slice(0, 12)}</strong> is confirmed.
+      </Text>
+      {props.items.map((item, i) => (
+        <Section key={i}>
+          <Text>{item.title} × {item.quantity}</Text>
+          <Text>{fmt(item.unitPriceCents * item.quantity, props.currency)}</Text>
+        </Section>
+      ))}
+      <a href={props.orderUrl}>View Your Order</a>
+    </EmailLayout>
+  );
+}
+```
+
+渲染发生在 `events.ts` 中：
+
+```typescript
+const html = await render(OrderConfirmedEmail({ orderId, items, ... }));
+await sendEmail(db, { eventType: "order_confirmed", orderId, toEmail, subject, html });
+```
+
+## 使用 HMAC 保护订单链接
+
+确认邮件中包含一个“查看订单”链接。但我们不想要求登录（访客无需账户即可结账）。解决方案：HMAC 签名的令牌。
+
+```typescript
+export async function signOrderToken(orderId: string, email: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(env.ORDER_LINK_SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${orderId}|${email}`));
+  return base64UrlEncode(sig);
+}
+```
+
+订单页面 URL 形如：`/order/ord_abc123?t=<hmac_token>`
+
+在服务端验证：
+
+```typescript
+const authorized = await verifyOrderToken(orderId, userEmail, token);
+```
+
+为什么用 HMAC 而不是 JWT？
+
+- **更简单。** 没有载荷、没有过期声明、不需要库。只需签名并比较。
+- **无状态。** 令牌是确定性的——相同的输入总是产生相同的令牌。无需在数据库中存储令牌。
+- **足够。** 我们不是在构建会话系统。我们只需要证明“这个人收到了这个订单的邮件”。
+
+令牌永不过期（它绑定到 orderId + email）。如果你需要过期，在签名消息中加入时间戳。对于订单跟踪，永久访问是可以的。
+
+## 集成点
+
+邮件发送由三个位置触发：
+
+| 事件 | 触发位置 | 模板 |
+| --- | --- | --- |
+| 订单确认 | Stripe/PayPal Webhook 处理程序 | `OrderConfirmedEmail` |
+| 订单发货 | 履约成功（SP-API） | `OrderShippedEmail` |
+| 订单送达 | 物流同步 cron | `OrderDeliveredEmail` |
+| 订单失败 | 履约错误 | `OrderFailedEmail` |
+
+关键规则：**邮件发送绝不向调用方抛出异常**。每个 `sendOrder*` 函数都将函数体包裹在 try/catch 中。发送失败的邮件绝不能阻止订单创建或履约。
+
+```typescript
+export async function sendOrderConfirmed(db, orderId, origin) {
+  try {
+    const ctx = await getOrderContext(db, orderId);
+    if (!ctx) return;
+    const html = await render(OrderConfirmedEmail({ ... }));
+    await sendEmail(db, { ... });
+  } catch (error) {
+    logger.error("email.order_confirmed_failed", { orderId, error: String(error) });
+  }
+}
+```
+
+## 邮件日志表结构
+
+```sql
+CREATE TABLE email_logs (
+  id TEXT PRIMARY KEY,
+  event_type TEXT NOT NULL,
+  order_id TEXT,
+  to_email TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  html TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+这张表身兼三职：
+
+1. **队列。** `status=failed AND attempts < 3` 的行就是重试队列。
+2. **审计日志。** 每一封发送过的邮件都有带时间戳的记录。
+3. **调试。** `last_error` 精确告诉你发送失败的原因。
+
+## 经验总结
+
+1. **超时不可妥协。** 没有 `socketTimeoutMs: 5000`，一个卡住的 SMTP 连接会烧光你的整个 CPU 预算。一封慢邮件不应该拖垮你的 Webhook 处理程序。
+
+2. **存储渲染后的 HTML。** 重试时重新渲染意味着重新查询数据库，而且数据可能已经变了。邮件是某一时刻的快照。
+
+3. **Cron 已经足够。** 在独立商店的规模下，交易邮件不需要真正的队列。15 分钟的重试间隔完全可以——客户不会注意到发货通知晚了 15 分钟。
+
+4. **无情地分离关注点。** `events.ts` 了解订单。`sender.ts` 了解 SMTP。`retry.ts` 了解队列。模板了解展示。每个文件只做一件事。

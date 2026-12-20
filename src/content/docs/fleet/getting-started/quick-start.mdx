@@ -1,0 +1,112 @@
+---
+title: 快速开始
+description: 在同一台主机上运行 admin 和守护进程，配对机器，并使用 mock 提供程序完成你的第一个会话。
+sidebar:
+  order: 1
+---
+
+本演练在一台开发主机上同时运行 Fleet 的两个角色。你将构建 Web UI，使用已知的开发令牌启动 admin，配对本地守护进程，注册工作区，并使用确定性的 `mock` 提供程序创建会话。它不需要任何智能体凭据或远程基础设施。
+
+<Aside type="note" title="使用发行版安装？">
+本演练从源代码检出构建。如果你使用了发行版安装程序，请跳过构建前提条件，按照[安装](/fleet/getting-started/installation/)中的安装后设置操作，然后继续[注册机器](/fleet/guides/enroll-a-machine/)。
+</Aside>
+
+## 前提条件
+
+- Rust 1.89 或更新版本、Node.js 22、pnpm 12.23 以及 Git。
+- 已安装依赖的源代码检出。如果你尚未构建 Fleet，请先按照[安装](/fleet/getting-started/installation/)操作。
+
+<pre class="mermaid">{`
+flowchart LR
+  B[Browser<br/>127.0.0.1:8787] -->|"REST + SPA"| A[fleet-admin<br/>:8787]
+  A <-->|"outbound WebSocket<br/>/ws/machine"| D[fleet-daemon<br/>health :18080]
+  D --> P[mock provider]
+  D --> W[workspace<br/>on disk]
+`}</pre>
+
+守护进程始终是 WebSocket 客户端。它向 admin 发起出站连接，因此当你之后将角色拆分到不同主机时，相同的布局依然适用。admin 从不主动拨号连接守护进程。
+
+## 启动 admin
+
+在第一个终端中，安装一次依赖并启动开发用 admin：
+
+```bash
+pnpm web:install
+pnpm dev
+```
+
+`pnpm web:install` 是 `pnpm install` 的别名。`pnpm dev` 会构建 Web UI，并使用开发用 admin 令牌 `dev-token` 在 `127.0.0.1:8787` 上启动 `fleet-admin`。这些脚本会从你的 `PATH` 中调用 `cargo`。
+
+确认 admin 健康：
+
+```bash
+curl http://127.0.0.1:8787/api/v1/health
+```
+
+## 配对守护进程
+
+在第二个终端中，配置并配对一台本地机器。`--` 用于分隔 pnpm 的参数与传递给 `fleet` 的参数：
+
+```bash
+pnpm run fleet -- --admin-url http://127.0.0.1:8787 --admin-token dev-token daemon setup --org org_default --server ws://127.0.0.1:8787/ws/machine --config ~/.fleet/daemon/config.toml --name dev-machine
+```
+
+该命令会向 admin 请求一个短生命周期的配对码，完成握手，并写出守护进程配置。它会记录 `connection.server_url` 以及机器 id 和名称，并将机器令牌以 `0600` 权限存储到 `~/.fleet/daemon/machine.key.token`。
+
+## 启动守护进程
+
+使用刚刚写入的配置启动守护进程：
+
+```bash
+pnpm dev:daemon
+```
+
+守护进程将其本地健康检查服务器保持在 `127.0.0.1:18080`。在第三个终端中验证它：
+
+```bash
+curl http://127.0.0.1:18080/api/v1/health
+```
+
+## 打开 UI
+
+浏览到 `http://127.0.0.1:8787`。开发构建会注入 `dev-token`，因此 UI 通常会直接打开而无需认证提示。如果出现认证门，请输入 `dev-token`。
+
+Machines 页面应列出 `dev-machine` 以及守护进程报告的提供程序。`mock` 提供程序始终可用。
+
+## 注册工作区并运行会话
+
+<Steps>
+
+1. **添加工作区。** 打开 Machines 页面，选择 `dev-machine`，并使用此主机上某个仓库的绝对路径添加工作区。守护进程账户必须能够读写该目录。完整流程请参阅[工作区](/fleet/guides/workspaces/)。
+
+2. **创建会话。** 打开 Sessions 页面并选择 **New session**。选择 `dev-machine`、`mock` 提供程序以及你刚刚添加的工作区。标题和模型为可选项。
+
+3. **发送提示词。** 在输入框中输入 `hello` 并按回车。mock 提供程序会以 `Echo: hello` 逐词流式返回回复。
+
+4. **演练一次工具调用。** 发送 `/tool`。mock 提供程序会为一个 `Bash` 工具调用请求权限，UI 会打开审批对话框。使用按钮或 `Ctrl/Cmd+Enter` 批准它。
+
+</Steps>
+
+mock 提供程序还接受 `/fail`、`/slow` 和 `/never`；它们分别模拟失败的轮次、缓慢的流式输出以及一直运行直到被中断的轮次。在无需外部智能体的情况下测试 UI 时，这些命令很有用。
+
+## 可选：前端热重载
+
+`pnpm dev` 会在启动 admin 之前重新构建 Web UI。如果你正在编辑前端并希望获得 Vite 热重载，请在另一个终端中运行 Web 开发服务器：
+
+```bash
+pnpm dev:web
+```
+
+它会在 `127.0.0.1:5173` 上提供 Vite，并将 API 和 WebSocket 流量代理到 `8787` 上的 admin。继续使用 admin URL 进行机器配对和验证。
+
+## 停止该套件
+
+在 admin 和守护进程终端中按 `Ctrl+C`。只有当通过服务命令启动时，开发进程才会使用回退监督程序，因此不需要清理任何单元状态。
+
+## 后续步骤
+
+- [第一个会话](/fleet/getting-started/first-session/)——详细的 UI 演练。
+- [提供程序](/fleet/getting-started/providers/)——连接 Claude Code、Codex、OpenCode 或通用 CLI。
+- [注册机器](/fleet/guides/enroll-a-machine/)——配对另一台主机。
+- [工作原理](/fleet/how-it-works/)——连接、握手和事件模型。
+- [CLI 参考](/fleet/reference/cli/)——所有命令和标志。

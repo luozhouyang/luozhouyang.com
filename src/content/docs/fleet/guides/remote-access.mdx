@@ -1,0 +1,198 @@
+---
+title: 远程访问
+description: 通过 Cloudflare Tunnel 发布管理端，或在 Tailscale tailnet 上保持其私有，然后安全地重新指向远程守护进程。
+sidebar:
+  order: 1
+---
+
+管理端默认监听回环地址。要从另一台设备使用它，请在其前面放置 TLS 端点，而不是暴露 8787 端口。Fleet 可以为 Cloudflare Tunnel 或 Tailscale tailnet 生成配置并运行供应商命令。
+
+## 目标
+
+从管理端主机外部通过 HTTPS 访问 Web UI，并让远程守护进程连接到 `/ws/machine`，同时不让管理端监听公共接口。
+
+## 前提条件
+
+- 一个健康的管理端，理想情况下绑定到 `127.0.0.1:8787`。
+- 管理端令牌，以及（对于守护进程）编辑或重新指向其配置的能力。
+- 一个 Cloudflare 账户和由你控制的主机名，或一个 Tailscale 账户以及已加入同一 tailnet 的机器。
+- 已安装 `cloudflared` 或 `tailscale`。`--install` 在 macOS 上可使用 Homebrew；CLI 在没有 `--execute` 时绝不会运行需要特权的供应商命令。
+- 如果希望 Fleet 将隧道安装为系统服务，需要 root 访问权限。
+
+## 步骤
+
+<Steps>
+  <Step title="检查主机">
+    从已安装工具、隧道状态和管理端可达性的只读报告开始。
+
+    ```bash
+    fleet network detect
+    ```
+
+    添加 `--json` 获取原始报告。在配置提供程序之前先修复管理端可达性。
+  </Step>
+
+  <Step title="预览配置">
+    不带 `--execute` 运行 `connect`，打印计划及其将进行的配置更改。
+
+    ```bash
+    fleet network connect \
+      --provider cloudflare \
+      --hostname fleet.example.com
+    ```
+
+    预览模式下不会写入任何内容，也不会运行任何供应商命令。继续前请检查主机名、隧道名称和回调。
+
+    如果希望 Fleet 写入配置但由你自行运行供应商命令，请改用向导：
+
+    ```bash
+    fleet network wizard \
+      --mode cloudflare \
+      --hostname fleet.example.com
+    ```
+
+    向导会写入管理端、守护进程和 CLI 配置，并打印它将运行的命令。它绝不会执行需要特权的供应商命令。
+  </Step>
+
+  <Step title="连接提供程序">
+    若要使用公共 HTTPS 主机名，请选择 Cloudflare；若要使用私有 tailnet，请选择 Tailscale。随后是各提供程序的特定步骤。
+  </Step>
+
+  <Step title="重新指向远程守护进程">
+    位于另一台主机上的守护进程必须连接到公共 WebSocket 端点，而不是其自己的回环地址。更新 `connection.server_url` 并重启守护进程。管理端主机上的守护进程可以继续使用 `ws://127.0.0.1:8787`。
+  </Step>
+</Steps>
+
+## Cloudflare Tunnel
+
+Cloudflare Tunnel 为管理端提供公共主机名，同时本地监听器仍保持在回环地址上。Cloudflare Access 随后可以保护浏览器 UI 的访问。
+
+<Steps>
+  <Step title="准备 cloudflared 和凭据">
+    安装 `cloudflared`，如果希望 Fleet 创建 Access 应用程序，请提供一个具有以下权限的 API 令牌：
+
+    - Access: Apps and Policies:Edit
+    - Access: Organizations:Read
+    - Account Settings:Read
+
+    通过 `--cloudflare-api-token` 或 `CLOUDFLARE_API_TOKEN` 传入令牌。Fleet 在 macOS 和 Windows 上将其存储在操作系统密钥环中，在 Linux 上或密钥环不可用时存储在权限模式为 `0600` 的 `~/.fleet/secrets.toml` 中。
+
+    <Aside type="note" title="先预览">
+      不带 `--execute` 时，命令只打印计划的命令和配置更改。添加 `--install` 可在二进制文件缺失时在 macOS 上提供 Homebrew 安装。
+    </Aside>
+  </Step>
+
+  <Step title="运行连接">
+    ```bash
+    fleet network connect \
+      --provider cloudflare \
+      --hostname fleet.example.com \
+      --execute \
+      --access-email you@example.com
+    ```
+
+    选择一种访问模式：`--access-email`、`--access-domain`、`--access-everyone` 或 `--skip-access`。添加 `--install` 以安装缺失的二进制文件。该命令登录 Cloudflare、创建或复用 `fleet` 隧道、路由 DNS、写入带备份的管理端、守护进程和 CLI 配置、在 Linux 上安装 `cloudflared` 服务、可选地创建 Access 应用程序，并探测 `https://<hostname>/api/v1/health`。
+  </Step>
+</Steps>
+
+<Aside type="danger" title="Access 可能阻止远程守护进程">
+  Cloudflare Access 针对整个主机名创建，包括 `/ws/machine`。守护进程仅发送 `Authorization: Bearer flm_...`，不发送 Access 服务令牌请求头，因此位于电子邮件或域 Access 策略后面的远程守护进程无法连接。
+
+  选择以下安排之一：
+
+  - 将所有守护进程保持在回环、私有 LAN 或 Tailscale tailnet 上。
+  - 在 Cloudflare 中为 `/ws/machine` 路径添加绕过策略。
+  - 仅对浏览器使用 Access，并通过另一条路径连接守护进程。
+
+  `fleet network connect` 不会为你创建绕过策略。如果在启用 Access 后守护进程无法访问管理端，请先检查 Access 日志。
+</Aside>
+
+## Tailscale
+
+Tailscale Serve 为管理端在你的 tailnet 上提供私有 HTTPS 地址。不涉及公共 DNS 或隧道。
+
+<Steps>
+  <Step title="连接 tailnet">
+    ```bash
+    fleet network connect \
+      --provider tailscale \
+      --execute
+    ```
+
+    传入 `--hostname` 可覆盖检测到的 Tailscale DNS 名称。该命令运行 `tailscale up` 并配置 `tailscale serve --bg --https=443 http://127.0.0.1:8787`，然后写入管理端、守护进程和 CLI 配置。
+  </Step>
+
+  <Step title="将远程机器加入 tailnet">
+    每个远程守护进程都需要在同一账户下运行 `tailscale up`，并且能够访问管理端的 tailnet 名称。在 macOS 上，`--install` 使用 Homebrew；批准系统扩展或网络扩展是手动步骤。
+  </Step>
+</Steps>
+
+## 重新指向守护进程
+
+使用与公共端点相同的 WebSocket 方案。对于回环之外的任何地址，必须使用 `wss://`。
+
+<Tabs>
+  <TabItem label="配置文件">
+    编辑守护进程配置并重启该角色。
+
+    ```toml
+    [connection]
+    server_url = "wss://fleet.example.com/ws/machine"
+    ```
+
+    ```bash
+    fleet daemon restart
+    ```
+  </TabItem>
+  <TabItem label="环境变量">
+    在服务管理器使用的环境中设置该变量，然后重启。
+
+    ```bash
+    export FLEET_SERVER_URL=wss://fleet.example.com/ws/machine
+    fleet daemon restart
+    ```
+
+    使用 systemd 时，将变量放入单元的 environment 文件中。在 shell 中导出的变量不会传递到系统服务。
+  </TabItem>
+</Tabs>
+
+要使用新端点重新运行配对手势，请使用 `fleet daemon pair --server wss://fleet.example.com/ws/machine --code <code>`。对非回环主机使用明文 `ws://` 需要 `--allow-insecure`，且仅适用于受信任的网络。
+
+## 验证
+
+```bash
+fleet network detect
+curl -fsS https://fleet.example.com/api/v1/health
+fleet --admin-url https://fleet.example.com \
+  --admin-token "$FLEET_ADMIN_TOKEN" \
+  admin health
+```
+
+然后在浏览器中打开公共 URL，通过 Access 或 tailnet 策略，并确认远程机器在守护进程重启后恢复为 `online`。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| 找不到 `cloudflared` 或 `tailscale` | 二进制文件不在 `PATH` 中 | 安装它，或在装有 Homebrew 的 macOS 上使用 `--install` 重新运行。 |
+| 隧道登录未完成 | `cloudflared` 没有证书 | 运行 `cloudflared tunnel login`，然后重新运行连接。 |
+| 启用 Access 后守护进程无法连接 | Access 策略覆盖 `/ws/machine` | 让守护进程不使用公共主机名，或为该路径创建绕过策略。 |
+| 健康检查成功但 WebSocket 失败 | 代理不转发 `Upgrade` | 使用支持 WebSocket 的隧道或 tailnet；请参阅[故障排查](/fleet/guides/troubleshooting/)。 |
+| 浏览器出现 Access 重定向循环 | 身份提供程序或策略配置错误 | 检查 Access 应用程序以及允许的电子邮件或域。 |
+| 守护进程仍拨号回环 | 其自身配置未更新 | 设置 `connection.server_url` 并重启守护进程。 |
+
+关于配置键和优先级，请参阅[配置](/fleet/reference/configuration/)。关于连接行为，请参阅[反向连接](/fleet/how-it-works/connection/)。关于命令标志和错误码，请参阅 [CLI](/fleet/reference/cli/) 和[错误](/fleet/reference/errors/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="注册另一台机器" icon="ph:key" href="/fleet/guides/enroll-a-machine/">
+    使用配对代码将远程主机纳入 fleet。
+  </Card>
+  <Card title="运维" icon="ph:wrench" href="/fleet/guides/operations/">
+    网络更改后检查服务健康、日志和备份。
+  </Card>
+  <Card title="配置参考" icon="ph:sliders" href="/fleet/reference/configuration/">
+    查阅 `connection.server_url`、作用域和文件权限。
+  </Card>
+</CardGrid>

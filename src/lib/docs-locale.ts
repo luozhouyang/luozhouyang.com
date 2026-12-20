@@ -9,7 +9,19 @@ export interface LanguageSwitch {
 
 export type DocLocale = "en" | "zh";
 
-const BILINGUAL_PROJECTS = new Set(["logs", "openscout"]);
+const ZH_SIDEBAR_LABELS: Record<string, string> = {
+  "Getting Started": "快速开始",
+  "Core Concepts": "核心概念",
+  Configuration: "配置",
+  Plugins: "插件",
+  Builtins: "内置插件",
+  "E Commerce": "电商",
+  "E-commerce": "电商",
+  Guides: "指南",
+  Reference: "参考",
+  "How It Works": "工作原理",
+  Project: "项目",
+};
 
 function normalizePath(value: string): string {
   const clean = value.replace(/[?#].*$/, "").replace(/\/+$/, "");
@@ -211,7 +223,8 @@ function filterItem(item: SidebarItem, locale: DocLocale): SidebarItem | null {
         ? item.indexHref
         : undefined;
     if (children.length === 0 && !indexHref) return null;
-    return { ...item, children, indexHref };
+    const label = locale === "zh" ? (ZH_SIDEBAR_LABELS[item.label] ?? item.label) : item.label;
+    return { ...item, label, children, indexHref };
   }
   if (item.type === "link") {
     if (!item.href || !hrefMatchesLocale(item.href, locale)) return null;
@@ -241,9 +254,11 @@ export function getLanguageSwitch(
   const target = targetBase.endsWith("/") ? targetBase : `${targetBase}/`;
 
   let href: string;
-  if (BILINGUAL_PROJECTS.has(project)) {
-    const projectHome = targetLocale === "en" ? `/en/${project}/` : `/${project}/`;
-    href = routes.has(target) ? target : projectHome;
+  const projectHome = project ? (targetLocale === "en" ? `/en/${project}/` : `/${project}/`) : undefined;
+  if (project && routes.has(target)) {
+    href = target;
+  } else if (projectHome && routes.has(projectHome)) {
+    href = projectHome!;
   } else {
     href = targetLocale === "en" ? "/en/" : "/";
   }

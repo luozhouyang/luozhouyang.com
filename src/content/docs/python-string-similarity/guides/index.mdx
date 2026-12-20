@@ -1,0 +1,47 @@
+---
+title: 指南
+description: 选择字符串度量、解释其分数，并为 strsimpy 0.5.0 规划性能。
+sidebar:
+  group:
+    label: 指南
+  order: 3
+---
+
+算法页面解释每种度量的工作原理。这些指南则涵盖围绕它们的决策：应该选用哪种度量、当不同实现结果不一致时数字意味着什么，以及时间和内存花在哪里。
+
+<CardGrid>
+  <Card title="选择算法" icon="ph:signpost" href="/python-string-similarity/guides/choosing-an-algorithm/">
+    从任务出发，再根据输出类型、归一化和度量性质缩小选择范围。
+  </Card>
+  <Card title="语义与差异" icon="ph:scales" href="/python-string-similarity/guides/compatibility/">
+    按度量逐一了解与 TextDistance 及其他实现之间有意保留的差异。
+  </Card>
+  <Card title="性能" icon="ph:gauge" href="/python-string-similarity/guides/performance/">
+    按族系查看复杂度和内存、了解 profile 复用以及 Unicode 码点语义。
+  </Card>
+</CardGrid>
+
+## 这些指南的前提
+
+- 示例面向 Python 3.10 或更新版本上的 `strsimpy` 0.5.0。
+- 类从包根路径导入。历史上按模块导入的方式，例如 `from strsimpy.levenshtein import Levenshtein`，同样可用。
+- 注释和结果块中显示的输出均由 0.5.0 生成。浮点值按完整精度打印，因此有些是数学上精确的分数，有些则是其最接近的二进制表示。
+
+## 快速导航
+
+| 如果你需要…… | 请阅读…… |
+| --- | --- |
+| 为拼写纠错、编辑计数、集合相似度、token、对齐、压缩或 diff 风格匹配选择度量 | [选择算法](/python-string-similarity/guides/choosing-an-algorithm/) |
+| 理解为什么分数与 TextDistance 不同，或者负的对齐分数、非零的相同字符串 NCD 意味着什么 | [语义与差异](/python-string-similarity/guides/compatibility/) |
+| 在 `score()` 与 `alignment()` 之间做决定、缓存 shingle profile，或理解 Unicode 长度 | [性能](/python-string-similarity/guides/performance/) |
+| 查询构造函数、返回类型、ABC 或 pickle 保证 | [API 参考](/python-string-similarity/reference/api/) |
+| 了解当前版本有哪些变化 | [变更日志](/python-string-similarity/reference/changelog/) |
+
+<Aside type="note" title="分数不可互换">
+归一化分数并不自动经过校准，两个库可以对同一对字符串都返回 0 到 1 之间的值，但计算的却是不同的东西。在跨包比较输出之前，请检查定义和已记录的差异。
+</Aside>
+
+## 相关参考
+
+- [API 参考](/python-string-similarity/reference/api/)列出每个公开类、所属模块、构造函数默认值、方法、返回类型、ABC 注册和 pickle 支持。
+- [变更日志](/python-string-similarity/reference/changelog/)总结了 0.5.0 版本，并指向完整的 GitHub 发布历史。

@@ -1,0 +1,71 @@
+---
+title: 代码生成
+description: 根据官方 Amazon SP-API 模型重新生成 amazon-sp-go 的 API 包和客户端注册表。
+sidebar:
+  order: 6
+---
+
+上游
+[`amzn/selling-partner-api-models`](https://github.com/amzn/selling-partner-api-models)
+仓库中的每个模型都会成为 `api/<package>/<package>.gen.go`。包名派生自模型文件名，并在模型带有版本后缀时包含该后缀。
+根目录的 `clients_gen.go` 会将每个模型的一个 `*ClientWithResponses` 作为提升字段附加到根客户端。
+
+原始 Swagger JSON **不会提交**到仓库，也不会随 Go 模块分发。生成过程在临时目录中进行。
+
+## 重新生成
+
+```sh
+# Downloads a fresh clone of amzn/selling-partner-api-models to a temp dir:
+./scripts/generate.sh
+
+# Or use a local checkout:
+SPAPI_MODELS_DIR=/path/to/selling-partner-api-models ./scripts/generate.sh
+```
+
+`scripts/generate.sh` 会运行 `scripts/generate.py`，后者在临时目录中将每个 Swagger 2.0
+模型转换为 OpenAPI 3.0，并调用 `oapi-codegen`
+（默认固定为 `v2.9.0`；可通过 `OAPI_CODEGEN_VERSION` 覆盖）。生成的目录树会提交到仓库（`api/*` 和 `clients_gen.go`）。
+
+## 环境变量
+
+| 变量 | 用途 |
+| --- | --- |
+| `SPAPI_MODELS_DIR` | 使用本地 `selling-partner-api-models` 检出目录，而不是克隆。 |
+| `SPAPI_MODELS_REPO` | 覆盖上游仓库 URL。 |
+| `SPAPI_MODELS_REF` | 覆盖上游 ref（默认 `main`）。 |
+| `OAPI_CODEGEN_VERSION` | 固定 `oapi-codegen` 版本（默认 `v2.9.0`）。 |
+
+## `generate.py` 选项
+
+| 标志 | 用途 |
+| --- | --- |
+| `--models-dir` | 上游 `models/` 目录的路径。 |
+| `--repo-root` | 写入生成文件的仓库根目录（默认为仓库根目录）。 |
+| `--revision` | 记录在生成文件头中的上游模型仓库修订标签。 |
+| `--oapi-codegen-version` | 要运行的 `oapi-codegen` 版本。 |
+| `--jobs` | 并行转换任务数（默认 `min(8, CPU count)`）。 |
+
+## 对上游特殊情况的确定性处理
+
+转换过程中会以确定性方式处理两个上游特殊情况：
+
+- 模型中的重复 `operationId` 值（例如 Shipping v2 中 PUT 和 POST 的 `linkCarrierAccount`）会在靠后的操作上添加 HTTP 方法后缀。
+- 与操作生成的类型名冲突的组件类型名会在转换后的临时规范中添加 `x-go-name` 后缀（`Payload`）。
+
+## 测试
+
+```sh
+go test ./...
+go test -race .
+go vet ./...
+```
+
+根目录测试覆盖配置校验、区域端点、SigV4
+签名、LWA refresh-token 与 grantless 流程、STS AssumeRole 缓存/刷新、
+认证错误映射，以及通过 mock SP-API 服务器进行的端到端类型化 Orders 调用。
+
+## 许可证
+
+Apache License 2.0。生成的 API 包派生自 Amazon Selling
+Partner API Models 仓库，该仓库同样采用 Apache-2.0 许可。请参阅仓库中的 `LICENSE` 和
+`NOTICE`。

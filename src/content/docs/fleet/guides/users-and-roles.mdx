@@ -1,0 +1,193 @@
+---
+title: 用户与角色
+description: 通过 OAuth 或令牌让人员登录、创建组织、邀请成员，并管理角色、会话和访问权限。
+sidebar:
+  order: 5
+---
+
+人员是全局账户。加入组织会创建一个带角色的成员资格，因此同一个人可以在一个组织中担任 owner，在另一个组织中担任 viewer。活动组织决定请求可以看到哪些机器、工作区和会话。
+
+## 目标
+
+创建第一位管理员，构建团队组织，为每个人授予所需的最小权限，并在有人离开或凭据泄露时撤销访问权限。
+
+## 前提条件
+
+- 已设置 `server.public_url` 的部署（稳定的 OAuth 回调所必需）。
+- 在 `[auth.github]` / `[auth.google]` 下配置了 GitHub 和/或 Google OAuth，或使用引导管理端令牌（`fla_...`）进行仅 CLI 操作。
+- 在首次 OAuth 登录之前，`auth.bootstrap_admin_emails` 中至少有一个地址。
+
+## 步骤
+
+<Steps>
+  <Step title="登录第一位管理员">
+    配置 OAuth 后，打开管理端 URL 并选择提供程序。第一个账户必须使用 `auth.bootstrap_admin_emails` 中的电子邮件；服务器会创建该账户、一个个人组织和一个 owner 成员资格。
+
+    没有 OAuth 时，使用引导令牌创建第一个账户：
+
+    ```bash
+    fleet admin users create \
+      --org org_default \
+      --email ada@example.com \
+      --name Ada \
+      --role owner
+    ```
+
+    响应包含一个 `flu_...` 令牌。它只显示一次。将其存储在 password 管理器或密钥存储中，并通过私有渠道交付。
+
+    一旦存在任何用户，引导电子邮件列表就会被忽略，OAuth 登录变为自助服务：新用户会获得一个个人组织，在受邀之前无法访问团队资源。
+  </Step>
+
+  <Step title="检查并创建组织">
+    ```bash
+    fleet admin orgs list
+    fleet admin orgs create --name "Platform"
+    ```
+
+    每个账户都有一个个人组织（`kind = personal`）；当该人员属于某个团队时，该个人组织会在组织切换器中隐藏。团队组织是共享租户。用户、机器、会话和工作区均限定在活动组织范围内；跨组织资源会返回 `404 not_found`，而不是泄露其存在。
+  </Step>
+
+  <Step title="邀请成员">
+    邀请一个尚无账户的电子邮件地址：
+
+    ```bash
+    fleet admin orgs invite \
+      --org org_... \
+      --email grace@example.com \
+      --role member
+    ```
+
+    响应包含一个一次性邀请令牌；不会发送电子邮件。请通过带外渠道分享它。该邀请会在该已验证电子邮件首次通过 OAuth 登录时被接受，之后的每次登录也会接受该电子邮件的任何待处理邀请。
+
+    要向现有账户授予访问权限，请通过电子邮件添加它：
+
+    ```bash
+    curl -sS -X POST "$FLEET_URL/api/v1/orgs/org_.../members" \
+      -H "Authorization: Bearer $FLEET_TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"email":"grace@example.com","role":"member"}'
+    ```
+
+    管理员可以授予 `owner` 以下的任何角色；只有 owner 可以授予 `owner`。最后一位 owner 永远不会被移除或降级。
+  </Step>
+
+  <Step title="选择角色">
+    | 角色 | 可以执行 | 不能执行 |
+    | --- | --- | --- |
+    | `owner` | 重命名或删除组织、授予所有权，以及管理员可以执行的所有操作 | 超出组织范围 |
+    | `admin` | 管理成员、机器、用户和配对代码；使用资源；读取审计 | 授予所有权、删除组织 |
+    | `member` | 使用机器、工作区和会话；执行 Git 写入；批准权限 | 管理成员、机器或组织 |
+    | `viewer` | 读取机器、工作区、文件、会话、Git 状态和差异 | 发送提示词、批准权限或写入任何内容 |
+
+    每个组织保留一到两名 `owner`。将 `admin` 用于管理人员和机器的运维人员，将 `member` 用于开发者，将 `viewer` 用于观察者。
+  </Step>
+
+  <Step title="配置用户的 CLI">
+    用户使用自己的令牌将 CLI 指向管理端：
+
+    ```bash
+    fleet config init \
+      --admin-url https://fleet.example.com \
+      --admin-token "$FLEET_USER_TOKEN"
+    ```
+
+    这会写入 `~/.fleet/cli.toml`。或者导出 `FLEET_ADMIN_TOKEN`，或在每条命令中传入 `--admin-token`。在多组织账户中，传入 `--org` 或使用 Web 切换器选择活动组织。不要在人员之间共享同一个令牌；审计归属依赖于每用户令牌。
+  </Step>
+
+  <Step title="轮换、禁用或删除访问权限">
+    当令牌可能已泄露时轮换它。先前的令牌会立即停止工作。
+
+    ```bash
+    fleet admin users rotate-token <user-id> --yes
+    ```
+
+    用户可以轮换自己的令牌；管理员可以为同一组织中的用户轮换令牌。viewer 仍可轮换自己的令牌。新令牌在 `auth.user_token_ttl_days`（默认 30 天）后过期；`0` 表示永不过期。
+
+    禁用账户可阻止其令牌并撤销所有浏览器会话，而不会删除账户或停止已经在运行的智能体：
+
+    ```bash
+    fleet admin users disable <user-id> --yes
+    fleet admin users enable <user-id> --yes
+    ```
+
+    启用会恢复先前的 bearer 令牌，因此如果该令牌在账户被禁用期间可能已泄露，请先轮换它。已撤销的会话保持撤销状态。
+
+    彻底移除账户：
+
+    ```bash
+    fleet admin users delete <user-id> --yes
+    ```
+
+    管理员无法删除或禁用自己；请询问组织中的另一位管理员。
+  </Step>
+
+  <Step title="查看审计记录">
+    ```bash
+    fleet admin audit --limit 50
+    ```
+
+    条目记录操作者、操作、主体、时间和结果，包括用户创建、禁用、令牌轮换、登录和 Git 写入。用户和会话条目包含过期时间戳，但绝不包含凭据。
+  </Step>
+</Steps>
+
+## Web 登录与会话
+
+配置 OAuth 后，登录页面会为每个提供程序提供一个按钮，而不显示 CLI 令牌表单。未配置提供程序的部署会保留令牌表单；首次运行且未设置引导管理员电子邮件的部署也是如此，此时必须使用 CLI 令牌创建第一个账户。成功回调会设置 HttpOnly 会话 cookie 和 CSRF cookie；浏览器绝不存储长期有效的凭据。
+
+会话在 `auth.session_ttl_days`（30 天）后过期，并在无活动达到 `auth.session_idle_ttl_days`（7 天）后被撤销。**设置 → 退出登录**会撤销会话并清除其 cookie。禁用账户会立即撤销其所有会话。
+
+## 在 Web UI 中管理人员
+
+管理员和 owner 会在顶部导航中看到 **Users** 条目。该页面列出活动组织的成员及其角色、电子邮件和令牌过期情况（"Never"、"in N days" 或 "expired"）。管理员可以从那里通过电子邮件创建账户、禁用或启用账户、轮换令牌或删除账户。每个生成的令牌都会在可复制的对话框中显示一次，以后绝不会再次获取。
+
+顶部栏中的组织切换器列出用户所属的团队组织。切换会清除视图缓存并重新连接实时事件。当存在团队时，仍可通过相邻按钮访问个人空间。
+
+任何用户都可以打开**设置 → My token**，查看其活动组织的角色、签发时间和过期时间，并轮换自己的令牌。当当前令牌在七天内过期时，主视图上方会出现一个横幅。旧版管理端令牌显示为通过带外渠道配置，且无法从 UI 中轮换。
+
+**设置 → Sign-in methods** 列出链接到该账户的 GitHub 和 Google 身份。取消链接一个身份只会移除该提供程序链接；成员资格、机器、工作区、会话和审计行会保留。服务器拒绝取消链接最后一个可用方法（`409`），因此请先链接另一个提供程序，或保留未过期的用户令牌。
+
+## 验证
+
+```bash
+fleet admin users list
+fleet admin orgs members --org org_default
+fleet --admin-url https://fleet.example.com \
+  --admin-token "$FLEET_USER_TOKEN" \
+  admin machines list
+```
+
+成员只能看到活动组织拥有的机器。被禁用的账户使用其令牌时会返回 `403 forbidden`，其旧的浏览器会话返回 `401`。viewer 的写入请求返回 `403`，但其自己的 `rotate-token` 会成功。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| OAuth 回调返回 `?auth_error=not_initialized` | 没有用户存在且电子邮件不在 `auth.bootstrap_admin_emails` 中 | 将该电子邮件添加到引导列表，或使用 CLI 令牌创建第一个账户。 |
+| OAuth 回调返回 `?auth_error=state_invalid` | 登录耗时超过十分钟或状态被重放 | 重新开始登录。 |
+| `?auth_error=email_unverified` | 提供程序未报告已验证的电子邮件 | 使用具有已验证地址的提供程序账户。 |
+| `401 unauthorized` | 令牌错误、已轮换，或属于另一个管理端 URL | 为正确的源使用当前的 `flu_...` 令牌。 |
+| `401 token_expired` | 令牌有效但已超过 `token_expires_at` | 轮换令牌并存储新值。 |
+| `403 this account has been disabled` | 管理员禁用了该账户 | 重新启用它，然后根据需要轮换。 |
+| 写入时出现 `403 forbidden` | 用户是 `viewer` | 将角色更改为 `member` 或 `owner`/`admin`。 |
+| 用户管理时出现 `403 forbidden` | 用户不是管理员或 owner | 使用具有成员管理能力的令牌。 |
+| `404 not_found` | 资源属于另一个组织 | 切换到所属组织或使用其中的 ID。 |
+| 移除或降级成员时出现 `409` | 该成员是最后一位 owner | 先将所有权授予其他人。 |
+| REST 上机器令牌被拒绝 | `flm_...` 仅用于 `/ws/machine` | REST 和 CLI 调用使用管理端或用户令牌。 |
+| 令牌在存储前丢失 | 它无法再次显示 | 轮换令牌并存储新令牌。 |
+| 无法删除或禁用自己 | 自助账户更改被阻止 | 询问另一位管理员或 owner。 |
+
+请参阅[错误](/fleet/reference/errors/)和[用户、组织与审计 API](/fleet/reference/api/users-orgs-audit/)。关于命令标志和配置优先级，请参阅 [CLI](/fleet/reference/cli/) 和[配置](/fleet/reference/configuration/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="运维" icon="ph:wrench" href="/fleet/guides/operations/">
+    更改访问权限后监控健康、日志和备份。
+  </Card>
+  <Card title="会话" icon="ph:chat-circle-dots" href="/fleet/guides/sessions/">
+    让新成员在工作区中开始工作。
+  </Card>
+  <Card title="核心概念" icon="ph:book-open" href="/fleet/concepts/">
+    回顾组织、角色和令牌类型。
+  </Card>
+</CardGrid>

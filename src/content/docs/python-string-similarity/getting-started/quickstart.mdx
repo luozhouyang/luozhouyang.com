@@ -1,0 +1,85 @@
+---
+title: 快速开始
+description: 使用 strsimpy 运行代表性的距离、相似度、对齐和压缩度量。
+sidebar:
+  order: 2
+---
+
+体验该库最快的方式是运行一个简短脚本。这里用到的每个类都可以从包根路径获得。
+
+## 运行示例
+
+创建一个名为 `example.py` 的文件：
+
+```python
+from strsimpy import (
+    Jaccard,
+    JaroWinkler,
+    Levenshtein,
+    NeedlemanWunsch,
+    NormalizedCompressionDistance,
+)
+
+print(Levenshtein().distance("kitten", "sitting"))
+print(JaroWinkler().similarity("MARTHA", "MARHTA"))
+print(Jaccard(2).similarity("night", "nacht"))
+print(NeedlemanWunsch().score("GATTACA", "GCATGCU"))
+print(NormalizedCompressionDistance().distance("aaaa", "aaab"))
+```
+
+运行方式：
+
+```bash
+python example.py
+```
+
+在 strsimpy 0.5.0 上，输出恰好为：
+
+```text
+3
+0.9611111111111111
+0.14285714285714285
+0.0
+0.3333333333333333
+```
+
+## 每个结果的含义
+
+| 度量 | 结果 | 解释 |
+| --- | --- | --- |
+| `Levenshtein().distance` | `3` | 三次单字符编辑将 `"kitten"` 转换为 `"sitting"`。这里的返回值类型是 `int`。 |
+| `JaroWinkler().similarity` | `0.9611111111111111` | 归一化相似度，其中 `1.0` 表示完全相同。 |
+| `Jaccard(2).similarity` | `0.14285714285714285` | 字符 bigram 集合之间的相似度，其中 `1.0` 表示集合相同。 |
+| `NeedlemanWunsch().score` | `0.0` | 原始全局对齐分数，而不是距离。它可以为零或负数。 |
+| `NormalizedCompressionDistance().distance` | `0.3333333333333333` | 使用 RLE 压缩器的基于压缩的距离。数值越小越相似。 |
+
+<Aside type="note" title="相等字符串返回浮点数 0.0">
+`Levenshtein` 和少数其他整数值距离对于不相等的输入返回 Python `int`，但当两个字符串完全相同时返回浮点数 `0.0`。这保留了纯 Python 版本的历史行为：
+
+```python
+Levenshtein().distance("kitten", "sitting")  # 3, an int
+Levenshtein().distance("abc", "abc")         # 0.0, a float
+```
+
+同样的模式也适用于 `Damerau`、`OptimalStringAlignment`、`LongestCommonSubsequence` 和 `QGram`。
+</Aside>
+
+## 相似度、距离还是分数？
+
+| 方法 | 含义 | 典型范围 | 类 |
+| --- | --- | --- | --- |
+| `similarity()` | 越高表示越相似；`1.0` 通常表示完全相同。 | 通常为 `0.0` 到 `1.0` | `JaroWinkler`、`Jaccard`、`Cosine` |
+| `distance()` | 越低表示越相似；`0.0` 通常表示完全相同。 | 取决于度量 | `Levenshtein`、`NormalizedCompressionDistance` |
+| `score()` | 在配置的匹配、错配和空位参数下的原始对齐分数。 | 任意有限值；Smith-Waterman 为非负数 | `NeedlemanWunsch`、`SmithWaterman`、`Gotoh` |
+
+序列对齐类有意暴露分数而非距离。当你需要结果背后的编辑操作时，请在这些类或 `OptimalStringAlignment` 上使用 `alignment()`。
+
+<Aside type="caution" title="相同输入的距离并不总是 0.0">
+归一化压缩距离取决于压缩器。使用 RLE 压缩器时，`'abc'` 与 `'abc'` 的得分为 `1.0`，而 `'aaa'` 与 `'aaa'` 的得分为 `0.0`。不要假定该度量满足 `distance(x, x) == 0`。
+</Aside>
+
+## 接下来做什么
+
+- 阅读[算法](/python-string-similarity/algorithms/)章节，了解每种度量的定义、范围和注意事项。
+- 浏览 [API 参考](/python-string-similarity/reference/api/)以查看构造函数和方法签名。
+- 如果需要在 Python 之外使用算法，可直接使用 [Rust 核心](/python-string-similarity/getting-started/rust/)。

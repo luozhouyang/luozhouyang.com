@@ -1,0 +1,98 @@
+---
+title: anyapi-go
+description: 面向 AnyAPI 的零依赖 Go SDK — 为 107 个平台上的 622 个 SKU 提供类型化的输入与输出。
+sidebar:
+  order: 0
+---
+
+`anyapi-go` 是 [AnyAPI](https://getanyapi.com) 的 Go SDK：任意 API，一个钱包，美元计价，无需订阅。通过统一的接口和同一个密钥访问数百个抓取与数据 API，并按实际美元按次付费。
+
+- 零第三方运行时依赖（仅使用 Go 标准库）
+- 为 **107 个平台命名空间中的 622 个 SKU** 提供类型化输入与输出
+- 支持 context 的请求、类型化错误、重试、幂等键、超时与响应塑形
+- 支持游标分页，提供条目迭代器和整页迭代器
+- 提供目录、排序搜索、API 描述、账户与 agent 注册辅助方法
+- 生成的代码已提交；上游 `openapi.json` 和 `catalog.json` 不属于该模块
+
+## 安装
+
+```sh
+go get github.com/luozhouyang/anyapi-go@v1.0.0
+```
+
+需要 Go 1.22 或更高版本。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/luozhouyang/anyapi-go"
+)
+
+func main() {
+	// Reads ANYAPI_API_KEY from the environment when WithAPIKey is omitted.
+	client, err := anyapi.NewClient(anyapi.WithAPIKey(os.Getenv("ANYAPI_API_KEY")))
+	if err != nil {
+		panic(err)
+	}
+
+	result, err := client.Ahrefs.Backlinks(context.Background(), anyapi.AhrefsBacklinksInput{
+		URL: "ahrefs.com",
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	data, err := result.Unwrap()
+	if err != nil {
+		// result.Unwrap returns *anyapi.ResultNotFoundError when output.found is false.
+		panic(err)
+	}
+	for _, item := range data.Items {
+		fmt.Println(item.URLFrom)
+	}
+	fmt.Println("charged", result.CostUSD, "USD")
+}
+```
+
+每个 SKU 在其平台命名空间下都有一个类型化方法，例如 `client.Amazon.Reviews`、`client.Google.Search` 或 `client.Reddit.Search`。通过 `client.Run` 可按 slug 以通用方式调用任意 SKU 并获取原始 JSON 输出：
+
+```go
+result, err := client.Run(ctx, "ahrefs.backlinks", map[string]any{"url": "ahrefs.com"})
+rawData, err := result.Unwrap() // json.RawMessage
+```
+
+## 文档地图
+
+<CardGrid>
+  <Card title="快速开始" icon="ph:rocket" href="/anyapi-go/quickstart/">
+    创建客户端、调用类型化方法，并查看结果与费用。
+  </Card>
+  <Card title="客户端与请求选项" icon="ph:sliders-horizontal" href="/anyapi-go/client-options/">
+    默认值、超时、重试、幂等以及单次调用选项。
+  </Card>
+  <Card title="结果与错误" icon="ph:warning" href="/anyapi-go/results-and-errors/">
+    `RunResult`、`Unwrap`、空结果、类型化错误与重试行为。
+  </Card>
+  <Card title="分页" icon="ph:list-bullets" href="/anyapi-go/pagination/">
+    条目迭代器、整页迭代器、`WithMaxItems` 与分页幂等键。
+  </Card>
+  <Card title="持久化请求" icon="ph:clock-countdown" href="/anyapi-go/durable-requests/">
+    异步 `Start`、快照、`Requests.Get` / `Requests.Wait` 以及恢复任务。
+  </Card>
+  <Card title="发现与账户" icon="ph:magnifying-glass" href="/anyapi-go/discovery-and-account/">
+    目录浏览、排序搜索、API 描述、余额、个人资料与 agent 注册。
+  </Card>
+  <Card title="提供方命名空间" icon="ph:squares-four" href="/anyapi-go/providers/">
+    全部 107 个平台命名空间及其类型化 SKU 方法。
+  </Card>
+  <Card title="代码生成" icon="ph:code" href="/anyapi-go/regeneration/">
+    从上游 AnyAPI 快照重新生成 `generated_*.go`。
+  </Card>
+</CardGrid>

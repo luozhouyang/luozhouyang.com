@@ -1,0 +1,31 @@
+---
+title: 参考
+description: Fleet 的精确命令、配置、API 与线路协议参考。
+sidebar:
+  order: 5
+  group:
+    label: 参考
+---
+
+参考页面按代码中的实际现状描述各项接口。任务演练请参阅指南，设计背后的思路请参阅[工作原理](/fleet/how-it-works/)。
+
+<CardGrid>
+  <Card title="CLI" icon="ph:terminal-window" href="/fleet/reference/cli/">
+    完整的 `fleet`、`fleet-admin` 和 `fleet-daemon` 命令树、共享标志与退出码。
+  </Card>
+  <Card title="配置" icon="ph:sliders" href="/fleet/reference/configuration/">
+    TOML 键、环境变量、文件位置、优先级与权限。
+  </Card>
+  <Card title="REST API" icon="ph:cloud" href="/fleet/reference/api/">
+    端点分组、身份验证、状态码以及请求与响应的结构。
+  </Card>
+  <Card title="线路协议" icon="ph:arrows-left-right" href="/fleet/reference/protocol/">
+    连接信封、RPC 方法、事件帧、游标与错误码。
+  </Card>
+  <Card title="提供程序" icon="ph:plugs-connected" href="/fleet/reference/providers/">
+    mock、Claude Code、Codex、OpenCode 与通用 PTY 会话的能力矩阵。
+  </Card>
+  <Card title="错误" icon="ph:warning-circle" href="/fleet/reference/errors/">
+    API、RPC、配对错误及 CLI 退出码，以及每种情况的应对措施。
+  </Card>
+</CardGrid>

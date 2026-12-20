@@ -1,0 +1,128 @@
+---
+title: 性能
+description: strsimpy 0.5.0 的复杂度、内存、profile 复用和 Unicode 码点语义。
+sidebar:
+  order: 4
+---
+
+以下是从 0.5.0 实现中得出的渐近上界，而非墙钟基准测试。它们忽略常数因子，并假定哈希表操作为期望 `O(1)`。在做出生产决策之前，请对代表性输入进行测量。
+
+## 记号
+
+| 符号 | 含义 |
+| --- | --- |
+| `m`、`n` | 以 Unicode 码点计量的输入长度 |
+| `k` | Shingle 大小 |
+| `D0`、`D1` | 每个 profile 中不同 shingle 的数量，最多为 `max(len - k + 1, 0)` |
+| `A`、`B` | 以空白分隔的 token 数量 |
+| `L` | 典型 token 长度 |
+| `sigma` | 输入字母表中不同字符的数量 |
+
+## 各族系的复杂度
+
+| 度量或族系 | 时间 | 额外内存 | 说明 |
+| --- | --- | --- | --- |
+| `Levenshtein`、`NormalizedLevenshtein` | `O(m*n)` | `O(n)` | 两行滚动行；归一化版本除以较长长度。 |
+| `WeightedLevenshtein` | `O(m*n)` | `O(n)` | 两行滚动行，但代价函数可能是 Python 可调用对象，因此常数因子高得多。 |
+| `Damerau` | `O(m*n)` | `O(m*n)` | 使用完整的动态规划矩阵。 |
+| `OptimalStringAlignment` | `O(m*n)` | `O(m*n)` | 构建完整矩阵来计算距离；`alignment()` 也需要它。 |
+| `JaroWinkler`、`StrCmp95` | 最坏 `O(m*n)` | `O(m+n)` | 匹配窗口通常比最坏情况窄；Strcmp95 会先归一化两个输入。 |
+| `MLIPNS` | `O(max(m,n))` | `O(m+n)` | 一次 Hamming 风格遍历，加上最多 `max_mismatches` 轮有界比较。 |
+| `LongestCommonSubsequence`、`MetricLCS` | `O(m*n)` | `O(n)` | 两行滚动行；MetricLCS 调用 LCS 长度。 |
+| `RatcliffObershelp` | 最坏 `O(m*n*min(m,n))` | `O(n)` 加一个显式栈 | 每次最长公共子串扫描为 `O(m*n)`；重复输入会接近最坏情况。 |
+| `NGram` | `O(m*n)` | `O(m+n)` | 填充第一个字符串并保留两行滚动行。 |
+| `NeedlemanWunsch.score`、`SmithWaterman.score`、`Gotoh.score` | `O(m*n)` | `O(min(m,n))` | 仅使用滚动行；Gotoh 保留三行。 |
+| `NeedlemanWunsch.alignment`、`SmithWaterman.alignment`、`Gotoh.alignment` | `O(m*n)` | `O(m*n)` | 完整回溯矩阵，Gotoh 为三个矩阵。 |
+| `QGram.distance_profile`、`Cosine.similarity_profiles` | `O(D0 + D1)` | QGram 的并集集合为 `O(D0 + D1)`；Cosine 在 profile 之外为 `O(1)` | 比较已缓存的 profile，而不是重新生成 shingle。 |
+| `QGram.distance`、`Cosine.similarity`、`Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky`、`Tanimoto` | `O(m+n)` | `O(D0 + D1)` | profile 构建占主导；集合操作增加期望线性工作量。 |
+| `Bag` | `O(m+n)` | `O(sigma)` | 仅统计字符；没有 shingle 或编辑矩阵。 |
+| `MongeElkan` | `O(A*B*L*L)` | `O(A+B+L)` | 每个 token 对使用 Jaro-Winkler 或归一化 Levenshtein 比较，每次为 `O(L*L)`。 |
+| `NormalizedCompressionDistance` | `O(m+n)` | `O(1)` | 四次 RLE 扫描：每个输入以及两种拼接顺序。 |
+| `SIFT4` | 最坏 `O(m*n)`；`maxoffset` 较小时接近线性 | `O(m+n)` | 存储 token 列表和偏移栈。 |
+
+集合类度量包括 `Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky` 和 `Tanimoto`。它们与 `Cosine` 在构建 profile 之前共享相同的空白归一化。
+
+## 分数与对齐的内存
+
+对齐类暴露两种不同的成本特征：
+
+- `score(s0, s1)` 保留滚动行，使用 `O(min(m, n))` 内存。只需要数字时调用它。
+- `alignment(s0, s1)` 构建完整回溯结构，内存为 `O(m*n)`。只在需要操作序列时调用它。
+
+`OptimalStringAlignment.distance()` 和 `Damerau.distance()` 在 0.5.0 中已经使用完整矩阵，而 Levenshtein 和 LCS 使用滚动行。本版本中 OSA 和 Damerau 没有滚动行选项，因此如果对长输入使用它们，需要预留 `O(m*n)` 内存。
+
+## Shingle profile 与复用
+
+`QGram` 和 `Cosine` 可以比较预先计算好的 profile。这是在大规模语料上进行成对比较的主要优化：每个 profile 只构建一次，然后对每一对复用。
+
+```python
+from strsimpy import Cosine, QGram
+
+cosine = Cosine(2)
+p0 = cosine.get_profile("My first string")
+p1 = cosine.get_profile("My other string...")
+print(cosine.similarity_profiles(p0, p1))
+
+qgram = QGram(2)
+print(qgram.distance_profile(qgram.get_profile("ABCD"), qgram.get_profile("ABCE")))
+```
+
+```text
+0.5161854012087639
+2
+```
+
+安全复用 profile 的规则：
+
+- 比较中的每个 profile 使用相同的 `k`。profile 是普通字典，不会记录生成它的 shingle 大小。
+- profile 已经过空白归一化：连续的 Python 空白会在生成 shingle 之前折叠为单个 ASCII 空格。不要以会改变输入的方式再次归一化。
+- `QGram.distance_profile()` 和 `Cosine.similarity_profiles()` 接受任何 shingle 到计数的 Python 映射，包括 `MappingProxyType`、`UserDict` 和 `Counter`。
+- 其他 shingle 度量暴露 `get_profile()`，但在 0.5.0 中它们的 `similarity()` 和 `distance()` 方法接受字符串而非 profile。为 `Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky` 或 `Tanimoto` 缓存 profile 并不能避免这些方法内部重新生成 shingle。
+- profile 内存随不同 shingle 数量 `D` 增长，而不仅仅是输入长度。`k` 较小时，非常长的字符串可能产生许多键。
+
+`NGram` 不使用 shingle profile，也不归一化空白。
+
+## Unicode 码点语义
+
+每个算法都基于 Unicode 标量值运行，与 Python 的 `len()` 和索引一致。一个 CJK 字符和一个 emoji 各计为一个字符，而组合序列按其各自码点计数。
+
+```python
+from strsimpy import Bag, Levenshtein
+
+print(Levenshtein().distance("😀", "😁"))
+print(Levenshtein().distance("A", "a"))
+print(Levenshtein().distance("é", "é"))
+print(Bag().distance("上海", "海上海"))
+```
+
+```text
+1
+1
+2
+1
+```
+
+第三对是预组合的 `é` 与分解的 `e` 外加组合重音符；二者是不同的码点序列。该库不会自动应用 Unicode 归一化（NFC 或 NFD）。如果规范等价的文本应该比较相等，请自行归一化输入。
+
+其他后果：
+
+- 比较区分大小写，但 Strcmp95 除外，它会将两个输入转为大写。因此 `Levenshtein()` 对 `"A"` 与 `"a"` 的评分为 `1`。
+- Bag 统计字符，而非字节或字素簇。
+- Shingle profile 以码点子串为键；空白在开窗之前被归一化。
+- `NormalizedCompressionDistance` 中的 RLE 基于码点运行，并以字符计量压缩后的大小，因此多字节字符只计一次。
+- `MongeElkan` 的分词使用 Unicode 空白作为分隔符。
+
+## 实践建议
+
+- 先按长度过滤。绝对长度差是 Levenshtein 距离的下界。
+- 使用 `Bag` 距离作为编辑距离的廉价度量过滤器，并在 profile 已经可用时使用 `QGram` 作为下界。
+- 对于成对搜索，先计算 `score()`，只对需要解释的字符串对请求 `alignment()`。
+- 除非已经在该数据上测量过最坏情况行为，否则避免在长且高度重复的文本上使用 `RatcliffObershelp`。
+- 将 SIFT4 视为启发式方法。其尺度取决于 `maxoffset`、分词和求值器；请在代表性输入上进行基准测试。
+- 使用 RLE 的 NCD 是线性的，但 RLE 是弱压缩器。其值不能与使用其他压缩器计算的 NCD 比较，也不保证落在 `[0, 1]` 内。
+
+## 相关
+
+- [选择算法](/python-string-similarity/guides/choosing-an-algorithm/)：了解各族系的输出和度量性质。
+- [语义与差异](/python-string-similarity/guides/compatibility/)：了解影响这些成本如何解释的定义。
+- [API 参考](/python-string-similarity/reference/api/)：查看构造函数、方法和返回类型。

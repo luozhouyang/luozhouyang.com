@@ -1,0 +1,143 @@
+---
+title: 会话
+description: 创建智能体会话、流式发送提示词、批准权限，以及中断、恢复、关闭或删除对话。
+sidebar:
+  order: 3
+---
+
+会话是绑定到一台机器（通常还绑定到一个工作区）的一次智能体对话。它包含提供程序、工作目录、状态，以及由守护进程拥有的对话记录。
+
+## 目标
+
+启动会话、与智能体交换消息、处理权限提示，并在不意外丢失历史记录的情况下管理会话生命周期。
+
+## 前提条件
+
+- 一台已配对且在线的机器。
+- 该机器上已注册的工作区。请参阅[工作区](/fleet/guides/workspaces/)。
+- 机器上已安装计划使用的提供程序。请参阅[提供程序](/fleet/getting-started/providers/)。
+- 用于创建和驱动会话的 `admin` 或 `member` 用户。`viewer` 可以读取，但不能发送。
+
+## 步骤
+
+<Steps>
+  <Step title="创建会话">
+    在 Web UI 中打开机器或工作区并选择 **New session**。选择机器、提供程序和工作区，然后可选地设置标题和模型。
+
+    或使用 CLI：
+
+    ```bash
+    fleet admin sessions create \
+      --machine <machine-id> \
+      --workspace <workspace-id> \
+      --provider claude \
+      --title "Refactor parser" \
+      --model <model-id>
+    ```
+
+    提供程序标志是可选的，但显式指定它可以避免使用守护进程的默认提供程序；除非另有配置，否则默认为 `mock`。
+  </Step>
+
+  <Step title="发送提示词">
+    在 UI 中，在输入框中输入内容并按 Enter 发送。使用 Shift+Enter 换行而不发送。流式文本、工具调用和状态变更通过事件流到达。
+
+    从 CLI：
+
+    ```bash
+    fleet admin sessions send <session-id> "Explain the parser entry point"
+    ```
+
+    `fleet admin sessions get <session-id>` 显示当前状态和元数据。
+  </Step>
+
+  <Step title="批准或拒绝权限">
+    当提供程序请求运行工具时，请求会出现在 UI 中。查看工具名称和输入，然后批准或拒绝。
+
+    从 CLI：
+
+    ```bash
+    fleet admin sessions permissions <session-id>
+    fleet admin permissions approve <session-id> <permission-id>
+    fleet admin permissions reject <session-id> <permission-id>
+    ```
+
+    决定会发送回提供程序，并反映在会话状态中。
+  </Step>
+
+  <Step title="中断或恢复">
+    中断会停止当前轮次，而不会删除会话。
+
+    ```bash
+    fleet admin sessions interrupt <session-id>
+    ```
+
+    仅当会话处于 `interrupted` 状态且提供程序支持恢复时，才能恢复：
+
+    ```bash
+    fleet admin sessions resume <session-id>
+    ```
+
+    如果提供程序无法恢复，请改为创建新会话。
+  </Step>
+
+  <Step title="关闭或删除">
+    关闭会归档会话。其历史记录会保留，但会从默认会话列表中隐藏；使用 `include_closed=true` 请求 API 列表即可看到它。
+
+    ```bash
+    fleet admin sessions close <session-id> --yes
+    ```
+
+    删除会永久移除该会话及其历史记录：
+
+    ```bash
+    fleet admin sessions delete <session-id> --yes
+    ```
+
+    关闭是正常的结束状态。仅当你确定不再需要对话记录时才删除。
+  </Step>
+</Steps>
+
+## 验证
+
+```bash
+fleet admin sessions list
+fleet admin sessions get <session-id>
+fleet admin sessions permissions <session-id>
+```
+
+在你发送、中断和恢复时，会话应依次进入预期状态。关闭后，`fleet admin sessions list` 不会列出它；删除后，`get` 返回 `404 not_found`。
+
+## 生命周期说明
+
+- 未连接的机器会使会话请求快速失败并返回 `503 machine_offline`；不会进行排队。
+- 守护进程重启后，活动会话会恢复为只读的 `interrupted` 记录，其轮次、消息和工具调用保持完整。如果提供程序支持，可恢复这些会话，或启动新会话。
+- 守护进程拥有对话记录。管理端存储会话元数据并代理历史记录请求，因此已关闭的会话仍可通过 API 获取。
+
+## 故障排查
+
+| 症状 | 可能原因 | 修复 |
+| --- | --- | --- |
+| `503 machine_offline` | 所属守护进程未连接 | 启动守护进程，并在 `fleet admin machines list` 中确认它。 |
+| 提供程序不可用 | 智能体 CLI 缺失或不在 `PATH` 中 | 在机器上安装该提供程序，并使用 `fleet daemon providers` 验证。 |
+| 恢复失败 | 会话不是 `interrupted` 状态，或提供程序不支持恢复 | 先中断，或创建新会话。 |
+| 重启后会话为只读 | 会话被恢复为 `interrupted` 状态 | 恢复它，或创建新会话。 |
+| `403 forbidden` | 用户是 `viewer` | 使用 `admin` 或 `member` 用户。 |
+| 权限请求缺失或已过期 | 该轮次已继续，或另一名用户已处理该请求 | 刷新会话并等待下一个请求。 |
+| 机器在线但流式输出停止 | 浏览器事件流被阻止 | 通过代理检查 `/api/v1/events` 的连接。 |
+| `404 not_found` | ID 错误，或会话属于另一个组织 | 再次列出会话，并使用自己组织中的 ID。 |
+
+完整错误码列表请参阅[错误](/fleet/reference/errors/)，请求结构请参阅[会话与权限 API](/fleet/reference/api/sessions-and-permissions/)，所有会话和权限标志请参阅 [CLI](/fleet/reference/cli/)。
+
+## 后续步骤
+
+<CardGrid>
+  <Card title="查看 Git 更改" icon="ph:git-branch" href="/fleet/guides/git/">
+    暂存并提交会话产生的编辑。
+  </Card>
+  <Card title="用户与角色" icon="ph:users-three" href="/fleet/guides/users-and-roles/">
+    为团队成员分配合适的角色，以读取或驱动会话。
+  </Card>
+  <Card title="第一个会话" icon="ph:rocket-launch" href="/fleet/getting-started/first-session/">
+    按照从安装到批准的端到端演练操作。
+  </Card>
+</CardGrid>

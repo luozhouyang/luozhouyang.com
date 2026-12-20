@@ -1,0 +1,236 @@
+---
+title: 连接与传输
+description: fleet-daemon 与 fleet-admin 之间的出站 WebSocket——信封、请求关联、消息方向、心跳、重连和离线行为。
+sidebar:
+  order: 1
+---
+
+每个 daemon 都会向 admin 上的 `/ws/machine` 保持一条 WebSocket 打开。daemon 始终是客户端：它向外拨号、认证，并在失败后重连。admin 从不主动连接到机器。这条 socket 同时向下传输 admin 的 RPC、向上传输 daemon 的事件，因此机器只需要出站 HTTPS/WSS。
+
+## 为什么由 daemon 主动向外拨号
+
+在每台机器上设置入站监听器，仅仅为了接收 admin 流量就需要端口转发、公共 DNS、TLS 和防火墙例外。许多机器位于 NAT 或 CGNAT 之后，没有稳定的入站路径。向外拨号把问题反转过来：daemon 只需要出站 HTTPS/WSS，admin 沿 daemon 发起的 socket 向下到达它，机器的攻击面则仅限于一个回环健康检查端点。
+
+这也是最小权限方向。admin 只能发送 daemon 的 RPC 路由器暴露的方法，无法连接任意端口或启动任意进程。Tailscale 和 admin 侧隧道改变的是 admin 自身如何被访问，并不会改变机器连接的方向。直接的入站设计只适用于你能为每台主机暴露并保护监听器的网络。Fleet 刻意避免要求这种条件。
+
+## 连接状态
+
+<pre class="mermaid">{`
+stateDiagram-v2
+  [*] --> Disconnected
+  Disconnected --> Connecting: daemon 启动
+  Connecting --> Authenticating: WebSocket 已打开
+  Authenticating --> Connected: hello、challenge、accepted
+  Authenticating --> Reconnecting: 暂时性失败或超时
+  Authenticating --> Failed: 终态认证拒绝
+  Connected --> Reconnecting: socket 关闭或心跳超时
+  Reconnecting --> Connecting: 退避 500 ms 至 30 s
+  Connected --> Disconnected: 关闭
+  Reconnecting --> Disconnected: 关闭
+  Failed --> Disconnected: 运维人员修复凭据
+`}</pre>
+
+`Connected` 表示密钥握手已完成，且 admin 已注册一个活跃连接句柄。socket 断开后，数据库行可能仍显示 `Online`，直到断开路径更新它——这正是路由会先检查活跃注册表的原因。
+
+## 工作方式
+
+1. **加载身份。** daemon 加载其 Ed25519 密钥；如果已完成注册，还会从 `<key_file>.token` 加载每机器 token。token 绝不会从 TOML 配置或环境变量读取。
+2. **打开 socket。** 它连接到 `connection.server_url`，并在升级请求中发送 `Authorization: Bearer <machine-token>`。还没有 token 的机器使用配对模式，不发送凭据。
+3. **完成握手。** 第一帧必须是方法为 `connection.hello` 的 `request`。admin 回复 `connection.auth_challenge`，daemon 对 nonce 签名并发送 `connection.auth`，admin 再回复 `connection.accepted`。challenge 和 accepted 都以 `type: request` 帧传输，因此客户端会校验方法名。参见[注册与身份](/fleet/how-it-works/enrollment/)。
+4. **注册活跃句柄。** 网关将机器 id 插入内存注册表，并发出 `MachineConnected`。注册元数据以及 provider/工作区快照刷新随后异步进行。
+5. **admin 发送 RPC。** 需要 daemon 工作的浏览器或 CLI 请求会先被授权，映射到活跃连接，并作为带新 `message_id` 的 `request` 信封发送。
+6. **daemon 在本地路由。** 其 RPC 路由器将方法分派到工作区、Git 或 agent 服务，并返回带相同 `message_id` 的 `response` 或 `error`。
+7. **daemon 发送事件和心跳。** Agent、工作区和 Git 事件沿 socket 向上发送。持久 agent 事件携带 `cursor`；每个事件都携带用于排序的 `sequence`。admin 逐个确认已应用的 cursor；当 daemon 声明 `ack_batch` 时，则以最多 512 个 sequence 为一批确认。每 15 秒发送一次 `connection.heartbeat` 请求。
+8. **断开或替换。** 如果尚无替换连接处于活跃状态，socket 关闭会将机器标记为离线，admin 会中断该机器上的活跃会话。重连会替换句柄，并使旧 socket 上仍处于待处理状态的请求失败。
+
+### 请求路由
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant A as fleet-admin 服务
+  participant R as 连接注册表
+  participant D as fleet-daemon
+  participant L as 本地服务
+
+  A->>R: 请求 machine_id, method, payload
+  R->>R: 分配 message_id 和 pending oneshot
+  R->>D: request 帧<br/>stream_id rpc/method<br/>method + message_id
+  D->>L: 按 method 分派
+  L-->>D: 结果或 ApiError
+  D-->>R: response 或 error<br/>相同 message_id，stream_id 为 default
+  R->>R: 按 message_id 解决 pending
+  R-->>A: 结果或错误
+  Note over R,D: 重连会替换句柄<br/>并使待处理请求失败。
+`}</pre>
+
+admin 的注册表按 `message_id` 解析响应，而不是按机器或方法解析。未知 id 的响应会被忽略，这也涵盖了超时后的迟到响应。
+
+## 信封
+
+线格式是承载 JSON 的 WebSocket 文本帧。每一帧都使用相同的 `ConnectionEnvelope`：
+
+| 字段 | 用途 |
+| --- | --- |
+| `version` | 协议版本，当前为 `1`；在 `hello` 期间不匹配会被拒绝 |
+| `stream_id` | 逻辑标签：`default`、`events` 或 `rpc/<method>` |
+| `message_id` | 请求、响应和错误的关联 id；事件上不存在 |
+| `type` | `request`、`response`、`event` 或 `error` |
+| `method` / `event` | 请求的 RPC 方法，或事件帧的事件名 |
+| `sequence` | 单调递增的事件序号，用于排序和诊断；投递正确性依赖 `event_id` 和 outbox cursor |
+| `cursor` | 持久事件的 outbox 序号；admin 可以逐个或批量确认已应用的 sequence |
+| `payload` | 特定于方法或事件的 JSON |
+
+`stream_id` 仅作信息参考。请求会写明 `rpc/<method>`，但响应构造函数始终写入 `default`；客户端按 `message_id` 关联。没有任何路由依赖 `stream_id`，因此它不是多路复用。
+
+## 谁可以发送什么
+
+| 方向 | 允许的帧 | 说明 |
+| --- | --- | --- |
+| Admin → daemon | `request` 帧；对 daemon 心跳的响应；诸如 `connection.disconnect` 的控制事件 | admin 响应心跳，并拒绝 daemon 的任何其他请求 |
+| Daemon → admin | 具有相同 `message_id` 的 `response` 或 `error`；`event` 帧；`connection.heartbeat` 请求 | 握手之后，心跳是 daemon 唯一的请求方法 |
+| Daemon → admin，其他方法 | 以 `unsupported` 错误帧拒绝 | admin 拒绝充当任意 daemon 调用的 RPC 服务器 |
+
+握手是稳态方向规则的例外。它双方都使用 `request` 帧：daemon 发送 `hello` 和 `auth`，admin 发送 challenge 和 `accepted`。正常流量只在 `accepted` 之后开始。
+
+## 心跳与存活判断
+
+- daemon 每隔 `connection.heartbeat_interval_ms`（默认 15 秒）发送一次 `connection.heartbeat`。每次心跳都有自己的 sequence。
+- 网关以 `connection.heartbeat_ack` 确认，并发出一个心跳事件来更新 `last_seen_at`。
+- admin 在 `machines.heartbeat_timeout_ms` 内无入站流量（默认 45 秒）后关闭连接。WebSocket ping 和 pong 帧也算入入站活动。
+- daemon 运行一个过期连接监视器，在没有入站流量达到 `max(3 × heartbeat_interval, 45 s)` 后丢弃 socket。
+- 心跳超时是一次正常断开：机器被标记为离线，daemon 进行退避，重连会替换失效句柄。
+
+## 重连与替换
+
+客户端循环采用指数退避，从 500 ms 到 30 秒，并带抖动。如果连接保持时间超过 30 秒，尝试计数器会重置为零，因此长期健康的会话不会继承很长的延迟。
+
+admin 会把重连视为替换，而不是第二台机器：
+
+- 注册表替换句柄并取消旧连接。
+- 旧句柄上的待处理请求会失败，而不是挂起。
+- 当更新的连接处于活跃状态时，来自被替换 socket 的过期断开会被忽略，因此机器不会在离线状态间闪烁。
+- 持久 daemon 事件继续通过 outbox 传输，并重放直到被确认。临时增量仅实时发送，断开期间会被丢弃。
+- 机器离线时，其活跃会话会被标记为 `interrupted`，并带有 `last_error=machine_offline`，因此仪表板不再显示正在运行的工作。
+- 新连接注册后，admin 会请求新的 provider、工作区和会话快照。
+- 如果 admin 的进程内事件消费者落后，它会根据活跃连接核对机器注册表（且至少每 60 秒一次），而不是信任不完整的视图。
+
+终态认证错误会停止重连循环，而不是永远重试。这些错误包括：机器已被撤销、缺少固定记录（`machine_not_paired`）、已固定机器没有 token（`machine_token_required`）、无效配对码、被拒绝的 token、密钥不匹配、组织不匹配，以及保存新签发 token 失败。
+
+## 离线请求
+
+需要 daemon 工作的请求会快速失败。admin 先检查活跃注册表；如果不存在 socket，就返回带 HTTP 503 的 `machine_offline`。它不会把请求排队等待稍后的连接。
+
+- socket 关闭时已在途的请求返回 `machine_offline`。
+- 在超时内没有收到响应的请求返回 `timeout`（HTTP 408）。迟到的响应会被忽略，因为其待处理条目已被移除。
+- 重连不会重放 admin 请求。调用方决定写操作是否可以安全重试。
+- 有些元数据读取在机器离线时仍可由 admin 存储提供，例如最后一次持久化的 provider 快照。任何必须在机器上执行的操作都会快速失败。
+
+<Aside type="tip" title="活跃 socket 是存活状态的权威来源">
+`machines.status` 列是一个投影。活跃 socket 注册表才是权威。这就是为什么对显示 `Online` 的行的请求仍可能立即返回 `machine_offline`，而不是等待超时。
+</Aside>
+
+## 超时与限制
+
+| 边界 | 值 | 适用范围 |
+| --- | --- | --- |
+| 握手读取 | 10 s | 双方每次握手帧读取 |
+| Challenge 过期 | 60 s | 仅作信息参考；强制执行的是 10 s 读取截止时间 |
+| 注册表请求 | 30 s | 调用方未提供超时时的默认值 |
+| 代理 RPC | 30,000 ms | `machines.request_timeout_ms` |
+| 快照刷新 | 500–5,000 ms | 应用于 provider 和工作区快照 RPC 的限制 |
+| 每连接出站队列 | 256 个信封 | 队列满时新请求超时 |
+| 网关事件广播 | 1,024 | 送入 admin 管道的机器事件；消费者落后会触发注册表重新同步 |
+| Admin 平台事件总线 | 4,096 | 浏览器扇出；会报告落后 |
+| 浏览器事件认证与 ping | 15 s / 25 s | 独立的浏览器 socket，而非机器链路 |
+
+## 已定义但未使用
+
+协议定义了 MVP 尚未使用的大负载流式传输：
+
+- `StreamFrame` 支持 `open`、`chunk`、`end` 和 `cancel`，默认分块 64 KiB，最大分块 1 MiB，最多 64 个并发流。
+- 机器网关忽略二进制帧，每个响应只携带一个 JSON payload，因此实际上不会打开任何流。
+- 没有传输层的 RPC 取消方法。在途请求通过响应、错误、断开或超时结束。`agent.sessions.interrupt` 在应用层取消 agent 轮次；它不会取消 RPC。
+
+保留这些类型定义可以维持线格式，以便以后实现分块，同时不假装当前构建已经支持它。
+
+## 设计决策
+
+| 决策 | 备选方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 每台机器一条 socket | 每个会话或每个请求一条 socket | 一次认证、一个注册表条目、一条有序通道 | 有界队列可能积压；没有按功能隔离 |
+| 按 `message_id` 关联，让 `stream_id` 仅作信息参考 | 真正的多路复用流 | MVP 更简单，且具有相同的请求/响应语义 | 大负载尚不能分块或交错传输 |
+| admin 发起 RPC；daemon 发送心跳和事件 | 双向对称 RPC | daemon 无法要求 admin 执行特权工作 | daemon 发起的操作需要新方法和策略 |
+| 应用层心跳加 WebSocket 活动 | 仅 TCP keepalive | 通过代理和 NAT 检测半开 socket | 双方都需要额外帧和计时器状态 |
+| 带抖动的指数退避 | 固定重试间隔 | 避免 admin 重启后的同步重连风暴 | 长时间中断后恢复最多可能需要 30 s |
+| 离线时快速失败 | 排队请求直到重连 | 可预测的错误，且不会稍后到达过期写入 | 调用方必须显式重试 |
+| 遇到终态认证错误就停止 | 永远重试所有错误 | 避免凭据锁定和日志噪音；运维人员必须修复原因 | 需要监控和人工干预 |
+| 定义流帧但暂不实现 | 现在实现分块 | 保持 MVP 小巧，同时保留信封结构 | 尚不支持分块的文件或 diff 传输 |
+
+## 故障模式与保证
+
+| 故障 | 行为 | 保证 |
+| --- | --- | --- |
+| 第一帧不是 `connection.hello` | 返回 `protocol_error` 并关闭 | 格式错误的客户端无法跳过握手 |
+| 不支持的协议版本 | 在 `hello` 期间、任何 challenge 之前被拒绝 | daemon 最多可落后 admin 两个协议版本 |
+| challenge 签名错误 | 拒绝；配对模式记录一次失败尝试 | 仅凭 token 无法冒充机器 |
+| 升级时机器 token 被拒绝 | HTTP 401；终态，不重试 | 被撤销或轮换的凭据会干净地停止 |
+| 心跳空缺 | admin 在 45 s 后关闭；daemon 在其过期截止时间后丢弃 | 失效 socket 会被移除而不是残留 |
+| 出站队列已满 | 返回 `timeout` 错误 | 负载下内存保持有界 |
+| 请求超时 | 返回 `timeout` 错误；移除待处理条目 | 迟到响应无法解决更新的请求 |
+| 请求进行中 socket 关闭 | 返回 `machine_offline` | 调用方不会无限期等待 |
+| 重连竞争 | 新句柄胜出；旧待处理请求失败 | 每个机器 id 只有一条活跃连接 |
+| 格式错误的信封 | 记录日志并丢弃；连接保持打开 | 一个坏帧不会终止机器链路 |
+| 被撤销的机器重连 | 在 `hello` 处被拒绝；客户端停止重连 | 撤销是终态，直到 admin 取消撤销 |
+
+## 配置与限制
+
+Daemon 设置：
+
+| 设置 | 环境变量 | 默认值 |
+| --- | --- | --- |
+| `[connection] server_url` | `FLEET_SERVER_URL` | 无；没有它时 daemon 仅本地运行 |
+| `[connection] pairing_code` | `FLEET_PAIR_CODE` | 无；仅在没有 token 时使用 |
+| `[connection] heartbeat_interval_ms` | — | 15,000 |
+| `[connection] reconnect_max_ms` | — | 30,000 |
+| `[daemon] host` / `port` | `FLEET_BIND` | `127.0.0.1:18080` |
+| `[machine] key_file` | `FLEET_DATA_DIR` | `~/.fleet/daemon/machine.key` |
+
+Admin 设置：
+
+| 设置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `[machines] heartbeat_interval_ms` | 15,000 | 在 `connection.accepted` 中通告的间隔 |
+| `[machines] heartbeat_timeout_ms` | 45,000 | 关闭无入站流量的 socket |
+| `[machines] request_timeout_ms` | 30,000 | 代理 RPC 的默认超时；快照刷新会将其限制在 500–5,000 ms |
+
+每机器 token 只存在于权限为 `0600` 的 `<key_file>.token` 中；daemon 会拒绝组或其他用户可读的文件。没有 `connection.token` 设置，也没有机器 token 环境变量。
+
+## 相关内容
+
+<CardGrid>
+  <Card title="注册与身份" icon="ph:key" href="/fleet/how-it-works/enrollment/">
+    daemon 如何获取 token 并证明自己持有密钥。
+  </Card>
+  <Card title="事件" icon="ph:broadcast" href="/fleet/how-it-works/events/">
+    持久 cursor、确认和浏览器扇出。
+  </Card>
+  <Card title="安全" icon="ph:shield-check" href="/fleet/how-it-works/security/">
+    这一方向背后的信任边界和最小权限规则。
+  </Card>
+  <Card title="部署" icon="ph:cloud" href="/fleet/how-it-works/deployment/">
+    从回环、LAN、Tailscale 或隧道访问 admin。
+  </Card>
+  <Card title="线协议参考" icon="ph:code" href="/fleet/reference/protocol/">
+    精确的帧、方法和事件名。
+  </Card>
+  <Card title="错误" icon="ph:warning-circle" href="/fleet/reference/errors/">
+    `machine_offline`、`timeout` 和终态认证码的含义。
+  </Card>
+  <Card title="远程访问指南" icon="ph:globe" href="/fleet/guides/remote-access/">
+    在不破坏 Access 策略的情况下发布 WebSocket 端点。
+  </Card>
+  <Card title="核心概念" icon="ph:book-open" href="/fleet/concepts/">
+    机器、会话、持久事件和 cursor。
+  </Card>
+</CardGrid>

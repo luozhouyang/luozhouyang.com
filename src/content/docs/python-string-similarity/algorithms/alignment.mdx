@@ -1,0 +1,187 @@
+---
+title: 序列对齐
+description: 使用 Needleman-Wunsch、Smith-Waterman 和 Gotoh 对全局、局部及仿射空位序列对齐进行评分。
+sidebar:
+  order: 5
+---
+
+`NeedlemanWunsch`、`SmithWaterman` 和 `Gotoh` 是**评分** API，而不是距离或相似度度量。它们暴露两个方法：
+
+- `score(s0, s1)` 将最优对齐得分作为原始 `float` 返回。得分可以为负，且不进行任何归一化。
+- `alignment(s0, s1)` 将对齐作为 `(op, source, target)` 元组的列表返回。`op` 为 `"match"`、`"substitute"`、`"insert"` 或 `"delete"`。空位在缺失的一侧用 `""` 表示。
+
+得分越高表示对齐越好。由于这些值未归一化，不要在不同评分参数之间比较它们，也不要将它们解释为百分比。这些类不提供 `distance()` 或 `similarity()` 方法。
+
+对于 Needleman-Wunsch 和 Gotoh，按顺序应用这些元组会遍历两个完整字符串：连接非空的 source 元素会重建 `s0`，连接非空的 target 元素会重建 `s1`。Smith-Waterman 只返回最佳局部对齐，因此同样的重建会得到输入的连续子串，而不是完整字符串。
+
+## 默认值与构造
+
+三个类都接受关键字参数：
+
+```python
+NeedlemanWunsch(match_score=1.0, mismatch_score=-1.0, gap_cost=1.0)
+SmithWaterman(match_score=1.0, mismatch_score=-1.0, gap_cost=1.0)
+Gotoh(match_score=1.0, mismatch_score=-1.0, gap_open=1.0, gap_extend=0.5)
+```
+
+- 每对相等字符都会加上 `match_score`。
+- 每对不相等字符都会加上 `mismatch_score`，该值通常为负。
+- Needleman-Wunsch 和 Smith-Waterman 中每个空位列都会减去 `gap_cost`。
+- `gap_open` 和 `gap_extend` 定义 Gotoh 中的仿射空位代价：长度为 `L` 的空位游程代价为 `gap_open + (L - 1) * gap_extend`。
+
+所有得分必须是有限值，空位参数必须是有限且非负的。无效值会引发 `ValueError`。构造函数的值可作为只读属性使用：`match_score`、`mismatch_score` 和 `gap_cost`（Gotoh 则为 `gap_open` 和 `gap_extend`）。
+
+## Needleman-Wunsch
+
+Needleman-Wunsch 使用**线性空位惩罚**执行**全局对齐**。两个字符串的每个字符要么与另一个字符串的字符对齐，要么与空位配对。
+
+对于长度分别为 `m` 和 `n` 的字符串 `s0` 和 `s1`，动态规划矩阵按如下方式填充：
+
+```
+S[i][j] = max(
+    S[i - 1][j - 1] + substitution(s0[i - 1], s1[j - 1]),
+    S[i - 1][j] - gap_cost,
+    S[i][j - 1] - gap_cost,
+)
+```
+
+`substitution` 对相等字符为 `match_score`，对不相等字符为 `mismatch_score`。第一行和第一列分别初始化为 `-j * gap_cost` 和 `-i * gap_cost`，最终得分为 `S[m][n]`。
+
+### 示例
+
+```python
+from strsimpy import NeedlemanWunsch
+
+nw = NeedlemanWunsch()
+print(nw.score("GATTACA", "GCATGCU"))
+print(nw.score("", "abc"))
+print(nw.alignment("CAT", "CUT"))
+```
+
+将输出：
+
+```
+0.0
+-3.0
+[('match', 'C', 'C'), ('substitute', 'A', 'U'), ('match', 'T', 'T')]
+```
+
+空输入会与另一个字符串的每个字符对应一个空位进行对齐，因此 `""` 对 `"abc"` 得分为 `-3.0`。
+
+## Smith-Waterman
+
+Smith-Waterman 使用**线性空位惩罚**执行**局部对齐**。它寻找 `s0` 的连续子串与 `s1` 的连续子串之间的最佳得分对齐，忽略无关的前缀和后缀。
+
+其递推是 Needleman-Wunsch 递推在每个单元格处都截断为零：
+
+```
+S[i][j] = max(
+    0,
+    S[i - 1][j - 1] + substitution(s0[i - 1], s1[j - 1]),
+    S[i - 1][j] - gap_cost,
+    S[i][j - 1] - gap_cost,
+)
+```
+
+得分是**矩阵中任意位置的最大单元格值**，而不是右下角单元格。因此它始终非负。如果不存在得分为正的局部对齐，得分为 `0.0`，`alignment()` 返回空列表。否则，返回的操作会覆盖两个输入的连续子串。
+
+### 示例
+
+```python
+from strsimpy import SmithWaterman
+
+sw = SmithWaterman()
+print(sw.score("AGACTAGTTAC", "CGAGACGT"))
+print(sw.score("abc", "xyz"))
+print(sw.alignment("abc", "xyz"))
+```
+
+将输出：
+
+```
+4.0
+0.0
+[]
+```
+
+最佳局部对齐匹配两个字符串中的子串 `AGAC`，得到四次匹配的得分。一些参考实现（包括 TextDistance）返回右下角矩阵单元格而不是最大值，因此对这一对报告 `1.0`。那不是这里使用的 Smith-Waterman 局部对齐得分。
+
+## Gotoh
+
+Gotoh 使用**仿射空位惩罚**执行**全局对齐**。长度为 `L` 的空位游程代价为：
+
+```
+gap_open + (L - 1) * gap_extend
+```
+
+第一个空位列的代价是 `gap_open`，同一游程中每个额外的列代价是 `gap_extend`。默认值为 `gap_open=1.0` 和 `gap_extend=0.5`。该实现维护三个动态规划状态：已对齐的字符对、target 中的空位以及 source 中的空位。
+
+### 示例
+
+```python
+from strsimpy import Gotoh
+
+gotoh = Gotoh()
+print(gotoh.score("GATTACA", "GCATGCU"))
+print(gotoh.score("", "abc"))
+print(gotoh.score("a", "aaaa"))
+```
+
+将输出：
+
+```
+0.0
+-2.0
+-1.0
+```
+
+对于 `""` 对 `"abc"`，整个字符串是一个长度为三的空位游程：`-(1.0 + 2 * 0.5) = -2.0`。对于 `"a"` 对 `"aaaa"`，一次匹配加上一个三字符的空位游程得到 `1.0 - (1.0 + 2 * 0.5) = -1.0`。
+
+空字符串会被显式处理：整个非空输入是一个单独的空位游程。相比之下，TextDistance 在 Gotoh 遇到空输入时会引发 `IndexError`。
+
+### `gap_extend=0` 不是线性空位
+
+扩展代价为零的仿射评分仍然会为每个空位游程收取一次 `gap_open`，因此它不会退化为 Needleman-Wunsch 的逐字符空位代价：
+
+```python
+from strsimpy import Gotoh, NeedlemanWunsch
+
+gotoh = Gotoh(gap_open=1.0, gap_extend=0.0)
+nw = NeedlemanWunsch(gap_cost=1.0)
+
+print(gotoh.score("a", "aaaa"))
+print(nw.score("a", "aaaa"))
+```
+
+将输出：
+
+```
+0.0
+-2.0
+```
+
+Gotoh 支付一次匹配（`+1.0`）和一个空位游程（`-1.0`），得到 `0.0`。Needleman-Wunsch 支付三个空位字符（`-3.0`），得到 `-2.0`。两种模型仅在每个空位游程长度都为一时一致。
+
+## 代价与平局处理
+
+- 对于长度为 `m` 和 `n` 的字符串，三个算法都以 `O(m * n)` 时间运行。
+- `score()` 保留滚动行，因此使用 `O(min(m, n))` 内存。Gotoh 保留三个滚动行，仍然使用 `O(min(m, n))` 内存。
+- `alignment()` 构建完整的回溯矩阵，因此使用 `O(m * n)` 内存。
+- 平局以确定性的方式解决：
+  - Needleman-Wunsch 从右下角单元格回溯，优先选择对角线移动（匹配或替换），然后是删除（向上），再是插入（向左）。
+  - Smith-Waterman 从行优先顺序中的第一个最大单元格开始，并在回溯时使用相同的优先级。
+  - Gotoh 在最终单元格优先选择配对状态，然后是 target 中的空位，再是 source 中的空位。空位状态优先选择从配对状态开启新游程，而不是扩展现有游程。
+
+因此重复调用会返回相同的对齐。当出现平局时，其他库可能会选择得分相同的不同最优对齐。
+
+## 限制
+
+- 只支持单个 `match_score` 和单个 `mismatch_score`。没有用于自定义逐字符得分替换矩阵的 API。
+- `alignment()` 为每个空位字符输出一个操作。连续的插入或删除不会组合为空位游程，即使对于 Gotoh 也是如此，因此三字符空位会显示为三个元组。如果需要游程，请自行合并相邻的空位操作。
+- 这些类只实现评分。没有归一化距离或相似度，并且返回的值无法在不同评分参数之间进行比较。
+
+## 相关
+
+- [归一化压缩距离](/python-string-similarity/algorithms/compression/)通过压缩后的大小比较整个字符串。
+- [SIFT4](/python-string-similarity/algorithms/experimental/) 是一种实验性的通用距离。
+- [文档首页](/python-string-similarity/)

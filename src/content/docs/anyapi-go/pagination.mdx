@@ -1,0 +1,63 @@
+---
+title: 分页
+description: 使用条目迭代器和整页迭代器遍历分页的 anyapi-go SKU。
+sidebar:
+  order: 4
+---
+
+分页 SKU 会暴露一个 `Iter<Action>` 方法，返回 `*anyapi.Paginator[Item, Data]`。
+
+## 迭代条目
+
+```go
+iter := client.Appstore.IterReviews(ctx, anyapi.AppstoreReviewsInput{AppID: "310633997"})
+for {
+	item, ok, err := iter.Next(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		break
+	}
+	fmt.Println(item)
+}
+```
+
+`Next` 返回跨页的下一个扁平化条目，并在迭代完成时报告 `ok == false`。当当前页耗尽时，它会使用返回的游标获取下一页。
+
+## 收集所有条目
+
+```go
+items, err := client.Appstore.IterReviews(ctx, input, anyapi.WithMaxItems(100)).All(ctx)
+```
+
+`All` 会耗尽分页器并返回产出的每一个条目。`WithMaxItems` 在客户端限制所有页面累计产出的条目总数；它不会作为线上的 `max_items` 查询参数发送。
+
+## 遍历整页
+
+使用 `Pages()` 进行独立的整页遍历。每一页都带有自己的 `CostUSD`：
+
+```go
+pages := client.Appstore.IterReviews(ctx, input).Pages()
+for {
+	page, ok, err := pages.Next(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		break
+	}
+	fmt.Println(page.CostUSD, len(page.Output.Data.Items))
+}
+```
+
+`Pages()` 返回一个从第 1 页开始的新的 `*PageIterator[Data]`，因此它不会与条目分页器共享迭代状态。`PageIterator.Next` 为每一页返回 `*RunResult[Data]`。
+
+## 并发与幂等
+
+- `Paginator` **有意设计为不支持并发使用**。如需独立的整页遍历，请调用 `Pages()`。
+- 显式幂等键按页派生：`key-p1`、`key-p2`，依此类推。每个派生键都会经过校验，并保证在 255 字节的键长度限制之内。
+
+## 输入处理
+
+分页器会将输入编组为 JSON 对象，并为后续页面添加 `cursor` 字段。`WithMaxItems` 会从底层 SKU 调用的线上请求选项中移除；它只限制迭代器产出的条目数。无效选项会由 `Next` 或 `All` 以 `*anyapi.AnyAPIError` 返回。

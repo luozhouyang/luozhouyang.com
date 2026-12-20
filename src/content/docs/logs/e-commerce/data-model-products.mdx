@@ -1,0 +1,203 @@
+---
+title: "数据库设计：独立商店的商品模型"
+description: 为什么为 Amazon FBA 独立商店设计的商品表与通用电商 schema 截然不同——以及每一列背后的思考。
+sidebar:
+  order: 20
+---
+
+商品表是你最先设计、却最后才做对的东西。它看起来很简单——名称、价格、描述，搞定。但当你一边通过 Amazon FBA 销售、一边运营自己的店面时，这张“简单”的商品表就变成了两个世界之间的博弈。
+
+本文将带你梳理一个独立商店的商品模型设计：它的商品目录来自 Amazon Seller Central（SP-API），并通过自有网站销售。每一列的存在都有理由。每一处省略都是一个决策。
+
+## 核心矛盾：你并不拥有事实来源
+
+在传统电商系统中，商品表本身就是事实来源。你创建商品、编辑商品、删除商品。
+
+在我们的系统中，Amazon 才是事实来源。商品通过 SP-API 从 Seller Central 同步。店面是 Amazon 商品目录的一个读多写少的投影。这改变了一切：
+
+- 商品有 `amazon_asin`——回链到 Amazon 的外部标识符。
+- 商品有 `synced_at` 时间戳——因为数据会过期。
+- 商品有 `status` 字段——因为 Amazon 可能下架某个商品，我们需要在不删除它的情况下将其隐藏。
+- 商品表上没有 `price` 列——因为定价是另一个关注点，有它自己的生命周期。
+
+如果你要建的是手动录入商品的商店，下面一半内容可以忽略。这套设计针对的是“从市场平台同步”的模式。
+
+## Schema
+
+```sql
+CREATE TABLE products (
+  id TEXT PRIMARY KEY,
+  amazon_asin TEXT NOT NULL UNIQUE,
+  sku TEXT,
+  title TEXT NOT NULL,
+  description TEXT,
+  bullet_points TEXT,
+  category_id TEXT REFERENCES categories(id),
+  currency TEXT NOT NULL DEFAULT 'USD',
+  stock_quantity INTEGER NOT NULL DEFAULT 0,
+  fba_fulfillment_eligible INTEGER NOT NULL DEFAULT 0,
+  weight_grams INTEGER,
+  dimensions_json TEXT,
+  size_name TEXT,
+  color_name TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  slug TEXT NOT NULL UNIQUE,
+  meta_title TEXT,
+  meta_description TEXT,
+  synced_at INTEGER,
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+逐条看这些决策。
+
+## 身份标识：为什么用带前缀的 ID？
+
+```typescript
+id: text("id").primaryKey().$defaultFn(() => newId("prd")),
+```
+
+ID 形如 `prd_0192f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f67`。为什么不用自增整数？
+
+1. **不泄露信息。** `/products/42` 会让攻击者知道你大约有 42 件商品。`/products/prd_0192f3a4...` 则什么也不会透露。
+2. **在 URL 中安全。** UUID 是 URL 安全的。整数会招致枚举攻击。
+3. **对分布式友好。** 如果将来分片或复制，整数 ID 会冲突。UUID 不会。
+4. **前缀有助于调试。** 在日志里，`ord_abc` 明显是订单，`prd_def` 明显是商品。毫无歧义。
+
+`newId` 函数生成带前缀的 UUID v7（按时间有序）。按时间有序意味着 B-tree 索引保持顺序——插入时不会发生随机 I/O。
+
+## 与 Amazon 的关联：`amazon_asin`
+
+```typescript
+amazonAsin: text("amazon_asin").notNull().unique(),
+```
+
+这是通往外部世界的外键。它是 `NOT NULL`，因为我们店里的每件商品都源自 Amazon。它是 `UNIQUE`，因为一个 ASIN 精确对应一行商品记录。
+
+为什么不把 `amazon_asin` 当作主键？因为 ASIN 是 Amazon 的标识符，不是我们的。如果将来从其他市场平台采购商品，我们就得更换主键。而我们自己的 `id` 无论数据来自哪里都保持稳定。
+
+`sku` 字段可空，因为并非所有目录条目都有卖家定义的 SKU。有些只能通过 ASIN 识别。
+
+## 内容字段：本地存什么
+
+```typescript
+title: text("title").notNull(),
+description: text("description"),
+bulletPoints: text("bullet_points"),
+```
+
+为什么把标题和描述存在本地，而不是每次页面加载时从 Amazon 获取？
+
+1. **延迟。** 一次 D1 查询约 1ms。一次 SP-API 调用约 200-500ms。商品页是流量最高的页面。
+2. **可用性。** 如果 SP-API 宕机，你的商店仍能工作。
+3. **可定制。** 你可能想为了 SEO 修改标题，而不改动 Amazon 上的 listing。
+
+为什么 `bullet_points` 存成单个 TEXT 列而不是单独一张表？因为 Amazon 返回的是一个包含 5 个字符串的 JSON 数组。它们总是一起读取，从不会单独查询。单独建表只会增加 join，毫无收益。存为 JSON，读取时解析。
+
+## 为什么没有价格列？
+
+这点常让人意外。价格在哪？
+
+定价独立放在 `prices` 表中，拥有自己的生命周期：
+
+- 价格变动的频率高于商品元数据。
+- 价格可以排期（促销的开始/结束日期）。
+- 一个商品可以有多个价格点（常规、促销、会员）。
+- 价格历史对分析很重要。
+
+把价格混进商品表意味着每次调价都要更新商品行，使缓存失效并让更新日志膨胀。关注点分离让每张表的写入模式保持干净。
+
+## 库存：反规范化的计数器
+
+```typescript
+stockQuantity: integer("stock_quantity").notNull().default(0),
+```
+
+库存从 Amazon 的库存 API 同步。它是一份快照——总是略微过期。既然只是近似值，为什么还要存？
+
+因为店面需要在不每次加载商品页都调用 SP-API 的前提下显示“有货”/“缺货”。同步任务会定期（每 15 分钟）更新这个字段。它是缓存，不是事实来源。真正的库存检查发生在履约时。
+
+## FBA 资格：履约闸门
+
+```typescript
+fbaFulfillmentEligible: integer("fba_fulfillment_eligible", { mode: "boolean" })
+  .notNull().default(false),
+```
+
+不是所有商品都能由 Amazon 履约。有些是 FBM（由商家履约），有些是受限商品。这个标志控制结账流程：如果商品不具备 FBA 资格，我们就无法承诺 2 日达，履约逻辑也需要区别处理。
+
+为什么在商品上放一个布尔值，而不是结账时再查询？因为商品列表页需要显示运费预估。你不可能为合集页上的每张商品卡片都调用 SP-API。
+
+## 物理属性：重量与尺寸
+
+```typescript
+weightGrams: integer("weight_grams"),
+dimensionsJson: text("dimensions_json"),
+sizeName: text("size_name"),
+colorName: text("color_name"),
+```
+
+这些字段用于计算运费。运费费率取决于重量和尺寸。我们把它们存在本地，这样结账流程无需 API 调用即可计算运费。
+
+`dimensions_json` 存储 `{"length": 10, "width": 5, "height": 3, "unit": "inches"}`。为什么用 JSON 而不是三列？因为单位会变（英寸 vs 厘米），而且 Amazon 有时会提供额外字段。僵硬的 schema 每当 Amazon 新增一个尺寸属性就需要迁移。
+
+`size_name` 和 `color_name` 是变体标识符。我们没有完整的变体系统（尺码 × 颜色矩阵），因为我们的商品目录不需要。每个 ASIN 本身已经是一个特定的尺码+颜色组合。这些字段用于展示，不用于变体选择。
+
+## SEO：Slug 与 Meta
+
+```typescript
+slug: text("slug").notNull().unique(),
+metaTitle: text("meta_title"),
+metaDescription: text("meta_description"),
+```
+
+`slug` 是 URL 路径：`/products/stainless-steel-water-bottle-32oz`。它在同步时由标题生成，管理员可以编辑。
+
+`meta_title` 和 `meta_description` 可空，因为它们是可选的覆盖值。如果为 null，前端会回退到商品标题和截断后的描述。这避免了内容重复，同时允许在重要的地方做 SEO 定制。
+
+## 状态：软生命周期
+
+```typescript
+status: text("status").notNull().default("active"),
+```
+
+取值：`active`、`inactive`、`archived`。
+
+为什么不用布尔值 `is_active`？因为存在三种状态，而不是两种：
+
+- `active`：在店面可见，可购买。
+- `inactive`：从店面隐藏，但已有订单仍会引用它。
+- `archived`：仅管理员可见，保留用于历史记录。
+
+布尔值无法表达“隐藏但未删除”。而且我们从不删除商品——订单会永远引用它们。
+
+## 同步时间戳：过期信号
+
+```typescript
+syncedAt: integer("synced_at", { mode: "timestamp" }),
+```
+
+它告诉你该行最后一次从 SP-API 更新是什么时候。它有两个用途：
+
+1. **同步逻辑。** 同步任务可以查询“过去 24 小时未同步的商品”来找出过期数据。
+2. **管理员可见性。** 管理后台显示“3 小时前同步”，让运营者知道数据是新鲜的。
+
+它可空，因为手动创建的商品（管理员覆盖）从未同步过。
+
+## 这里没有的东西（以及原因）
+
+- **没有 `images` 列。** 图片存在单独的 `media` 表中，带有排序、alt 文本和 CDN URL。一个商品有多张图片。
+- **没有 `variants` 表。** 每个 ASIN 已经是一个特定变体。我们不销售可配置商品（在商品页选择尺码/颜色）。目录是扁平的。
+- **没有 `vendor`/`brand` 字段。** 我们只卖一个品牌。为一个值加一个品牌列只是噪音。
+- **没有 `tags` 表。** 分类已足够支撑我们的导航。在这个规模下，标签只会增加复杂度而没有面向用户的收益。
+
+## 思考框架
+
+设计模型时，对每一列问三个问题：
+
+1. **谁写入它？** 如果是同步任务，这一列就是缓存。如果是管理员，它可编辑。如果是顾客，它是输入。
+2. **谁读取它，频率如何？** 商品页会读取标题/描述数百万次。管理后台每天读几次 `synced_at`。针对热路径优化存储。
+3. **如果它是错的会怎样？** 标题错了只是外观 bug。`stock_quantity` 错了就是超卖。`amazon_asin` 错了就是履约灾难。关键程度决定你的校验严格度。
+
+商品表是你的商业模式变成数据的地方。做错了，建立在它之上的每个功能都会继承这个错误。

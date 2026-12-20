@@ -1,0 +1,182 @@
+---
+title: "数据库设计：购物车模型与访客结账"
+description: 为什么购物车同时需要 userId 和 sessionId，为什么购物车条目不存价格，以及如何在不用 cron 任务的情况下处理购物车过期。
+sidebar:
+  order: 22
+---
+
+购物车看起来微不足道。加商品、删商品、显示总价。但一旦你支持访客结账（无需登录），购物车就变成了一个身份问题。这个购物车属于谁？它存活多久？访客三天后回来会发生什么？
+
+本文带你梳理一个购物车模型的设计：它同时支持已登录用户和访客，能挺过浏览器重启，并在结账时干净地转换成订单。
+
+## 身份问题
+
+已登录用户的购物车很简单：`cart.user_id = session.user.id`。一个用户，一个购物车，永久存在。
+
+访客的购物车很难。他们没有用户 ID。他们有一个浏览器。浏览器有 cookie。cookie 可能被清除。用户可能换设备。
+
+我们的解决方案：购物车有两个身份列。
+
+```sql
+CREATE TABLE carts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id),
+  session_id TEXT,
+  expires_at INTEGER,
+  created_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+- `user_id` 用于已登录用户。它是永久的锚点。
+- `session_id` 用于访客。它是存在 HTTP-only cookie 中的随机令牌。
+- 两者都可空。但一个购物车至少拥有其中之一。
+
+## 为什么用两列而不是一列？
+
+你可以用一个 `owner_id` 字段，里面放用户 ID 或会话令牌。为什么不？
+
+因为查找模式不同：
+
+- 对已登录用户：`WHERE user_id = ?`——必须快速且带索引。用户期望每次页面加载都能看到购物车。
+- 对访客：`WHERE session_id = ?`——同样要快，但会话令牌是不透明且不可预测的。
+
+更重要的是，**合并**操作需要两者。当访客登录（或在结账时创建账户）时，你需要：
+
+1. 按 `session_id` 找到访客购物车。
+2. 按 `user_id` 找到（或创建）用户购物车。
+3. 将访客购物车中的条目合并到用户购物车。
+4. 删除访客购物车。
+
+如果两种身份放在一列里，不解析 ID 格式就无法区分“这是用户购物车”和“这是会话购物车”。两列让意图明确。
+
+## 购物车条目：不存价格，不留快照
+
+```sql
+CREATE TABLE cart_items (
+  id TEXT PRIMARY KEY,
+  cart_id TEXT NOT NULL REFERENCES carts(id),
+  product_id TEXT NOT NULL REFERENCES products(id),
+  quantity INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+注意缺了什么：没有 `unit_price_cents`。购物车条目只存商品引用和数量。
+
+为什么？因为购物车不是财务记录。它是一张购物清单。真正重要的价格是结账时的价格，而不是添加商品时的价格。
+
+想想看：顾客周一把一个 25 美元的商品加入购物车。周二你做了促销，价格降到 20 美元。周三他们结账。他们付多少？
+
+- 如果你存了加入时的价格：25 美元。顾客很生气——商品页显示 20 美元，却被收了 25 美元。
+- 如果你在结账时计算价格：20 美元。顾客满意。购物车反映当前现实。
+
+价格在结账时从 `prices` 表重新计算。购物车只是“哪些商品、各多少件”。
+
+## 为什么不为了展示而存价格？
+
+购物车页面会显示总价。如果不存价格，前端如何显示总价？
+
+购物车页面调用一个服务端函数，它：
+1. 加载购物车条目（商品 ID + 数量）
+2. 获取每个商品的当前价格
+3. 计算总价
+4. 返回带价格的完整购物车
+
+这相当于每次页面加载多一次查询。在独立商店的规模下，这没问题。另一种方案（存价格并在价格变动时失效）会为一次并不频繁的读取增加写入复杂度。
+
+## 过期：惰性清理
+
+```typescript
+expiresAt: integer("expires_at", { mode: "timestamp" }),
+```
+
+访客购物车会过期。已登录用户的购物车不会（它们绑定到永久身份）。
+
+但我们不运行 cron 任务来删除过期购物车。为什么？因为没必要。过期检查发生在读取时：
+
+```typescript
+async function getCart(db, sessionId) {
+  const [cart] = await db.select().from(carts)
+    .where(and(
+      eq(carts.sessionId, sessionId),
+      gt(carts.expiresAt, new Date())  // not expired
+    ))
+    .limit(1);
+  return cart ?? null;
+}
+```
+
+如果购物车已过期，查询什么都不返回。访客得到一个新的空购物车。过期的行会无害地留在数据库里，直到下一次迁移或手动清理。
+
+为什么不在读取时删除？因为删除是写入，而在读路径上写入会增加延迟和复杂度。一条过期行约 100 字节。一百万条过期行约 100MB。在独立商店规模下，这不算问题。如果让你不舒服，每季度清理一次即可。
+
+## 合并：访客变成用户
+
+最复杂的购物车操作发生在结账时，访客提供邮箱的那一刻：
+
+```typescript
+async function mergeGuestCart(db, sessionId, userId) {
+  const guestCart = await getCartBySession(db, sessionId);
+  if (!guestCart) return;
+
+  let userCart = await getCartByUser(db, userId);
+
+  if (!userCart) {
+    // Promote: just reassign the guest cart to the user
+    await db.update(carts)
+      .set({ userId, sessionId: null, expiresAt: null })
+      .where(eq(carts.id, guestCart.id));
+    return;
+  }
+
+  // Merge: add guest items to user cart, handle duplicates
+  const guestItems = await getCartItems(db, guestCart.id);
+  for (const item of guestItems) {
+    const existing = await findCartItem(db, userCart.id, item.productId);
+    if (existing) {
+      // Sum quantities
+      await db.update(cartItems)
+        .set({ quantity: existing.quantity + item.quantity })
+        .where(eq(cartItems.id, existing.id));
+    } else {
+      await db.insert(cartItems).values({
+        cartId: userCart.id,
+        productId: item.productId,
+        quantity: item.quantity,
+      });
+    }
+  }
+
+  // Delete guest cart
+  await db.delete(cartItems).where(eq(cartItems.cartId, guestCart.id));
+  await db.delete(carts).where(eq(carts.id, guestCart.id));
+}
+```
+
+“提升”路径（不存在已有用户购物车）是常见情况。“合并”路径（用户因上一次会话而已有购物车）处理这样的边界情况：某人以访客身份浏览，然后登录，而他在之前的已登录会话中已有商品。
+
+## 每个用户一个购物车
+
+Schema 允许每个用户有多个购物车（`user_id` 上没有 UNIQUE 约束）。应该这样吗？
+
+实践中，我们在应用层强制每个用户只有一个活跃购物车。`getCartByUser` 函数返回最近的购物车。由于竞态条件（两个标签页同时创建购物车），可能临时存在多个购物车，但应用始终操作最新的那个。
+
+为什么不加 UNIQUE 约束？因为合并操作会临时产生用户拥有两个购物车的状态（被提升的访客购物车和已有的用户购物车）。UNIQUE 约束会让合并事务无法进行。应用层不变量已经足够。
+
+## 购物车到订单的边界
+
+购物车的生命周期在结账时终结。当支付确认后：
+
+1. `checkout_sessions` 行（在调用网关之前创建）保存着 `cart_id`。
+2. webhook 处理器从 `cart_id` 读取购物车条目。
+3. 由购物车条目创建订单条目。
+4. 删除购物车及其条目。
+
+购物车是短暂的。它的存在是为了衔接“浏览”和“购买”。一旦订单存在，购物车就完成了使命。删除它（而不是标记为“已转换”）能让表保持小，查询保持快。
+
+## 这个模型不做什么
+
+- **不保存稍后购买。** 那是另一个语义不同的清单（不过期、无数量紧迫性）。
+- **不共享购物车。** 一个人，一个购物车。共享会增加权限复杂度，在这个规模下毫无收入回报。
+- **不预留库存。** 加入购物车不会占用库存。库存在履约时检查。在加入购物车时预留库存，会在购物车被放弃时产生孤立预留。
+- **不覆盖价格。** 购物车不能携带自定义价格。折扣通过折扣码系统在结账时应用，而不是通过修改购物车条目的价格。

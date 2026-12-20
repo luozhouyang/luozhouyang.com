@@ -1,0 +1,73 @@
+---
+title: Fleet
+description: 一个自托管的控制平面，用于在你自己拥有的机器上运行编码智能体。
+sidebar:
+  label: 简介
+  order: 0
+---
+
+**Fleet** 是一个自托管的控制平面，用于在你自己拥有的机器上运行编码智能体。它提供一个统一的浏览器 UI，用于启动智能体会话、浏览代码、审查 Git 变更以及批准工具权限——而智能体、仓库和凭据始终留在你的硬件上。
+
+Fleet 面向那些希望获得托管式编码智能体的便利、又不愿将文件系统或 shell 交给第三方的开发者。一个小型守护进程运行在每台机器上，掌管本地工作区和智能体进程，并向 admin 发起出站连接。admin 负责路由请求，从不直接读取你的文件。
+
+<CardGrid>
+  <Card title="你的机器，你的代码" icon="ph:hard-drives">
+    智能体在拥有仓库的主机上执行。admin 只存储元数据并路由请求，不存储源代码。
+  </Card>
+  <Card title="仅出站的守护进程" icon="ph:arrows-left-right">
+    每台机器通过一个 WebSocket 拨号连接 admin。开发者机器上无需入站端口、端口转发或公共监听器。
+  </Card>
+  <Card title="一个协议，多种智能体" icon="ph:plugs-connected">
+    Claude Code、Codex、OpenCode 和通用 PTY 会话共享同一套会话、事件、工具和权限模型。
+  </Card>
+  <Card title="设计上感知权限" icon="ph:shield-check">
+    工具审批、Git 写入门控、组织范围隔离和审计追踪都是核心流程的一部分，而非附加功能。
+  </Card>
+</CardGrid>
+
+## 整体架构
+
+<pre class="mermaid">{`
+flowchart LR
+  B["Browser SPA"] -->|"HTTPS + bearer token"| A["fleet-admin"]
+  C["fleet CLI"] -->|"HTTPS + bearer token"| A
+  A -->|"reverse WSS /ws/machine"| D["fleet-daemon"]
+  D --> W["Workspaces"]
+  D --> P["Agent providers"]
+  D --> G["Git repositories"]
+  D --> F["Local filesystem"]
+`}</pre>
+
+| 组件 | 职责 |
+| --- | --- |
+| `fleet-admin` | 提供 Web UI 和 REST API，认证用户、授权请求、持久保存元数据，并将 RPC 路由到已连接的机器。 |
+| `fleet-daemon` | 运行在拥有代码的机器上。它注册工作区、读取文件、运行 Git、启动智能体，并将事件流式传回 admin。 |
+| Web UI | 机器仪表盘、工作区浏览器、Monaco 查看器与差异视图、Git 面板以及流式智能体会话。 |
+| `fleet` CLI | 引导、服务生命周期管理、admin REST API、本地守护进程辅助工具以及受引导的远程访问。 |
+
+守护进程向 admin 打开一个单一的出站 WebSocket 并保持连接。首次连接时使用短生命周期的配对码进行认证，之后的每次连接则使用每台机器独立的令牌加上 Ed25519 挑战-应答机制。admin 通过同一个套接字向下发送请求，并从该套接字接收事件、心跳和持久事件游标。
+
+## 你可以做什么
+
+| 能力 | 你将获得 |
+| --- | --- |
+| 智能体会话 | 为每个工作区创建多个会话，流式传输消息和工具调用，批准或拒绝权限，中断、恢复，以及关闭或删除会话。 |
+| 会话恢复 | 守护进程拥有转录记录。重启后，活动会话会恢复为只读的 `interrupted` 记录，其中的轮次、消息和工具调用保持完整。 |
+| 提供程序 | 用于确定性测试的 `mock`、Claude Code CLI、Codex app-server、OpenCode serve，以及通用 PTY 适配器。不可用的提供程序会报告原因。 |
+| 工作区 | 注册仓库或目录，浏览惰性加载的目录树，搜索，带 ETag 缓存读取文件，并响应文件变更。 |
+| Git | 状态、分支、日志、摘要、统一差异、未跟踪文件、暂存与取消暂存、提交以及检出。写入操作受独立令牌和审计日志保护。 |
+| 访问控制 | Bearer 令牌、`admin` / `member` / `viewer` 角色、按组织隔离的资源、机器密钥固定、密钥轮换以及永久吊销机器。 |
+| 远程访问 | 在 Cloudflare Tunnel 和 Access 后面运行 admin，或将其私密地保留在 Tailscale tailnet 中。 |
+
+## 当前范围
+
+受支持的发行版是**单机版本**：一个 `fleet-admin` 管理一个 `fleet-daemon`，该守护进程可以承载多个工作区和会话。多机 Fleet、多实例 admin 和多租户运营属于基础工作和路线图项目，不在当前的支持承诺范围内。
+
+完整分解请参阅[状态与路线图](/fleet/project/status/)。
+
+## 后续步骤
+
+- 在 Linux、macOS 或 WSL2 上[安装 Fleet](/fleet/getting-started/installation/)。
+- 按照[快速开始](/fleet/getting-started/quick-start/)在同一台主机上运行 admin 和守护进程。
+- 阅读[工作原理](/fleet/how-it-works/)以了解完整的架构和数据流。
+- 在[参考](/fleet/reference/)中查找确切的命令和字段。

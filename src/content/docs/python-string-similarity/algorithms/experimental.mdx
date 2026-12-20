@@ -1,0 +1,122 @@
+---
+title: 实验性算法
+description: SIFT4 字符串距离、其 maxoffset 参数、分词器以及 SIFT4Options API。
+sidebar:
+  order: 7
+---
+
+本库将 SIFT4 列在**实验性**（Experimental）类别下。它是通过实验性测试开发出来的，没有理论基础，因此应将其得分视为启发式的，并用自己的数据进行验证，尤其是在自定义分词时。
+
+## SIFT4
+
+SIFT4 是一种通用字符串距离，灵感来自 Jaro-Winkler 和最长公共子序列。它考虑字符替换、匹配字符之间的距离以及换位。值越小表示字符串越相似；使用默认字符分词器和选项时，相同的字符串返回 `0`。
+
+`SIFT4().distance(s1, s2, maxoffset=5, options=None)` 返回整数值距离。`maxoffset` 控制算法向前搜索匹配 token 的距离。默认值为 `5`；更大的值让它能够跨越更大的位移或编辑。下面的第二个示例使用 `maxoffset=10`。
+
+```python
+from strsimpy import SIFT4
+
+s = SIFT4()
+
+print(s.distance("This is the first string", "And this is another string"))
+
+a = "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
+b = "Amet Lorm ispum dolor sit amet, consetetur adixxxpiscing elit."
+print(s.distance(a, b, maxoffset=10))
+```
+
+将输出：
+
+```
+11
+12
+```
+
+## 选项
+
+`options` 接受一个字典。`SIFT4Options` 验证相同的字典结构，并以静态方法的形式暴露内置的分词器和求值器。请将字典而不是 `SIFT4Options` 实例传给 `distance()`；绑定会以 `ValueError` 拒绝非字典值。如果你已经构建了实例，其 `.options` 属性会返回一个 `distance()` 可接受的字典。
+
+| 键 | 值 | 命名预设 |
+| --- | --- | --- |
+| `maxdistance` | `int`；`0`（默认）禁用截断 | 无 |
+| `tokenizer` | 接受字符串并返回 token 可迭代对象的可调用对象 | `"ngram"`、`"wordsplit"`、`"characterfrequency"` |
+| `tokenmatcher` | 可调用对象 `(token1, token2) -> bool` | `"sift4tokenmatcher"` |
+| `matchingevaluator` | 可调用对象 `(token1, token2) -> float` | `"sift4matchingevaluator"` |
+| `locallengthevaluator` | 接受长度的可调用对象 | `"rewardlengthevaluator"`、`"rewardlengthevaluator2"` |
+| `transpositioncostevaluator` | 可调用对象 `(c1, c2) -> float` | `"longertranspositionsaremorecostly"` |
+| `transpositionsevaluator` | 可调用对象 `(lcss, transpositions) -> float` | 无；仅支持可调用对象 |
+
+非零的 `maxdistance` 会让算法在运行距离达到该值时停止扫描。例如：
+
+```python
+from strsimpy import SIFT4
+
+print(SIFT4().distance("abcdef", "uvwxyz", options={"maxdistance": 2}))
+```
+
+将输出：
+
+```
+2
+```
+
+未知键、非整数 `maxdistance`、非字典的 `options` 值以及未知的预设名称都会引发 `ValueError`。
+
+### 命名分词器
+
+- `"ngram"` 通过 `SIFT4Options.ngramtokenizer` 将字符串拆分为重叠的字符 n-gram，默认 `n` 为 `2`。
+- `"wordsplit"` 通过 `SIFT4Options.wordsplittokenizer` 按 Unicode 空白拆分。
+- `"characterfrequency"` 通过 `SIFT4Options.characterfrequencytokenizer` 为 ASCII 字母 `a` 到 `z` 构建一个包含 26 个元素、不区分大小写的计数向量。
+
+```python
+from functools import partial
+
+from strsimpy import SIFT4, SIFT4Options
+
+print(SIFT4Options.ngramtokenizer("abcd"))
+print(SIFT4Options.ngramtokenizer("abcdef", 3))
+print(SIFT4Options.wordsplittokenizer("  hello\tworld\n"))
+print(SIFT4().distance("abcd", "abXY", options={"tokenizer": "ngram"}))
+
+tokenizer = partial(SIFT4Options.ngramtokenizer, n=3)
+print(SIFT4().distance("abcdef", "abcXYZ", options={"tokenizer": tokenizer}))
+```
+
+将输出：
+
+```
+['ab', 'bc', 'cd']
+['abc', 'bcd', 'cde', 'def']
+['hello', 'world']
+2
+3
+```
+
+命名预设 `"ngram"` 使用二元组。要选择其他 n-gram 大小，可按上面所示使用 `functools.partial` 包装 `SIFT4Options.ngramtokenizer`；分词器会将字符串作为其第一个参数调用。
+
+## SIFT4Options API
+
+`SIFT4Options(options=None)` 验证字典或加载默认值。解析后的设置可作为属性使用：`maxdistance`、`tokenizer`、`tokenmatcher`、`matchingevaluator`、`locallengthevaluator`、`transpositioncostevaluator` 和 `transpositionsevaluator`。因为 `distance()` 直接接受字典，构造实例是可选的；当你构建自定义配置时，它的静态方法会很方便。
+
+| 方法 | 用途 |
+| --- | --- |
+| `SIFT4Options.ngramtokenizer(s, n=2)` | 重叠的字符 n-gram。 |
+| `SIFT4Options.wordsplittokenizer(s)` | 以空白分隔的 token。 |
+| `SIFT4Options.characterfrequencytokenizer(s)` | 26 个不区分大小写的 ASCII 字母计数。 |
+| `SIFT4Options.sift4tokenmatcher(token1, token2)` | 基于 SIFT4 相似度的布尔 token 匹配器。 |
+| `SIFT4Options.sift4matchingevaluator(token1, token2)` | 由 SIFT4 距离推导出的浮点 token 相似度。 |
+| `SIFT4Options.rewardlengthevaluator(length)` | 对局部匹配长度的奖励。 |
+| `SIFT4Options.rewardlengthevaluator2(length)` | 替代的局部长度奖励。 |
+| `SIFT4Options.longertranspositionsaremorecostly(c1, c2)` | 随距离增长的换位代价。 |
+
+默认分词器将每个 Unicode 码点视为一个 token，因此默认距离基于字符。
+
+## 实验性状态
+
+SIFT4 不是归一化度量。它的结果是原始距离，其尺度取决于分词、`maxoffset` 以及你选择的求值器。本库的 README 将其归入实验性算法，因为它是通过实验调优得到的，而不是从理论模型推导出来的。需要可解释的得分时，请优先选择归一化且充分理解的度量；在生产环境使用 SIFT4 时，请在代表性输入上对其进行基准测试。
+
+## 相关
+
+- [序列对齐](/python-string-similarity/algorithms/alignment/)提供用于比较两个序列的原始对齐得分。
+- [归一化压缩距离](/python-string-similarity/algorithms/compression/)是一种基于压缩器的距离。
+- [文档首页](/python-string-similarity/)

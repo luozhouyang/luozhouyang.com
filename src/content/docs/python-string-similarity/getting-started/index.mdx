@@ -1,0 +1,36 @@
+---
+title: 入门
+description: 安装 strsimpy、运行第一次比较，或直接使用 Rust 核心。
+sidebar:
+  group:
+    label: 入门
+  order: 1
+---
+
+选择与你计划使用该库的方式相匹配的路径。
+
+<CardGrid>
+  <Card title="安装" icon="ph:download-simple" href="/python-string-similarity/getting-started/installation/">
+    安装预构建的 wheel，或从源码构建 Rust 扩展。
+  </Card>
+  <Card title="快速开始" icon="ph:rocket-launch" href="/python-string-similarity/getting-started/quickstart/">
+    运行五个有代表性的比较，并获得精确、可复现的输出。
+  </Card>
+  <Card title="Rust 核心" icon="ph:gear-six" href="/python-string-similarity/getting-started/rust/">
+    将 <code>strsimpy-core</code> 添加到 Rust 项目并直接调用算法。
+  </Card>
+</CardGrid>
+
+<Aside type="tip" title="只想试一试？">
+如果你已经安装了 Python 3.10-3.13，那么 `pip install -U strsimpy` 就是快速开始所需的唯一前提。
+</Aside>
+
+## 你需要什么
+
+| 目标 | 要求 |
+| --- | --- |
+| 使用 Python 包 | Python 3.10-3.13 和 `pip` |
+| 从源码构建 Python 扩展 | Python 3.10-3.13、Rust 1.85+、C 编译器和 `maturin` |
+| 仅使用 Rust 核心 | Rust 1.85+ |
+
+[安装指南](/python-string-similarity/getting-started/installation/)涵盖了 wheel 平台、可编辑安装和验证。安装好包后，请继续阅读[快速开始](/python-string-similarity/getting-started/quickstart/)或 [Rust 核心指南](/python-string-similarity/getting-started/rust/)。

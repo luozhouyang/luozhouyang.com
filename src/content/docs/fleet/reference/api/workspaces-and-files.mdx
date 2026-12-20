@@ -1,0 +1,272 @@
+---
+title: 工作区和文件
+description: Fleet admin API 的工作区注册表、目录树、文件读取和搜索端点。
+sidebar:
+  order: 1
+---
+
+工作区将机器上的目录映射到 Fleet 中。这些端点注册和移除工作区、浏览其目录树、读取文件并搜索内容。所有路径都相对于 admin 源站，并以 `/api/v1` 开头。
+
+## 认证与授权
+
+调用使用 `Authorization: Bearer <token>`，其中令牌为 `fla_` admin 令牌或 `flu_` 用户令牌。工作区从其机器继承所属组织，因此访问需要拥有该机器的访问权限。跨组织查找返回 `404`。
+
+`admin` 和 `member` 可以注册和删除工作区。`viewer` 为只读：认证中间件会在处理程序运行前以 `403` 拒绝非安全方法。组织中的每个角色都可以读取目录树、文件和搜索结果。
+
+每个代理操作都需要实时机器套接字。如果机器离线，请求返回 `503`，其 `code: "machine_offline"`。无法解析的守护进程响应返回 `502`，其 `code: "protocol_error"`。
+
+## 端点
+
+| 方法 | 路径 | 用途 | 认证 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/workspaces?machine_id=` | 列出工作区，可选按一台机器过滤 | 任何拥有机器访问权限的角色 |
+| POST | `/api/v1/workspaces` | 在机器上注册一个目录 | `member` 或 `admin` |
+| GET | `/api/v1/workspaces/{id}` | 获取一个工作区 | 任何拥有机器访问权限的角色 |
+| DELETE | `/api/v1/workspaces/{id}` | 移除一个工作区 | `member` 或 `admin` |
+| GET | `/api/v1/workspaces/{id}/tree` | 列出工作区中的一个目录 | 任何拥有机器访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/files` | 读取文件，支持 ETag | 任何拥有机器访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/files/raw` | 下载文件，支持 HTTP range | 任何拥有机器访问权限的角色 |
+| GET | `/api/v1/workspaces/{id}/search` | 搜索文件内容 | 任何拥有机器访问权限的角色 |
+
+## 列出工作区
+
+`GET /api/v1/workspaces` 返回 `200` 和一个 `Workspace` 对象数组。没有过滤器时，结果会缩小到调用方可见的机器。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `machine_id` | string | 否 | 将结果限制到一台机器 |
+
+如果提供了 `machine_id` 且调用方无法访问该机器，端点会在列出任何内容之前返回 `404`。
+
+工作区对象包含：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `id` | string | 稳定的工作区 id |
+| `machine_id` | string | 所属机器 |
+| `project_id` | string，可选 | 可选的项目分组 |
+| `name` | string | 显示名称 |
+| `root_path` | string | 机器上的绝对目录路径 |
+| `is_git_repository` | boolean | 根目录是否为 Git 仓库 |
+| `created_at`, `updated_at` | timestamp | 注册表时间戳 |
+
+```bash
+curl -sS "$FLEET_URL/api/v1/workspaces?machine_id=m_abc" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+## 注册工作区
+
+`POST /api/v1/workspaces` 要求所属守护进程注册一个现有目录，持久化结果，并返回 `200` 和新的 `Workspace`。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `machine_id` | string | 是 | 拥有该目录的已连接机器 |
+| `root_path` | string | 是 | 现有目录的绝对路径 |
+| `name` | string | 否 | 显示名称；守护进程会选择默认值 |
+| `project_id` | string | 否 | 可选的项目分组 |
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 工作区已注册 |
+| `400` | `machine_id` 或 `root_path` 为空 |
+| `404` | 调用方无法访问该机器 |
+| `503` | 机器没有实时套接字 |
+| `502` | 守护进程返回了不可用的工作区负载 |
+
+```bash
+curl -sS -X POST "$FLEET_URL/api/v1/workspaces" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"machine_id":"m_abc","root_path":"/srv/app","name":"app"}'
+```
+
+## 获取一个工作区
+
+`GET /api/v1/workspaces/{id}` 返回 `200` 和一个工作区。未知工作区或属于另一组织的工作区返回 `404`。
+
+## 删除工作区
+
+`DELETE /api/v1/workspaces/{id}` 在守护进程上注销该目录，删除本地记录，并返回 `204`，没有响应体。
+
+| 状态 | 何时 |
+| --- | --- |
+| `204` | 工作区已移除 |
+| `404` | 工作区未知或超出范围 |
+| `409` | 至少有一个活动会话仍在使用该工作区 |
+| `503` | 机器离线 |
+
+活动会话检查在联系守护进程之前运行。因此，带有活动会话的工作区即使在机器离线时也会返回 `409`。
+
+<Aside type="caution" title="删除工作区前先关闭会话">
+  否则，正在运行的智能体会继续写入一个已不再注册的目录。
+  被中断的会话不会阻止删除，因为没有任何实时提供程序进程拥有它们。
+  如果你想保留该工作区，请先关闭或完成它们。
+</Aside>
+
+## 列出目录
+
+`GET /api/v1/workspaces/{id}/tree` 代理 `workspace.tree.list`，并返回 `200` 和一个 `DirectoryListing`。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `path` | string | 否 | 相对于工作区的目录；默认为根目录 |
+| `cursor` | string | 否 | 来自 `next_cursor` 的不透明游标 |
+| `limit` | integer | 否 | 返回的最大条目数 |
+| `show_ignored` | boolean | 否 | 包含被忽略规则隐藏的条目 |
+
+响应：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `path` | string | 已列出的目录 |
+| `entries` | array | 条目，包含 `path`、`name`、`entry_type`，可选的 `size`、`modified_at`、`git_status` 和 `ignored` |
+| `next_cursor` | string，可选 | 作为 `cursor` 传回以获取下一页 |
+
+`entry_type` 为 `file`、`directory` 或 `symlink`。当机器离线时端点返回 `503`，当工作区未知或超出范围时返回 `404`。
+
+## 读取文件
+
+`GET /api/v1/workspaces/{id}/files` 代理 `workspace.file.read`，并返回 `200`、一个 `FileContent` 响应体以及一个 `ETag` 响应头。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `path` | string | 是 | 相对于工作区的文件路径 |
+| `etag` | string | 否 | 之前观察到的 ETag |
+| `max_bytes` | integer | 否 | 返回的最大字节数 |
+
+你可以通过 `?etag=` 或 `If-None-Match` 头发送 ETag；两者同时存在时，查询参数优先。admin 在转发前会规范化弱标记和引号。当内容未变化时，端点返回 `304`，附带 `ETag` 头且没有响应体。
+
+`FileContent` 字段：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `path` | string | 相对于工作区的路径 |
+| `content` | string | 文件文本，按 `encoding` 编码 |
+| `encoding` | string | 内容编码，通常为 `utf-8` |
+| `size` | integer | 完整文件大小（字节） |
+| `etag` | string | 内容 ETag |
+| `truncated` | boolean | 当 `max_bytes` 截短内容时为 true |
+| `is_binary` | boolean | 二进制文件为 true |
+| `language` | string，可选 | 检测到的语言提示 |
+| `modified_at` | timestamp，可选 | 最后修改时间 |
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 已返回内容 |
+| `304` | 条件请求与当前 ETag 匹配 |
+| `400` | `path` 缺失或为空 |
+| `404` | 工作区未知或超出范围 |
+| `503` | 机器离线 |
+
+```bash
+curl -sS "$FLEET_URL/api/v1/workspaces/ws_abc/files?path=src/main.rs" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H 'If-None-Match: "etag-value"'
+```
+
+<Aside type="note" title="条件读取会重试一次">
+  如果请求没有 ETag 而守护进程仍报告 "not modified"，admin 会在无条件的情况下
+  重试读取，因此无条件调用方总能收到内容。只有在提供 ETag 时你才会看到 `304`。
+</Aside>
+
+## 下载或按范围读取文件
+
+`GET /api/v1/workspaces/{id}/files/raw` 返回文件字节，而不是 JSON `FileContent` 封装。它面向下载、大型预览和分页读取文件的客户端；上面的 JSON 端点仍然是编辑器及其 ETag 缓存所使用的路径。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `path` | string | 是 | 相对于工作区的文件路径 |
+| `download` | boolean | 否 | 添加带文件名的 `Content-Disposition: attachment` |
+
+请求头：
+
+| 头 | 描述 |
+| --- | --- |
+| `Range` | 单个字节范围：`bytes=start-end`、`bytes=start-` 或 `bytes=-suffix`。多范围请求以 `400` 拒绝。 |
+| `If-None-Match` | 之前观察到的原始 ETag。匹配的完整请求返回 `304`。 |
+
+响应行为：
+
+- 完整读取返回 `200`、`Accept-Ranges: bytes`、`Content-Length`、`ETag` 以及分块响应体。文本文件使用 `text/plain; charset=utf-8`；二进制文件使用 `application/octet-stream`。
+- 可满足的范围返回 `206`，附带 `Content-Range: bytes start-end/size`。不可满足的范围返回 `416`，附带 `Content-Range: bytes */size`。
+- 原始 ETag 是由文件大小和修改时间推导出的**弱**验证器。它适合用于 `If-None-Match`；不要将其视为内容哈希。范围请求总是被提供；不支持 `If-Range`。
+- admin 通过 64 KiB 的 `workspace.file.range` 调用从守护进程拉取响应体。每次调用受 `workspace.max_file_bytes` 限制，但总下载量不受限制：大文件会逐块流式传输。由于只有在上一块写入后才请求下一块，HTTP 背压就是流量控制。客户端断开连接会停止后续的守护进程读取。
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 完整文件已流式传输 |
+| `206` | 请求的字节范围已流式传输 |
+| `304` | `If-None-Match` 匹配原始 ETag |
+| `400` | `path` 缺失或为空，或 `Range` 头格式错误或为多范围 |
+| `404` | 工作区或文件未知，或路径逃逸出工作区 |
+| `416` | 范围起始位置超出文件末尾 |
+| `503` | 机器离线 |
+
+```bash
+# First 64 KiB
+curl -sS "$FLEET_URL/api/v1/workspaces/ws_abc/files/raw?path=dist/app.bin" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H 'Range: bytes=0-65535'
+
+# Save the whole file
+curl -sS -o app.bin \
+  "$FLEET_URL/api/v1/workspaces/ws_abc/files/raw?path=dist/app.bin&download=true" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+<Aside type="note" title="为什么不使用 WebSocket 流">
+  文件内容是请求/响应数据，因此它使用 HTTP 范围和带界的守护进程读取，而不是机器流。
+  `StreamFrame` 保留给真正由服务器推送的数据，例如终端输出。
+</Aside>
+
+## 搜索文件
+
+`GET /api/v1/workspaces/{id}/search` 代理 `workspace.file.search`，并返回 `200` 和一个 `SearchResponse`。
+
+查询参数：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `q` | string | 是 | 搜索文本；不得为空 |
+| `path` | string | 否 | 将搜索限制到子目录或文件 |
+| `max_results` | integer | 否 | 返回的最大匹配数 |
+| `case_sensitive` | boolean | 否 | 严格匹配大小写 |
+
+响应：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `matches` | array | 匹配项，包含 `path`、`line_number`、`line` 和可选的 `column` |
+| `truncated` | boolean | 存在的匹配数多于已返回数量时为 true |
+
+缺少或为空的 `q` 返回 `400`，其 `code: "invalid_request"`。离线机器返回 `503`。
+
+```bash
+curl -sS "$FLEET_URL/api/v1/workspaces/ws_abc/search?q=TODO&path=src" \
+  -H "Authorization: Bearer $FLEET_TOKEN"
+```
+
+<Aside type="caution" title="503 表示工作从未到达机器">
+  目录树、文件、搜索、注册和删除操作通过实时机器套接字转发。当机器离线时，不会发生
+  任何文件系统工作，admin 也不会将请求排队稍后重试。请在重连后重试。
+</Aside>
+
+## 相关链接
+
+- [REST API 概览](/fleet/reference/api/)
+- [机器](/fleet/reference/api/machines/)
+- [Git](/fleet/reference/api/git/)
+- [工作区指南](/fleet/guides/workspaces/)
+- [工作原理](/fleet/how-it-works/)
+- [错误](/fleet/reference/errors/)

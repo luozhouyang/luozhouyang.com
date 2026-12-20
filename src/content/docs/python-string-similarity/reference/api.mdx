@@ -1,0 +1,202 @@
+---
+title: API 参考
+description: strsimpy 0.5.0 的公开类、模块、构造函数、方法、返回类型、ABC 注册和 pickle。
+sidebar:
+  order: 2
+---
+
+本页是 `strsimpy` 0.5.0 的完整公开 API 索引。所有名称都可以从包根路径获得，按模块导入也会返回相同的对象。
+
+## 约定
+
+- `s0` 和 `s1` 是 Python `str` 值。长度和索引基于 Unicode 码点，与 `len(str)` 和索引一致。
+- **距离**对于相同字符串为 `0`，并随字符串差异增大而增长。**相似度**对于相同字符串为 `1`。对齐**分数**是原始值，可能为负。
+- 方法签名显示默认值。`Cosine(k)` 和 `Jaccard(k)` 必须提供 `k`；其他 shingle 度量默认为 `k=3`。
+- 返回类型是 Python 类型。整数距离的特殊行为在[返回类型](#return-types)中说明。
+
+## 基类与辅助函数
+
+| 类或辅助函数 | 模块 | 签名 | 方法与返回 |
+| --- | --- | --- | --- |
+| `StringDistance` | `strsimpy.string_distance` | 抽象基类 | `distance(s0, s1)` 抛出 `NotImplementedError` |
+| `NormalizedStringDistance` | `strsimpy.string_distance` | `StringDistance` 的子类 | `distance(s0, s1)` 抛出 `NotImplementedError` |
+| `MetricStringDistance` | `strsimpy.string_distance` | `StringDistance` 的子类 | `distance(s0, s1)` 抛出 `NotImplementedError` |
+| `StringSimilarity` | `strsimpy.string_similarity` | 抽象基类 | `similarity(s0, s1)` 抛出 `NotImplementedError` |
+| `NormalizedStringSimilarity` | `strsimpy.string_similarity` | `StringSimilarity` 的子类 | `similarity(s0, s1)` 抛出 `NotImplementedError` |
+| `ShingleBased` | `strsimpy.shingle_based` | `ShingleBased(k=3)` | `get_k() -> int`；`get_profile(string) -> dict[str, int]` |
+| `shingle_profile` | `strsimpy._strsimpy` | `shingle_profile(string, k)` | `dict[str, int]` |
+
+<Aside type="note" title="虚拟注册">
+原生计算器并不是这些 ABC 的 Python 子类。它们被注册为虚拟子类，因此 `isinstance(Levenshtein(), StringDistance)` 和 `issubclass(...)` 的行为与纯 Python 版本中一样。距离和相似度基类可以实例化，但其方法会抛出 `NotImplementedError`。
+
+`ShingleBased` 可以直接使用：`ShingleBased(2).get_profile("abc")` 返回 `{'ab': 1, 'bc': 1}`，与 `shingle_profile("abc", 2)` 的结果相同。
+</Aside>
+
+## 编辑与序列度量
+
+| 类 | 模块 | 构造函数 | 方法与返回 | 说明 |
+| --- | --- | --- | --- | --- |
+| `Levenshtein` | `strsimpy.levenshtein` | `Levenshtein()` | `distance(s0, s1) -> int`；相等时为浮点数 `0.0` | 度量距离。两行滚动行。 |
+| `NormalizedLevenshtein` | `strsimpy.normalized_levenshtein` | `NormalizedLevenshtein()` | `distance(s0, s1) -> float`；`similarity(s0, s1) -> float` | 距离为原始距离除以较长长度；相似度为其补数。`levenshtein` 属性暴露一个 `Levenshtein` 实例。 |
+| `WeightedLevenshtein` | `strsimpy.weighted_levenshtein` | `WeightedLevenshtein(substitution_cost_fn=None, insertion_cost_fn=None, deletion_cost_fn=None)` | `distance(s0, s1) -> float` | 插入和删除可调用对象接收一个字符；替换可调用对象接收两个。未提供的可调用对象使用单位成本。三个属性可读写。 |
+| `Damerau` | `strsimpy.damerau` | `Damerau()` | `distance(s0, s1) -> int`；相等时为浮点数 `0.0` | 支持相邻换位的无限制 Damerau-Levenshtein；度量。 |
+| `OptimalStringAlignment` | `strsimpy.optimal_string_alignment` | `OptimalStringAlignment()` | `distance(s0, s1) -> int`；相等时为浮点数 `0.0`；`alignment(s0, s1) -> list[tuple[str, str, str]]` | 受限编辑距离。对齐操作为 `insert`、`delete`、`substitute` 和 `transpose`。不是度量。 |
+| `JaroWinkler` | `strsimpy.jaro_winkler` | `JaroWinkler(threshold=0.7)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_threshold() -> float`；静态 `matches(s0, s1) -> list[int]` | `matches()` 返回 `[matches, transpositions, prefix, max_len]`。属性：`threshold`、`three` (3)、`jw_coef` (0.1)。 |
+| `StrCmp95` | `strsimpy.strcmp95` | `StrCmp95(long_strings=False)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float` | 美国人口普查例程；去除首尾空白并转为大写。属性：`long_strings`。 |
+| `MLIPNS` | `strsimpy.mlipns` | `MLIPNS(threshold=0.25, max_mismatches=2)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float` | 二元结果：恰好为 `0.0` 或 `1.0`。属性：`threshold`、`max_mismatches`。不是度量。 |
+| `LongestCommonSubsequence` | `strsimpy.longest_common_subsequence` | `LongestCommonSubsequence()` | `distance(s0, s1) -> int`；相等时为浮点数 `0.0`；静态 `length(s0, s1) -> int` | 距离为 `len(s0) + len(s1) - 2 * LCS 长度`。 |
+| `MetricLCS` | `strsimpy.metric_lcs` | `MetricLCS()` | `distance(s0, s1) -> float` | `[0, 1]` 内的归一化 LCS 距离；度量。`lcs` 属性暴露一个 `LongestCommonSubsequence` 实例。 |
+| `RatcliffObershelp` | `strsimpy.ratcliff_obershelp` | `RatcliffObershelp()` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float` | 使用 `difflib` 平局处理的 Gestalt 模式匹配。可能不对称。 |
+| `NGram` | `strsimpy.ngram` | `NGram(n=2)` | `distance(s0, s1) -> float` | Kondrak 归一化 n-gram 距离。`n` 属性可读写；`n=0` 抛出 `ValueError`。没有 `similarity()`。 |
+
+## Shingle 与集合度量
+
+本节中的所有类都会在将连续的 Python 空白折叠为单个 ASCII 空格之后构建 k-shingle profile。`get_profile()` 返回普通 `dict[str, int]`。
+
+| 类 | 模块 | 构造函数 | 方法与返回 | 说明 |
+| --- | --- | --- | --- | --- |
+| `QGram` | `strsimpy.qgram` | `QGram(k=3)` | `distance(s0, s1) -> int`；相等时为浮点数 `0.0`；`get_k() -> int`；`get_profile(string) -> dict[str, int]`；静态 `distance_profile(profile0, profile1) -> int` | profile 之间的 L1 距离。`distance_profile()` 接受任意映射。未归一化。 |
+| `Cosine` | `strsimpy.cosine` | `Cosine(k)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_k() -> int`；`get_profile(string) -> dict[str, int]`；`similarity_profiles(profile0, profile1) -> float` | `k` 必填。零范数 profile 通过 `similarity_profiles()` 得到相似度 `0.0`；相同的原始字符串仍特殊处理为 `1.0`。`similarity_profiles()` 接受任意数值映射。 |
+| `Jaccard` | `strsimpy.jaccard` | `Jaccard(k)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_k() -> int`；`get_profile(string) -> dict[str, int]` | `k` 必填。集合语义；度量距离。 |
+| `SorensenDice` | `strsimpy.sorensen_dice` | `SorensenDice(k=3)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_k() -> int`；`get_profile(string) -> dict[str, int]` | 集合语义；不是度量。 |
+| `OverlapCoefficient` | `strsimpy.overlap_coefficient` | `OverlapCoefficient(k=3)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_k() -> int`；`get_profile(string) -> dict[str, int]` | 集合语义；当一个集合是另一个的子集时相似度为 `1.0`。 |
+| `Tversky` | `strsimpy.tversky` | `Tversky(k=3, alpha=1.0, beta=1.0)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_k() -> int`；`get_profile(string) -> dict[str, int]` | 集合语义。属性：`alpha`、`beta`。当 `alpha != beta` 时不对称。 |
+| `Tanimoto` | `strsimpy.tanimoto` | `Tanimoto(k=3)` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float`；`get_k() -> int`；`get_profile(string) -> dict[str, int]` | 标准集合系数；与 `Jaccard` 相同，其距离是度量。 |
+
+## Token 度量
+
+| 类 | 模块 | 构造函数 | 方法与返回 | 说明 |
+| --- | --- | --- | --- | --- |
+| `Bag` | `strsimpy.bag` | `Bag()` | `distance(s0, s1) -> int` | 字符多重集度量。没有 `similarity()`，也没有归一化形式。 |
+| `MongeElkan` | `strsimpy.monge_elkan` | `MongeElkan(symmetric=False, inner="jaro_winkler")` | `similarity(s0, s1) -> float`；`distance(s0, s1) -> float` | 空白分词。`inner` 为 `"jaro_winkler"` 或 `"normalized_levenshtein"`。属性：`symmetric`、`inner`。默认不对称。 |
+
+## 序列对齐
+
+| 类 | 模块 | 构造函数 | 方法与返回 | 说明 |
+| --- | --- | --- | --- | --- |
+| `NeedlemanWunsch` | `strsimpy.needleman_wunsch` | `NeedlemanWunsch(match_score=1.0, mismatch_score=-1.0, gap_cost=1.0)` | `score(s0, s1) -> float`；`alignment(s0, s1) -> list[tuple[str, str, str]]` | 线性空位的全局对齐。属性与构造函数对应。 |
+| `SmithWaterman` | `strsimpy.smith_waterman` | `SmithWaterman(match_score=1.0, mismatch_score=-1.0, gap_cost=1.0)` | `score(s0, s1) -> float`；`alignment(s0, s1) -> list[tuple[str, str, str]]` | 局部对齐；分数为矩阵中的最大单元格且非负。属性与构造函数对应。 |
+| `Gotoh` | `strsimpy.gotoh` | `Gotoh(match_score=1.0, mismatch_score=-1.0, gap_open=1.0, gap_extend=0.5)` | `score(s0, s1) -> float`；`alignment(s0, s1) -> list[tuple[str, str, str]]` | 仿射空位的全局对齐。长度为 `L` 的空位成本为 `gap_open + (L - 1) * gap_extend`。属性与构造函数对应。 |
+
+对齐方法返回 `(op, source, target)` 元组，其中 `op` 为 `"match"`、`"substitute"`、`"insert"` 或 `"delete"`，缺失一侧的空位为空字符串。这些类**未**注册为 `StringDistance` 或 `StringSimilarity`；它们没有归一化距离或相似度。
+
+## 压缩
+
+| 类 | 模块 | 构造函数 | 方法与返回 | 说明 |
+| --- | --- | --- | --- | --- |
+| `NormalizedCompressionDistance` | `strsimpy.normalized_compression_distance` | `NormalizedCompressionDistance(compressor="rle")` | `distance(s0, s1) -> float` | 仅提供 `"rle"`；未知压缩器会抛出 `ValueError`。属性：`compressor`。未注册为 `StringDistance`。 |
+
+## 实验性
+
+| 类 | 模块 | 构造函数 | 方法与返回 | 说明 |
+| --- | --- | --- | --- | --- |
+| `SIFT4` | `strsimpy.sift4` | `SIFT4()` | `distance(s1, s2, maxoffset=5, options=None) -> int` | 启发式距离。`options` 必须是字典，而不是 `SIFT4Options` 实例。绑定返回 `int`。未注册为 `StringDistance`。 |
+| `SIFT4Options` | `strsimpy.sift4` | `SIFT4Options(options=None)` | `options -> dict`；`maxdistance -> int`；分词器和求值器属性；静态分词器和求值器辅助方法；`distance(s0, s1)` 抛出 `NotImplementedError` | 校验选项字典并暴露解析后的设置。仅为兼容性注册为 `StringDistance` 和 `MetricStringDistance`。 |
+
+`SIFT4Options` 静态辅助方法包括 `ngramtokenizer(s, n=2)`、`wordsplittokenizer(s)`、`characterfrequencytokenizer(s)`、`sift4matchingevaluator(token1, token2)`、`rewardlengthevaluator(length)`、`rewardlengthevaluator2(length)` 和 `longertranspositionsaremorecostly(c1, c2)`。`distance()` 方法存在仅仅是因为该类被注册到基类兼容层中；它总是抛出 `NotImplementedError`。
+
+## ABC 注册
+
+`SD` 表示 `StringDistance`，`NSD` 表示 `NormalizedStringDistance`，`MSD` 表示 `MetricStringDistance`，`SS` 表示 `StringSimilarity`，`NSS` 表示 `NormalizedStringSimilarity`，`SB` 表示 `ShingleBased`。破折号表示该类未注册该 ABC。
+
+| 类 | SD | NSD | MSD | SS | NSS | SB |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Levenshtein` | 是 | - | 是 | - | - | - |
+| `NormalizedLevenshtein` | 是 | 是 | - | 是 | 是 | - |
+| `WeightedLevenshtein` | 是 | - | - | - | - | - |
+| `Damerau` | 是 | - | 是 | - | - | - |
+| `OptimalStringAlignment` | 是 | - | - | - | - | - |
+| `JaroWinkler` | 是 | 是 | - | 是 | 是 | - |
+| `StrCmp95` | 是 | 是 | - | 是 | 是 | - |
+| `MLIPNS` | 是 | 是 | - | 是 | 是 | - |
+| `LongestCommonSubsequence` | 是 | - | - | - | - | - |
+| `MetricLCS` | 是 | 是 | 是 | - | - | - |
+| `RatcliffObershelp` | 是 | 是 | - | 是 | 是 | - |
+| `NGram` | 是 | 是 | - | - | - | - |
+| `QGram` | 是 | - | - | - | - | 是 |
+| `Cosine` | 是 | 是 | - | 是 | 是 | 是 |
+| `Jaccard` | 是 | 是 | 是 | 是 | 是 | 是 |
+| `SorensenDice` | 是 | 是 | - | 是 | 是 | 是 |
+| `OverlapCoefficient` | 是 | 是 | - | 是 | 是 | 是 |
+| `Tversky` | 是 | 是 | - | 是 | 是 | 是 |
+| `Tanimoto` | 是 | 是 | 是 | 是 | 是 | 是 |
+| `Bag` | 是 | - | 是 | - | - | - |
+| `MongeElkan` | 是 | 是 | - | 是 | 是 | - |
+| `NeedlemanWunsch` | - | - | - | - | - | - |
+| `SmithWaterman` | - | - | - | - | - | - |
+| `Gotoh` | - | - | - | - | - | - |
+| `NormalizedCompressionDistance` | - | - | - | - | - | - |
+| `SIFT4` | - | - | - | - | - | - |
+| `SIFT4Options` | 是 | - | 是 | - | - | - |
+
+每个 `NSD` 注册也满足 `SD`，每个 `MSD` 注册也满足 `SD`，因为这两个 ABC 都是 `StringDistance` 的子类。同样，每个 `NSS` 注册也满足 `SS`，因为 `NormalizedStringSimilarity` 是 `StringSimilarity` 的子类。
+
+## Pickle
+
+每个公开计算器都支持 pickle 往返，包括对齐类、`NormalizedCompressionDistance`、`SIFT4` 和 `SIFT4Options`。构造函数选项会被保留：
+
+| 类 | 保留的状态 |
+| --- | --- |
+| `JaroWinkler` | `threshold` |
+| `NGram` | `n` |
+| `QGram`、`Cosine`、`Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tanimoto` | shingle 大小 `k` |
+| `Tversky` | `k`、`alpha`、`beta` |
+| `MLIPNS` | `threshold`、`max_mismatches` |
+| `StrCmp95` | `long_strings` |
+| `MongeElkan` | `symmetric`、`inner` |
+| `WeightedLevenshtein` | 三个代价可调用对象（如果它们可 pickle） |
+| `NeedlemanWunsch`、`SmithWaterman`、`Gotoh` | 分数和空位参数 |
+| `NormalizedCompressionDistance` | `compressor` |
+| `SIFT4Options` | 解析后的选项字典 |
+
+绑定方法可 pickle，因此绑定的 `distance` 方法可以发送给多进程 worker。`WeightedLevenshtein` 的代价函数本身必须可 pickle；请使用顶层函数而非 lambda。
+
+```python
+import pickle
+
+from strsimpy import JaroWinkler, Levenshtein
+
+restored = pickle.loads(pickle.dumps(JaroWinkler(0.5)))
+print(restored.get_threshold())
+
+distance = pickle.loads(pickle.dumps(Levenshtein().distance))
+print(distance("abc", "adc"))
+```
+
+```text
+0.5
+1
+```
+
+## 返回类型
+
+大多数归一化度量返回 `float`。以下模式是有意为之，并与历史上的纯 Python API 一致：
+
+- `Levenshtein`、`Damerau`、`OptimalStringAlignment`、`LongestCommonSubsequence` 和 `QGram` 对于不相等的输入返回 Python `int`，但当输入相同时返回浮点数 `0.0`。
+- `Bag` 始终返回 `int`。
+- `SIFT4.distance()` 始终返回 `int`；原生绑定会转换计算值。
+- `MLIPNS.similarity()` 和 `MLIPNS.distance()` 只返回 `0.0` 或 `1.0`。
+- `WeightedLevenshtein` 以及所有归一化距离和相似度返回 `float`。
+- `JaroWinkler.matches()` 返回包含四个 `int` 值的列表。
+- `alignment()` 返回 `(op, source, target)` 字符串三元组列表。当不存在正分局部对齐时，Smith-Waterman 返回空列表。
+- `get_profile()` 返回将 shingle 字符串映射到 `int` 计数的 `dict`。
+- `shingle_profile()` 返回相同形状的字典。
+
+## 构造函数校验
+
+| 构造函数 | 校验 |
+| --- | --- |
+| `NGram(n=2)` | `n` 必须大于 0；`n=0` 抛出 `ValueError`。`n` setter 应用相同检查。 |
+| `Tversky(k=3, alpha=1.0, beta=1.0)` | `alpha` 和 `beta` 必须是有限、非负且不能同时为零。 |
+| `MLIPNS(threshold=0.25, max_mismatches=2)` | `threshold` 必须有限且位于 0 到 1 之间。 |
+| `NeedlemanWunsch`、`SmithWaterman`、`Gotoh` | 分数必须有限；空位参数必须有限且非负。 |
+| `MongeElkan(symmetric=False, inner="jaro_winkler")` | `inner` 必须为 `"jaro_winkler"` 或 `"normalized_levenshtein"`。 |
+| `NormalizedCompressionDistance(compressor="rle")` | 仅接受 `"rle"`。 |
+| `SIFT4Options(options=None)` | `options` 必须是字典；未知键、预设名称以及非整数 `maxdistance` 会抛出 `ValueError`。 |
+| `Cosine(k)`、`Jaccard(k)` | `k` 必填；0.5.0 中没有默认值。其他 shingle 类默认为 `k=3`。 |
+
+## 版本与支持
+
+- `strsimpy.__version__` 报告 `0.5.0`。
+- 支持的 Python 版本为 3.10 及更新版本。预构建的 abi3 wheel 覆盖 Linux、macOS 和 Windows；从源码构建需要 Rust 1.85 或更新版本以及 `maturin`。
+- 发布亮点请查看[变更日志](/python-string-similarity/reference/changelog/)，基于任务的选择建议请查看[指南](/python-string-similarity/guides/choosing-an-algorithm/)。

@@ -1,0 +1,90 @@
+---
+title: 第一个会话
+description: 演练 Fleet UI，注册工作区，启动智能体会话并批准工具调用。
+sidebar:
+  order: 2
+---
+
+在机器已配对且 admin 正在运行的情况下，Web UI 是操作 Fleet 的主要方式。本演练涵盖认证、Machines 和 Sessions 页面、工作区注册、会话创建、流式输出以及权限审批。
+
+## 开始之前
+
+- admin 可在 `http://127.0.0.1:8787` 访问。如果不能，请完成[安装](/fleet/getting-started/installation/)和[快速开始](/fleet/getting-started/quick-start/)。
+- 至少有一个守护进程已配对并在线。如果 Machines 页面为空，请参阅[注册机器](/fleet/guides/enroll-a-machine/)。
+- 你拥有 admin 令牌或用户令牌。admin 令牌存储在 `~/.fleet/admin/config.toml` 中，可通过 `fleet admin config show --reveal` 打印；用户令牌使用 `flu_` 前缀。
+
+## 打开 UI 并进行认证
+
+浏览到 admin URL。生产构建不嵌入默认令牌，因此在你输入 API 令牌之前，UI 会显示认证门。使用 `pnpm dev` 启动的开发构建会注入 `dev-token`，因此那里的认证门已经满足。
+
+## 演练
+
+<Steps>
+
+1. **确认机器在线。** 打开 Machines 页面。已配对的机器会与其状态以及其守护进程报告的提供程序一同列出。如果状态为离线，请启动守护进程并等待重新连接。
+
+2. **注册工作区。** 为该机器添加工作区，并提供机器 id 以及守护进程主机上的绝对根路径。守护进程账户必须能够读写该目录。工作区是会话运行所在的单元。有关文件浏览和移除，请参阅[工作区](/fleet/guides/workspaces/)。
+
+3. **打开 Sessions 页面。** 侧边栏按机器和工作区对会话分组，因此你可以一眼看出每个会话在哪里运行。
+
+4. **创建会话。** 选择 **New session**。在对话框中，选择机器、提供程序和工作区。标题和模型为可选项。如果你想在没有外部智能体的情况下试用 UI，请选择 `mock`。
+
+5. **发送提示词。** 在输入框中输入并按回车。Shift+Enter 插入换行。回复在生成时会流式进入时间线，工具活动则以工具卡片的形式出现。
+
+6. **批准权限请求。** 当智能体请求运行工具时，UI 会打开包含批准和拒绝操作的审批对话框。使用按钮或按 `Ctrl/Cmd+Enter` 进行批准。使用 mock 提供程序时，发送 `/tool` 以触发对 `Bash` 工具调用的请求。
+
+7. **检查上下文面板。** 会话上下文面板包含 File、Diff 和 System 标签页。使用它们可以在不离开对话的情况下检查工作树、审查变更，并查看会话和提供程序详情。
+
+</Steps>
+
+## UI 与智能体之间发生了什么
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant U as You
+  participant UI as Browser UI
+  participant A as fleet-admin
+  participant D as fleet-daemon
+  participant P as Agent provider
+
+  U->>UI: New session
+  UI->>A: Create session request
+  A->>D: Proxied session request
+  D->>P: Start agent
+  P-->>D: Messages and tool events
+  D-->>A: Agent events
+  A-->>UI: Live updates
+  UI-->>U: Streaming output and tool cards
+  P->>D: Permission request
+  D-->>A: Permission event
+  A-->>UI: Approval dialog
+  U->>UI: Approve or reject
+  UI->>A: Permission decision
+  A->>D: Proxied decision
+`}</pre>
+
+浏览器只与 admin 通信。admin 通过机器的出站 WebSocket 将请求转发给守护进程，而守护进程拥有智能体进程以及磁盘上的工作区。
+
+## 会话控制
+
+输入框和会话标题栏提供了完整的生命周期控制：
+
+- **Interrupt** 在不销毁会话的情况下停止当前轮次。
+- **Resume** 在提供程序支持时继续被中断或已重启的会话。
+- **Close** 归档会话。
+- **Delete** 移除处于终态的会话。
+
+具体可用项由提供程序决定。例如，通用 PTY 提供程序无法恢复会话，而 Claude 在其 print-mode 适配器中报告没有权限审批通道。能力矩阵请参阅[提供程序](/fleet/getting-started/providers/)和[提供程序参考](/fleet/reference/providers/)。
+
+## 当机器离线时
+
+如果守护进程断开连接，会话操作会失败而不会排队，UI 会将受影响的会话标记为已中断。当机器恢复在线后，重新连接守护进程并重新加载会话。已提交的持久智能体事件会在重连时重放；瞬态流式增量则不会。
+
+## 后续步骤
+
+- [提供程序](/fleet/getting-started/providers/)——添加真实的智能体。
+- [会话指南](/fleet/guides/sessions/)——生命周期细节和键盘快捷键。
+- [工作区指南](/fleet/guides/workspaces/)——根路径、文件浏览和搜索。
+- [远程访问](/fleet/guides/remote-access/)——从其他设备访问 admin。
+- [CLI 参考](/fleet/reference/cli/)——从终端执行相同的操作。

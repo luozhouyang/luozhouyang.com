@@ -1,0 +1,285 @@
+---
+title: 事件
+description: 从 provider 适配器到守护进程 outbox、管理端投影和浏览器分发的端到端事件管道。
+sidebar:
+  order: 5
+---
+
+每个 provider 都会产生统一 `AgentEvent` 流。持久事件在断连后仍会保留；临时增量则不会。
+这条管道将适配器连接到守护进程 outbox、管理端投影，最终到达浏览器。
+
+## 事件结构
+
+事件携带 `event_id`、`session_id`、可选的 `turn_id`、`message_id` 和
+`tool_call_id`、按会话递增的 `sequence`、`type`、`timestamp`、`provider`、
+`payload`，以及可选的 `raw_event`。
+
+| 事件组 | 类型 |
+| --- | --- |
+| 会话 | `session.created`, `session.started`, `session.resumed`, `session.terminated`, `session.deleted`, `session.error` |
+| 回合 | `turn.started`, `turn.completed`, `turn.interrupted`, `turn.failed` |
+| 消息 | `message.started`, `message.delta`, `message.completed` |
+| 推理 | `agent.reasoning.delta`, `agent.reasoning.completed` |
+| 配置 | `agent.options.updated`, `session.access_mode.changed` |
+| 工具 | `tool.started`, `tool.input.delta`, `tool.completed`, `tool.failed` |
+| 权限 | `permission.requested`, `permission.approved`, `permission.rejected` |
+| 问题 | `question.requested`, `question.answered`, `question.rejected` |
+| Agent | `agent.status.changed`, `agent.plan.updated`, `agent.notice` |
+| 实时 agent 遥测 | `agent.usage.updated`, `agent.activity.changed`, `agent.terminal.output`, `agent.raw_event` |
+
+除 `message.started`、`message.delta`、`agent.reasoning.delta`、`tool.input.delta`、
+`agent.usage.updated`、`agent.activity.changed`、`agent.terminal.output` 和
+`agent.raw_event` 之外，所有事件都是持久的。计划、推理、选项快照和通知都是持久的。
+只有持久事件会获得 outbox 游标并参与确认；仅实时事件只转发一次，绝不重放。
+`agent.terminal.output` 描述的是由 agent 拥有的终端（ACP v2），而不是 Fleet 的终端；
+UI 客户端必须将其视为仅用于展示的数据，不得将其呈现为由 Fleet 创建的终端。
+
+## 管道
+
+<pre class="mermaid">{`
+flowchart TB
+  subgraph Daemon["fleet-daemon"]
+    direction TB
+    AD["Provider 适配器"] --> EM["AgentEventEmitter<br/>按会话序列 + 去重"]
+    EM --> DQ["分发器通道<br/>state 4096 + 溢出<br/>deltas 2048（有界）"]
+    EM --> BR["运行时广播<br/>4096"]
+    DQ --> MEM["内存中的会话状态"]
+    DQ --> TX["投影 + outbox<br/>单个 SQLite 事务"]
+    TX --> PE["ProcessedAgentEvent<br/>可选游标"]
+    PE --> FAN["守护进程分发<br/>2048"]
+    FAN --> LIVE["实时转发器"]
+    FAN --> REP["Outbox 重放<br/>250 ms，批次 512，2 s 节流"]
+  end
+
+  subgraph Admin["fleet-admin"]
+    direction TB
+    WS["/ws/machine"] --> ING["事件服务"]
+    ING --> OWN["所有权检查<br/>Owned / Foreign / Unknown"]
+    ING --> DED["按 event_id 去重<br/>内存缓存 + 持久表"]
+    ING --> PROJ["会话元数据投影"]
+    ING --> REC["会话对账<br/>agent.sessions.list，5 s 防抖"]
+    ING --> BUS["EventBus<br/>4096"]
+    BUS --> SSE["浏览器 socket<br/>/api/v1/events"]
+    ING --> ACK["events.ack<br/>批次 ≤ 512，100 ms 刷新"]
+  end
+
+  LIVE --> WS
+  REP --> WS
+  ACK -.->|"events.ack"| TX
+  SSE --> BROWSER["浏览器"]
+`}</pre>
+
+## 工作方式
+
+<Steps>
+  <Step title="发出">适配器归一化 provider 输出，并通过 `AgentEventEmitter` 发出。</Step>
+  <Step title="排序与去重">发射器分配从 1 开始的按会话序列，并抑制重复的状态标记和回合生命周期标记。状态事件绝不会被丢弃：状态通道满时会将其移入有序溢出通道。仅实时的增量拥有独立的有界通道，在持续背压下可能会被丢弃并计入计数。</Step>
+  <Step title="应用状态">分发器更新内存中的回合、消息、工具、权限、状态和错误。</Step>
+  <Step title="提交持久状态">对于持久事件，投影行和 outbox 追加会在同一个 SQLite 事务中提交。Outbox 分配全局自增序列，并强制 `event_id` 唯一。写入失败时会保留事件并以指数退避重试；它绝不会被降级为仅实时事件。</Step>
+  <Step title="分发">运行时发布带有 outbox 游标的 `ProcessedAgentEvent`。守护进程分发会同时供给实时转发器和重放循环。</Step>
+  <Step title="转发">实时帧和重放帧都通过机器 WebSocket 使用 `agent.event`；持久帧携带各自的 outbox 游标，仅实时帧则不携带。</Step>
+  <Step title="接收处理">管理端会丢弃已撤销机器的数据，构建平台事件，校验会话所有权，并按 `event_id` 对持久事件去重，去重时使用进程内缓存并以持久 `processed_agent_events` 表作为后备，因此管理端重启后的重放仍能被识别。如果管理端尚不认识某事件所属的会话，该事件会被延迟，且管理端会请求一次防抖的 `agent.sessions.list` 对账（每台机器至多每 5 秒一次），以便重放的 `session.created` 可以先到达。</Step>
+  <Step title="投影">管理端会投影会话创建快照、状态变化、标题、错误和删除。转录行、权限请求和问题保留在守护进程上，因此这些事件只会被转发而不会被镜像。事件服务拥有同一个事务：它检查已处理的 id，应用投影并记录 id，然后提交，因此投影与其重放记录绝不会分叉。</Step>
+  <Step title="发布并确认">管理端先提交投影，再发布到 `EventBus`，最后才确认已应用的游标。当守护进程声明支持 `ack_batch` 时，已应用的序列会被收集并至多每 100 ms 通过一个 `events.ack` 发送一次（最多 512 个序列）；较旧的守护进程则每个游标接收一次确认。如果投影写入失败，事务会回滚，事件保持未确认且未标记状态，之后由守护进程重放来应用。确认失败会被记录，随后由守护进程重放。</Step>
+  <Step title="到达浏览器">浏览器 socket 严格限定于单一组织：票据绑定调用方和组织，管理端在投递前为每个事件附加其组织。该 socket 每 25 秒发送一次 ping，每 15 秒重新认证并发出 `platform.heartbeat`，并在落后时发出 `platform.lagged`。引导令牌无法打开该 socket。浏览器会在 socket 静默 45 秒后关闭并重新连接，从而恢复那些从不触发 `close` 的半开连接。</Step>
+</Steps>
+
+## Outbox 确认
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant E as AgentEventEmitter
+  participant D as 分发器
+  participant S as SQLite outbox
+  participant R as 重放循环
+  participant A as fleet-admin
+
+  E->>D: 持久 AgentEvent
+  D->>S: 投影 + 追加（序列 N），单个事务
+  D-->>R: ProcessedAgentEvent(cursor=N)
+  R-->>A: agent.event(cursor=N)
+  A->>A: 去重、投影、标记 event_id（单个事务）
+  A->>D: events.ack cursor=N, cursors=[...]
+  D->>S: 记录确认、推进连续前缀、清理
+  Note over R,A: 如果确认丢失，重放会重发 N。<br/>管理端会去重并再次确认。
+`}</pre>
+
+乱序确认会保留在 `event_acks` 中；游标只会跨连续的已确认前缀推进，绝不会后退。
+当守护进程声明支持 `ack_batch` 时，管理端大约每 100 ms 在一个请求中确认最多 512 个已
+应用序列；一个批次可能跳过某些序列，守护进程只会推进到连续前缀之后。已投递的行及其
+确认会随游标推进而被清理，因此已确认的行绝不会占满重放窗口。无法解析或过大（超过
+4 MiB）的 outbox 载荷会被确认并删除，以免一条损坏记录阻塞后续所有事件。
+
+## 浏览器分发
+
+<pre class="mermaid">{`
+sequenceDiagram
+  autonumber
+  participant A as 事件服务
+  participant BUS as EventBus
+  participant S as 浏览器 socket
+  participant B as 浏览器
+
+  A->>BUS: 发布 PlatformEvent（org_id）
+  BUS-->>S: 事件
+  S->>S: 精确的组织可见性检查
+  S-->>B: JSON 平台事件
+  alt 订阅者落后
+    BUS-->>S: Lagged(skipped)
+    S-->>B: platform.lagged（skipped、message）
+    B->>B: 使查询失效并重新获取
+  end
+  loop 每 15 秒
+    S-->>B: platform.heartbeat（server_time）
+  end
+  B->>S: 重新连接
+  Note over B,S: socket 不会重放错过的事件。<br/>票据只能看到其所属组织。<br/>重新获取是恢复路径。
+`}</pre>
+
+## 重启恢复
+
+<pre class="mermaid">{`
+stateDiagram-v2
+  [*] --> Live: 守护进程运行中
+  Live --> Down: 守护进程停止
+  Down --> Repair: 守护进程启动
+  Repair --> ReadOnly: 活动会话已恢复
+  Repair --> Terminal: 终态会话保持不变
+  ReadOnly --> Deleted: 删除
+  ReadOnly --> Fresh: 启动新会话
+  Terminal --> [*]
+  Deleted --> [*]
+  Fresh --> [*]
+  note right of Repair
+    待处理或运行中的回合变为 interrupted
+    待处理或运行中的工具变为 cancelled
+    待处理的权限变为 cancelled
+  end note
+  note right of ReadOnly
+    status interrupted
+    last_error daemon_restarted
+    metadata.restored true
+    拒绝 send_message 和 resume
+  end note
+`}</pre>
+
+重启后的守护进程会在任何修复事件之前，为每个已恢复会话重新发出一个 `session.created`
+快照。载荷为 `{ "session": ... }`，状态为 `interrupted` 且 `metadata.restored` 为
+true，因此管理端可以重建丢失的会话行，并将后续持久事件排在已知会话之后。随后守护
+进程会为已修复的行发出 `agent.status.changed`、`turn.interrupted`、`tool.failed` 和
+`permission.rejected`，使管理端和浏览器收敛到只读状态。浏览器 reducer 会应用快照
+中的状态，而不是将视图重置为 `creating`。
+
+## 设计决策
+
+| 决策 | 替代方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 按会话序列加 `event_id` | 单一全局序列 | 发射器在会话内对事件排序，而 `event_id` 使投递具备幂等性。 | 管理端保留有界的 id 历史：32,768 条内存缓存条目，加上每台机器最新的 65,536 个持久 id。 |
+| 除增量和原始帧外均持久化 | 持久化每个事件 | 限制写放大和 outbox 增长。 | 断连时流式文本会丢失，直到最终消息到达。 |
+| 投影与 outbox 在同一事务中 | 分别写入状态和事件 | 任何状态变化都不会在没有其重放记录的情况下被观察到。 | SQLite 会将写入者串行化。 |
+| 分批确认已应用的游标 | 确认所见最高序列 | 缺口不能被静默跳过，分批还能分摊 RPC 开销。 | 乱序确认需要保留记录；游标会等待缺口补齐。 |
+| 管理端存储元数据，代理转录 | 镜像每一行转录 | 守护进程仍是唯一事实来源。 | 离线历史不可用。 |
+| 校验所有权 | 信任载荷中的会话 id | 一台机器无法修改另一台机器的会话。 | 外部事件会被丢弃；未知事件会延迟确认。 |
+| 落后通知加重新获取 | 服务端向浏览器重放 | 保持管理端总线有界且简单。 | 浏览器必须支持查询失效。 |
+| 未知会话延迟而非确认 | 确认所有事件 | 让重放的 `session.created` 能在依赖事件之前到达。 | 对账运行期间游标最多等待 60 秒；超过后事件会被丢弃并计数。 |
+| 在守护进程处限制载荷大小 | 信任传输层 | 一个超大事件就可能导致机器 socket 断开或污染重放。 | 大型计划、工具输出和终端分块会被截断并标记 `truncated`。 |
+
+## 故障模式与保证
+
+| 故障 | 发生什么 | 保证 |
+| --- | --- | --- |
+| 守护进程断连 | 实时转发器停止；重新连接后重放恢复。 | 持久事件不会丢失。 |
+| 确认丢失 | 该序列保持待确认并重放。 | 至少一次投递；管理端负责去重。 |
+| 确认乱序到达 | 序列保留在 `event_acks` 中；游标等待缺口补齐。 | 游标绝不后退。 |
+| 已确认的行仍在 outbox 中 | 重放会排除已确认序列，清理会随游标推进移除它们。 | 已确认事件不会被重新发送。 |
+| Outbox 载荷损坏 | 该行会被确认并删除。 | 一条坏行无法阻塞后续所有事件。 |
+| 运行时广播落后 | 订阅者记录被跳过的事件。 | 持久事件从 outbox 恢复；增量仅实时传输。 |
+| 守护进程 outbox 写入暂时失败（忙、被锁、I/O） | 事件会被保留并以指数退避重试；就绪检查报告 `event_pipeline` 降级。 | 持久事件绝不会降级为仅实时事件，因此重放不会丢失它。 |
+| 存储永久拒绝某个持久事件（约束、无效数据） | 拒绝会被记录、计为 `rejected_events`，事件以仅实时方式、无游标投递。 | 一条毒记录无法阻塞后续所有事件；故障在就绪检查中可见。 |
+| 管理端投影写入失败 | 事务回滚，因此事件既不会被发布、也不会被标记为已处理，更不会被确认。 | 守护进程 outbox 会保留它并持续重放，直到管理端应用为止。 |
+| 增量通道持续满载 | 临时增量会被丢弃并计数；状态事件移入溢出通道。 | 状态转换和最终消息绝不会因内存压力而丢失。 |
+| 事件载荷过大 | 超过 1 MiB 的持久载荷和超过 256 KiB 的实时流字符串会被截断并标记 `truncated: true`；超过 4 MiB 的 outbox 行会被确认并删除。 | 一个超大事件无法断开机器 socket，也无法阻塞后续事件的重放。 |
+| 机器被撤销 | 其事件会在热路径上被丢弃。 | 撤销立即生效。 |
+| 会话对机器而言属于外部 | 事件被丢弃但仍会被确认。 | 不会发生跨机器修改，也不会阻塞游标。 |
+| 管理端不认识该会话 | 事件被延迟，管理端请求一次防抖的 `agent.sessions.list` 对账；60 秒后会话仍然未知，因此事件会被确认、记录并计入 `fleet_admin_unresolved_session_events_total`。 | 重放仍可先投递 `session.created`，而一个未知会话无法永远阻塞该机器的 outbox。 |
+| 机器断连 | 管理端将其活动会话标记为 `interrupted` 并设置 `last_error=machine_offline`，同时在持续对账下保留注册表。 | 仪表盘不会对已断开的连接继续显示正在运行的工作。 |
+| 管理端的网关消费者落后 | 管理端根据实时连接对对账机器注册表，发布差异，并强制进行会话对账。 | 错过的连接或断开不会留下过时视图。 |
+| 管理端确认失败 | 错误会被记录。 | 守护进程会重放该事件；管理端去重并再次确认。 |
+| 管理端在存在未确认重放时重启 | 内存缓存为空，因此管理端在应用前会查询 `processed_agent_events`。 | 重启前已应用的事件会被确认，而无需第二次投影。 |
+| 浏览器落后 | 它会收到 `platform.lagged`。 | 浏览器使查询失效并重新获取。 |
+| 浏览器重新连接 | 不会重放错过的事件。 | 重新获取可恢复当前状态。 |
+| Socket 保持静默 | 45 秒看门狗会将其断开并重连。 | 半开连接无法无限期地留下过时视图。 |
+| 网络恢复或标签页变为可见 | 实时视图会重新获取；已断开的 socket 会重新连接。 | 挂起期间错过的数据无需刷新页面即可收敛。 |
+| 守护进程重启 | 活动会话变为只读，并发出修复事件。 | 管理端和 UI 无需复活进程即可收敛。 |
+| 重放的状态更旧 | 管理端按时间戳和状态保护条件将其忽略。 | 投影不会倒退。 |
+
+## 配置与限制
+
+| 设置 | 值 |
+| --- | --- |
+| 发射器序列 | 按会话，从 1 开始 |
+| 运行时事件广播 | 4096 |
+| 分发器状态通道 | 4096，之后进入有序溢出通道 |
+| 分发器增量通道 | 2048，满时丢弃 |
+| Outbox 重试退避 | 20 ms 起倍增，上限 5 s，对可重试错误无次数上限 |
+| Outbox 永久拒绝 | 以仅实时方式投递，计为 `rejected_events` |
+| 守护进程分发 | 2048 |
+| Outbox 重放周期 | 250 ms |
+| Outbox 重放批次 | 512 |
+| 重放重发节流 | 2 s，新连接 id 时重置 |
+| 持久载荷上限 | 1 MiB，截断并标记 `truncated: true` |
+| 实时流字符串上限 | 每个字段 256 KiB（`message.delta.text`、`tool.input.delta.partial_input`、终端输出） |
+| Outbox 载荷隔离 | 超过 4 MiB 的行会被确认并删除 |
+| 管理端去重窗口 | 32,768 个进程内 id + 每台机器 65,536 个持久 id |
+| 管理端去重保留清理 | 进程首次插入时，之后每 4,096 个持久事件 |
+| 管理端确认批处理 | `ack_batch` 能力，每 100 ms 最多 512 个序列 |
+| 未知会话延迟 | 60 s，之后确认并计数 |
+| 会话对账 | `agent.sessions.list`，每台机器至多每 5 s 一次；512 个会话窗口，活动会话优先 |
+| 网关注册表重新同步 | 消费者落后之后以及每 60 s |
+| 机器心跳持久化 | 每台机器至多每 60 s 一次 |
+| 管理端 `EventBus` | 4096 |
+| 浏览器 socket 组织 | 严格等于票据所属组织 |
+| 浏览器票据生命周期 | 60 s，一次性使用 |
+| 实时票据清理 | 每创建 256 张票据时，清理已消费或已过期超过 1 h 的票据 |
+| 浏览器重新认证 | 每 15 s |
+| 浏览器 ping | 每 25 s |
+| 管理端请求超时 | 30 s |
+| Outbox 表 | 全局自增 `sequence`、唯一 `event_id`、payload、created_at |
+| 转录内存上限 | 2,000 个回合、5,000 条消息、5,000 次工具调用、2,000 个推理块 |
+
+除 `message.started`、`message.delta`、`agent.reasoning.delta`、`tool.input.delta`、
+`agent.usage.updated`、`agent.activity.changed`、`agent.terminal.output` 和
+`agent.raw_event` 之外，事件都是持久的。只有持久事件携带游标并参与确认。
+
+## 积压与健康状况
+
+守护进程在其回环指标和就绪检查端点上暴露 outbox 健康状况：
+
+| 信号 | 含义 |
+| --- | --- |
+| `fleet_daemon_outbox_depth` | 仍在等待确认的持久行数量。 |
+| `fleet_daemon_outbox_oldest_pending_age_seconds` | 最早一条未确认 outbox 行的存在时长。 |
+| `fleet_daemon_truncated_events` | 载荷因传输而被截断的事件数量。 |
+| `readiness.event_pipeline.outbox_depth` / `outbox_oldest_pending_age_secs` | 就绪检查 JSON 中的相同值。 |
+
+当机器断连时，深度增长而最早行的存在时长较短是正常现象。当最早一行的存在时长超过
+一小时，就绪检查会添加一条原因，同时 outbox 会继续重试；当写入本身失败时，
+`fleet_daemon_storage_degraded` 会使 `event_pipeline` 检查变为未就绪。
+
+管理端通过 `fleet_admin_unresolved_session_events_total`、
+`fleet_admin_ack_batches_total`、`fleet_admin_ack_sequences_total` 和
+`fleet_admin_gateway_resyncs_total` 暴露其侧的管道指标。
+
+## 相关
+
+- [Agent 运行时](/fleet/how-it-works/agent-runtime/) — 事件在哪里发出并排序。
+- [会话](/fleet/how-it-works/sessions/) — 这些事件所驱动的状态机。
+- [存储](/fleet/how-it-works/storage/) — 投影、outbox 和确认表。
+- [连接](/fleet/how-it-works/connection/) — 承载 `agent.event` 和 `events.ack` 的 WebSocket。
+- [注册](/fleet/how-it-works/enrollment/) — 机器如何获得足够的信任来发送事件。
+- [安全](/fleet/how-it-works/security/) — 所有权、组织和撤销检查。
+- [协议参考](/fleet/reference/protocol/) — 事件名称和 RPC 方法。
+- [Provider 参考](/fleet/reference/providers/) — 哪个 provider 发出哪些能力。
+- [错误参考](/fleet/reference/errors/) — 随事件一起呈现的错误码。
+- [会话指南](/fleet/guides/sessions/) — 在 UI 中查看会话。

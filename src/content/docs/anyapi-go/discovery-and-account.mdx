@@ -1,0 +1,85 @@
+---
+title: 发现与账户
+description: 浏览 AnyAPI 目录、搜索排序 API、描述 SKU、检查余额，并引导生成 agent 密钥。
+sidebar:
+  order: 6
+---
+
+## 浏览目录
+
+```go
+apis, err := client.Catalog(ctx)
+searchAPIs, err := client.Catalog(ctx, anyapi.WithCategory("search"))
+```
+
+`Catalog` 返回 `[]anyapi.CatalogEntry`。它不接受查询参数；请使用 `Search` 进行排序搜索。`WithCategory` 将结果限制在单个分类内。
+
+## 排序搜索
+
+```go
+matches, err := client.Search(ctx, anyapi.SearchOptions{
+	Query:    "web search",
+	Category: "",
+	Platform: "google",
+	Limit:    10,
+})
+```
+
+`Query`、`Category` 或 `Platform` 至少需要提供一个；否则 `Search` 返回 `*anyapi.ErrSearchScope`。设置了 `Limit` 时它必须为非负数，为零时不会发送到线上。
+
+`Search` 返回 `*anyapi.CatalogSearchResults`：
+
+```go
+type CatalogSearchResults struct {
+	Results []CatalogSearchResult
+	Total   int64
+	Ranking string
+}
+```
+
+每个 `CatalogSearchResult` 包含 `Slug`、`PlatformID`、`Name`、`Description`、`Category`、`Method`、`Path`、`Execution`、`Provider`、`Pricing`、`Relevance` 以及可选的 highlight 字段。`Search` 接受查询以进行排序搜索；目录浏览将二者保持分离。
+
+## 描述单个 API
+
+```go
+api, err := client.Describe(ctx, matches.Results[0].Slug)
+fmt.Println(api.Slug, api.Pricing.From.MaxUSD, api.Latency)
+```
+
+`Describe` 返回一个 `*anyapi.CatalogEntry`，包含完整的目录详情，包括 `InputSchema`、`OutputSchema`、定价方案、lanes，以及可用时的延迟分布。
+
+## 余额与个人资料
+
+```go
+balance, err := client.Balance(ctx)
+fmt.Println(balance.USD) // current wallet balance in USD
+
+profile, err := client.Me(ctx)
+fmt.Println(profile.ID, profile.Status, profile.OnboardingComplete)
+```
+
+- `Balance` 返回包含 `USD float64` 的 `*anyapi.Balance`。
+- `Me` 返回 `*anyapi.AccountProfile`，映射到对客户安全的子集：`ID`、`Email`、`Status`、`CreatedAt` 和 `OnboardingComplete`。
+
+## Agent 注册
+
+`AgentSignup` 无需现有账户即可启动一个试用密钥，并且不发送认证请求头：
+
+```go
+signup, err := anyapi.AgentSignup(ctx, anyapi.AgentSignupOptions{
+	Label: "my-agent",
+})
+client, err := anyapi.NewClient(anyapi.WithAPIKey(signup.Secret))
+```
+
+`AgentSignupOptions` 支持 `BaseURL`、`HTTPClient`、`SponsorEmail` 和 `Label`。结果携带 `Secret` 和 `CapUSD`。
+
+## 发现响应的安全性
+
+发现响应会由 SDK 进行安全扫描和投影：
+
+- 键名中包含 `credit` 的字段会因格式错误而被拒绝。
+- 名为 `provider` 的字段除非其值恰好为 `AnyAPI`，否则会被拒绝。
+- 已知字段会进行类型检查，数值字段必须为有限值且非负。
+
+格式错误的发现响应会由客户端返回 `*anyapi.AnyAPIError`，而不会暴露意外数据。

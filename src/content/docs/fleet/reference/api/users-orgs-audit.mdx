@@ -1,0 +1,277 @@
+---
+title: 用户、组织、审计和配对
+description: 在 Fleet admin API 中管理全局账户、组织成员关系、邀请、审计历史和配对码。
+sidebar:
+  order: 4
+---
+
+这些端点管理账户和组织，公开特权操作审计日志，并创建机器配对码。所有路径都以 `/api/v1` 开头。
+
+用户是一个全局账户。其角色和资源来自每个组织的一条成员关系，因此同一账户可以在一个组织中担任 `owner`，在另一个组织中担任 `viewer`。活动组织通过 `X-Fleet-Org` 选择（参见 [REST API 概览](/fleet/reference/api/#organization-scoping)），或默认回退到调用方所属的一个团队组织。
+
+## 认证与授权
+
+调用使用 `Authorization: Bearer flu_...`、旧版 `fla_...` 引导令牌，或来自 [`POST /api/v1/auth/session`](/fleet/reference/api/#browser-sessions) 的浏览器会话 cookie。部署也可以启用 GitHub 或 Google 登录；参见 [OAuth 登录](/fleet/reference/api/#oauth-sign-in)。
+
+角色为 `owner`、`admin`、`member` 和 `viewer`：
+
+| 能力 | Owner | Admin | Member | Viewer |
+| --- | --- | --- | --- | --- |
+| 重命名或删除组织 | 是 | 否 | 否 | 否 |
+| 邀请、移除或更改 owner 以下成员的角色 | 是 | 是 | 否 | 否 |
+| 管理机器 | 是 | 是 | 否 | 否 |
+| 使用机器、会话和 Git 写入 | 是 | 是 | 是 | 否 |
+| 读取审计日志 | 是 | 是 | 否 | 否 |
+
+`member` 和 `viewer` 在管理端点上会收到 `403`。`viewer` 除此之外为只读，只有一处例外：任何用户都可以轮换自己的令牌。跨组织对象查找返回 `404`，而不会确认资源是否存在。
+
+旧版引导令牌不受范围限制：它可以看到每个组织，并能恢复失去所有者的机器。它不能创建浏览器会话或打开事件套接字。
+
+## 端点
+
+| 方法 | 路径 | 用途 | 角色 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/me` | 描述已认证的调用方 | 任意 |
+| GET | `/api/v1/me/identities` | 链接到调用方的登录身份 | 本人 |
+| DELETE | `/api/v1/me/identities/{id}` | 取消链接一个登录身份 | 本人 |
+| GET | `/api/v1/users?org_id=` | 列出组织的成员 | Admin |
+| POST | `/api/v1/users` | 创建全局账户和首个成员关系 | Admin |
+| DELETE | `/api/v1/users/{id}` | 删除账户 | Admin |
+| POST | `/api/v1/users/{id}/disable` | 阻止令牌并撤销会话 | Admin |
+| POST | `/api/v1/users/{id}/enable` | 恢复已禁用的账户 | Admin |
+| POST | `/api/v1/users/{id}/rotate-token?expires_in_days=` | 替换 bearer 令牌 | 本人或 Admin |
+| GET | `/api/v1/orgs` | 调用方所属的组织 | 任意 |
+| POST | `/api/v1/orgs` | 创建团队组织 | 任何已认证用户 |
+| GET | `/api/v1/orgs/{org_id}` | 一个组织及调用方的角色 | Member |
+| PATCH | `/api/v1/orgs/{org_id}` | 重命名 | Owner |
+| DELETE | `/api/v1/orgs/{org_id}` | 软删除团队组织 | Owner |
+| GET | `/api/v1/orgs/{org_id}/members` | 列出成员 | Member |
+| POST | `/api/v1/orgs/{org_id}/members` | 通过邮箱添加现有账户 | Admin |
+| PATCH | `/api/v1/orgs/{org_id}/members/{user_id}` | 更改成员角色 | Admin |
+| DELETE | `/api/v1/orgs/{org_id}/members/{user_id}` | 移除成员 | Admin |
+| POST | `/api/v1/orgs/{org_id}/leave` | 离开团队组织 | Member |
+| GET | `/api/v1/orgs/{org_id}/invitations` | 列出待接受邀请 | Admin |
+| POST | `/api/v1/orgs/{org_id}/invitations` | 邀请尚无账户的邮箱 | Admin |
+| DELETE | `/api/v1/orgs/{org_id}/invitations/{invitation_id}` | 撤销邀请 | Admin |
+| GET | `/api/v1/admin/unowned-machines` | 所属组织已被删除的机器 | Bootstrap |
+| POST | `/api/v1/admin/claim-machine` | 分配无主机器 | Bootstrap |
+| GET | `/api/v1/admin/backup` | 下载一致的 SQLite 快照 | Bootstrap |
+| GET | `/api/v1/audit?limit=` | 特权操作审计条目 | Admin |
+| POST | `/api/v1/pairing/codes` | 创建一次性机器配对码 | Admin |
+
+## 当前主体
+
+`GET /api/v1/me` 返回调用方的身份和活动组织：
+
+```json
+{
+  "kind": "user",
+  "user": {
+    "id": "user_...",
+    "email": "ada@example.com",
+    "name": "Ada",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
+    "token_issued_at": "2026-01-02T03:04:05Z",
+    "token_expires_at": "2026-02-01T03:04:05Z"
+  },
+  "org_id": "org_default",
+  "role": "member"
+}
+```
+
+旧版 admin 令牌报告 `kind: "legacy_admin"`、`user: null` 和 `org_id: null`。
+
+## 列出用户
+
+`GET /api/v1/users` 返回活动组织（或由 `?org_id=` 指定的组织）的成员。旧版 admin 可以看到每个账户。
+
+`User` 包含 `id`、`email`、`name`、`avatar_url`、`created_at`、`updated_at`、`token_issued_at`、`token_expires_at` 和 `disabled_at`。角色存在于成员关系上，因此需要角色时请使用成员端点。
+
+`token_expires_at: null` 表示令牌永不过期。禁用账户也会被包含，以便可以重新启用它们。
+
+## 创建用户
+
+`POST /api/v1/users` 创建一个全局账户，将其添加到目标组织，并返回其 bearer 令牌。明文令牌只会显示一次。
+
+请求体：
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `email` | string | 是 | 已验证邮箱；用于邀请和身份关联的账户键 |
+| `name` | string | 是 | 显示名称和审计操作者；1 到 120 个字符 |
+| `org_id` | string | 否 | 目标组织；默认为活动组织 |
+| `role` | string | 是 | `owner`、`admin`、`member` 或 `viewer` |
+| `token_expires_in_days` | integer | 否 | 生命周期（天）；`0` 表示永不过期。省略则使用 `auth.user_token_ttl_days`。大于 `3650` 的值会被拒绝。 |
+
+| 状态 | 何时 |
+| --- | --- |
+| `200` | 响应是 `{"user":{...},"membership":{...},"token":"flu_..."}` |
+| `400` | 无效邮箱或名称、未知角色或过期时间过长 |
+| `403` | 调用方的角色不能授予所请求的角色 |
+| `409` | 该邮箱的账户已存在 |
+
+新账户还会获得一个个人组织。`user.create` 审计条目记录过期时间，从不记录令牌。
+
+```bash
+curl -sS -X POST "$FLEET_URL/api/v1/users" \
+  -H "Authorization: Bearer $FLEET_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"org_id":"org_default","email":"ada@example.com","name":"Ada","role":"member"}'
+```
+
+<Aside type="danger" title="令牌只显示一次">
+  响应是明文令牌唯一出现的一次。请立即保存它。如果丢失，请轮换令牌。
+</Aside>
+
+## 更改账户状态
+
+`POST /api/v1/users/{id}/disable` 阻止 bearer 令牌并撤销每个浏览器会话。正在运行的智能体不会被停止：那些进程归守护进程所有。账户及其成员关系保留，因此可以恢复。
+
+`POST /api/v1/users/{id}/enable` 恢复已禁用的账户。先前的 bearer 令牌重新生效；如果它可能在账户禁用期间泄漏，请先轮换它。已撤销的浏览器会话保持撤销状态。
+
+两者都返回更新后的 `User`。管理员不能更改自己的账户状态（`400`）。`member` 和 `viewer` 收到 `403`；另一组织的用户返回 `404`。禁用两次是幂等的。
+
+## 删除用户
+
+`DELETE /api/v1/users/{id}` 永久移除账户并返回 `204`。身份链接、浏览器会话、成员关系和待接受邀请随之删除。机器、工作区、智能体会话和审计行不受影响；审计行保留操作者名称快照。
+
+管理员不能删除自己（`400`）。未知或跨组织用户返回 `404`。
+
+## 轮换令牌
+
+`POST /api/v1/users/{id}/rotate-token` 返回 `{"user_id":"...","token":"flu_...","token_expires_at":"..."}`。先前的令牌立即停止工作。
+
+`expires_in_days` 覆盖配置的生命周期：`0` 表示永不过期，大于 `3650` 的值返回 `400`。省略它会保持空请求体约定并应用 `auth.user_token_ttl_days`。
+
+用户可以无需 admin 角色轮换自己的令牌，包括 `viewer`。轮换另一用户的令牌需要同一组织中的 Admin；其他任何人收到 `403`，未知或外部用户收到 `404`。`user.rotate_token` 审计条目记录过期时间，从不记录令牌。
+
+## 关联的登录方式
+
+`GET /api/v1/me/identities` 返回链接到已登录账户的外部身份，最旧的在前：
+
+```json
+[
+  {
+    "id": "ident_...",
+    "provider": "github",
+    "email": "ada@example.com",
+    "login": "ada",
+    "created_at": "2026-01-02T03:04:05Z",
+    "last_login_at": "2026-01-03T03:04:05Z"
+  }
+]
+```
+
+不暴露提供程序侧的主体标识。引导 admin 令牌没有账户，会收到 `403`。
+
+`DELETE /api/v1/me/identities/{id}` 取消链接一个身份并返回 `204`。移除提供程序链接会保留账户、其成员关系、机器、工作区、会话和审计行。另一账户的身份返回 `404`。当该身份是最后一个可用的登录方式时，请求会以 `409` 失败：请先链接另一个提供程序或保留未过期的用户令牌。每次取消链接都以 `auth.identity.unlink` 记入审计，并包含提供程序。
+
+## 组织
+
+`GET /api/v1/orgs` 返回调用方所属的每个组织及其角色，最旧的在前：
+
+```json
+[
+  {
+    "organization": {
+      "id": "org_default",
+      "name": "Default",
+      "kind": "team",
+      "owner_user_id": "user_...",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "role": "owner"
+  }
+]
+```
+
+`kind` 为 `personal` 或 `team`。每个账户都有一个个人组织，按需惰性创建，并在存在团队时从切换器中隐藏。个人空间可以重命名，但不能删除或离开。
+
+`POST /api/v1/orgs` 创建团队组织并使调用方成为其所有者。引导令牌会创建一个无主组织；添加的第一个所有者成员关系会接管它。
+
+`PATCH /api/v1/orgs/{org_id}` 重命名组织并要求所有权。`DELETE /api/v1/orgs/{org_id}` 软删除团队组织并返回 `202`。其机器保持注册但失去所有者；删除绝不会移除机器、工作区、会话或审计历史。删除还会撤销每个成员关系，并移除待接受邀请和未使用的配对码。该行会保留 `retention.deleted_org_grace_days`（默认 30 天），然后被永久清除；已接受的邀请和已使用的配对码随之删除。清除仍然绝不会移除机器、工作区、会话或审计行。将宽限期设置为 `0` 可禁用清理。引导 admin 列出并认领无主机器：
+
+```http
+GET /api/v1/admin/unowned-machines
+POST /api/v1/admin/claim-machine   {"machine_id":"...","org_id":"..."}
+```
+
+## 成员
+
+`GET /api/v1/orgs/{org_id}/members` 返回 `OrgMember` 记录，包含 `user_id`、`email`、`name`、`avatar_url`、`role` 和时间戳。除非调用方管理该组织，否则不包含邮箱。
+
+`POST /api/v1/orgs/{org_id}/members` 通过邮箱添加现有账户：
+
+```json
+{ "email": "ada@example.com", "role": "member" }
+```
+
+`PATCH /api/v1/orgs/{org_id}/members/{user_id}` 更改角色，`DELETE` 移除成员。规则：
+
+- Admin 可以授予 owner 以下的角色；只有 Owner 可以授予 `owner`。
+- 最后一个 Owner 永远不能被移除或降级（`409`）。
+- 只有 Owner 可以移除 Owner。
+- `POST /api/v1/orgs/{org_id}/leave` 离开团队组织；最后一个 Owner 必须先转移所有权（`409`）。
+
+## 邀请
+
+邀请尚无账户的邮箱：
+
+```json
+{ "email": "new@example.com", "role": "member" }
+```
+
+响应是 `{"invitation":{...},"token":"..."}`。令牌只显示一次，且不会发送任何邮件；请通过带外方式分享它。当用户使用该已验证邮箱通过 OAuth 登录时，邀请会被接受并创建成员关系。Admin 不能邀请已有账户的邮箱（`409`），除非自己是 Owner，否则不能授予 `owner`。
+
+`GET /api/v1/orgs/{org_id}/invitations` 列出待接受的邀请，`DELETE /api/v1/orgs/{org_id}/invitations/{invitation_id}` 撤销其中一个。
+
+## 审计
+
+`GET /api/v1/audit` 返回 `{"entries":[...]}`，最新的在前，过滤到调用方所属组织；旧版 admin 可以看到每个组织。
+
+| 查询 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `limit` | integer | 否 | 最大条目数；默认 `100`，限制在 `1` 到 `500` |
+
+每个条目包含 `id`、`actor`、`action`、`subject`、`details` 和 `created_at`。`subject` 通常是工作区、用户或组织 id。Git 写入包含 `outcome`（`ok`、`denied` 或 `error`）。管理操作，例如 `user.create`、`user.disable`、`org.member.role`、`auth.login` 和 `auth.session.create` 在不含机密的情况下记录。
+
+身份事件也有结构化记录：
+
+- `auth.login` 携带认证此次登录的提供程序。
+- 来自 OAuth 登录的 `user.create` 包含提供程序、`source: "oauth"`，以及该账户是否来自引导管理员列表。
+- 当 OAuth 身份因已验证邮箱匹配而附加到现有账户时，写入 `auth.identity.link`。它记录提供程序和 `reason: "email_match"`。
+- 当用户取消链接一个登录身份时，写入 `auth.identity.unlink`。它记录提供程序。
+- `org.purge` 由保留清理程序以操作者 `retention` 在移除组织行的同一事务中写入。它记录组织名称及其软删除时间戳，因此该条目是留存的记录。
+- `org.member.add` 包含角色，并且对于登录时接受邀请的情况，还包含 `source: "invitation"` 和邀请 id。
+
+## 配对码
+
+`POST /api/v1/pairing/codes` 创建守护进程用于兑换配对的一次性码。
+
+| 字段 | 类型 | 必填 | 描述 |
+| --- | --- | --- | --- |
+| `org_id` | string | 否 | 目标组织；用户 Admin 会被强制为自身组织 |
+| `machine_name` | string | 否 | 配对期间显示的提示 |
+
+响应包含 `id`、`code`、`expires_at` 和 `org_id`。未知组织返回 `404`；`member` 和 `viewer` 收到 `403`。配对码创建会在一个事务中写入该码及其审计行。
+
+<Aside type="note" title="删除组织会保留其机器">
+  软删除移除成员关系、待接受邀请和未使用的配对码，并将机器所有权设为无主。
+  保留宽限期过后，组织行被永久清除，这也会移除已接受的邀请和已使用的配对码。
+  机器、工作区、智能体会话和审计历史永远不会被删除。只有引导令牌可以列出和认领
+  无主机器。
+</Aside>
+
+## 备份
+
+`GET /api/v1/admin/backup` 以 `application/vnd.sqlite3` 返回一致的 `VACUUM INTO` 快照，并附带下载文件名。只有引导令牌可以调用它；用户令牌收到 `403`。响应的审计记录为 `admin.backup`，不包含凭据。恢复是离线操作：停止 admin，替换其数据库，然后再次启动。`fleet admin restore` 会自动完成交换，并将先前的数据库保留为 `.bak` 文件。
+
+## 相关链接
+
+- [REST API 概览](/fleet/reference/api/)
+- [会话和权限](/fleet/reference/api/sessions-and-permissions/)
+- [Git](/fleet/reference/api/git/)
+- [用户和角色指南](/fleet/guides/users-and-roles/)
+- [错误](/fleet/reference/errors/)

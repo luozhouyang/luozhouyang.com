@@ -1,0 +1,75 @@
+---
+title: 持久化请求
+description: 使用 anyapi-go 的 Start、快照以及 Requests.Get/Wait 处理长时间运行或异步任务。
+sidebar:
+  order: 5
+---
+
+大多数调用会同步返回结果。`Run` 和生成的方法也会跟进 HTTP 202 持久化快照，直到任务到达终态结果或调用截止时间。如需显式控制，请使用 `Start` 和 `Requests` 服务。
+
+## 启动持久化任务
+
+```go
+started, err := client.Start(ctx, "some.slug", input)
+if err != nil {
+	panic(err)
+}
+if started.IsSnapshot() {
+	// HTTP 202: persist the ID and resume later.
+	fmt.Println("request id:", started.Snapshot.RequestID)
+} else {
+	// HTTP 200: completed immediately or replayed.
+	fmt.Println("cost:", started.Result.CostUSD)
+}
+```
+
+`Start` 会发送 `Prefer: respond-async`：
+
+- HTTP 200 响应会立即返回 `Result`（已完成或重放）。
+- HTTP 202 响应会返回带有持久化请求 ID 的 `Snapshot`。
+
+`StartResult` 提供 `IsSnapshot() bool`，用于报告 `Snapshot` 是否非 nil。
+
+## 稍后检查与等待
+
+```go
+snapshot, err := client.Requests.Get(ctx, requestID)
+result, err := client.Requests.Wait(ctx, requestID, anyapi.WithRequestTimeout(2*time.Minute))
+```
+
+`Requests.Get` 获取当前的 `RequestSnapshot[json.RawMessage]`。`Requests.Wait` 会轮询直到请求成功、失败或调用截止时间到达。
+
+## 快照字段
+
+`RequestSnapshot[T]` 暴露以下内容：
+
+| 字段 | 含义 |
+| --- | --- |
+| `RequestID` | 持久化请求标识符。 |
+| `SKU` | 正在执行的 SKU slug。 |
+| `Status` | `queued`、`running`、`succeeded`、`failed` 或 `expired`。 |
+| `CreatedAt`, `CompletedAt`, `ExpiresAt` | 生命周期时间戳。 |
+| `RetryAfterSeconds` | 建议的轮询延迟；缺省时默认为 2 秒。 |
+| `Result` | 成功时的终态运行结果。 |
+| `Error` | 失败时的稳定错误码。 |
+| `ResultExpired` | 当存储的结果已过期时为 true。 |
+
+状态常量：`RequestStatusQueued`、`RequestStatusRunning`、`RequestStatusSucceeded`、`RequestStatusFailed` 和 `RequestStatusExpired`。
+
+## 待处理与过期结果
+
+当整体调用截止时间已到而持久化任务仍可恢复时，`Run` 和 `Wait` 会返回 `*anyapi.RequestPendingError`。它携带 `DurableRequestID`：
+
+```go
+var pending *anyapi.RequestPendingError
+if errors.As(err, &pending) {
+	// Resume later with:
+	// client.Requests.Wait(ctx, pending.DurableRequestID)
+}
+```
+
+如果请求已完成但存储的结果已过期，SDK 会返回状态码 410、错误码 `result_expired` 的 `*anyapi.AnyAPIError`。没有结果的终止性 failed/expired 状态会返回：`Status: 502`、`RequestID`，以及存在时的存储错误 `Code`。
+
+## Run 如何跟进持久化任务
+
+`Run` 和生成的方法将 HTTP 202 视为异步任务，并轮询 `/v1/requests/{id}`，直到快照不再处于 `queued` 和 `running`，或到达调用截止时间。每次轮询都遵循 `RetryAfterSeconds`（最少 1 秒），且绝不会在截止时间之后轮询。该超时预算从调用开始时计时，因此 `WithTimeout` / `WithRequestTimeout` 覆盖初始请求加上所有等待时间。

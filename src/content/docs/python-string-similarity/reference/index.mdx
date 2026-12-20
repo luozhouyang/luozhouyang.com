@@ -1,0 +1,57 @@
+---
+title: 参考
+description: strsimpy 0.5.0 的 API、版本和发布参考。
+sidebar:
+  group:
+    label: 参考
+  order: 4
+---
+
+本参考记录了 `strsimpy` 0.5.0 的公开接口。该库是一个 Rust 扩展，带有一层很薄的 Python 封装层；类名、构造函数选项和历史模块路径均从纯 Python 版本保留下来。
+
+<CardGrid>
+  <Card title="API 参考" icon="ph:book-open-text" href="/python-string-similarity/reference/api/">
+    每个公开类及其模块、构造函数默认值、方法、返回类型、ABC 注册和 pickle 支持。
+  </Card>
+  <Card title="变更日志" icon="ph:clock-counter-clockwise" href="/python-string-similarity/reference/changelog/">
+    0.5.0 中的变化，以及 GitHub 上完整发布历史的链接。
+  </Card>
+</CardGrid>
+
+## 版本与平台
+
+- 包版本：`strsimpy` 0.5.0。在运行时可通过 `strsimpy.__version__` 读取。
+- Python：3.10 及更新版本。预构建的 abi3 wheel 覆盖 Linux（manylinux 和 musllinux，x86_64 和 aarch64）、macOS（x86_64 和 arm64）以及 Windows x64。
+- 从源码构建需要 Rust 1.85 或更新版本以及 `maturin`。
+
+## 导入路径
+
+每个公开类和 `shingle_profile` 辅助函数都可以从包根路径导入：
+
+```python
+from strsimpy import Jaccard, Levenshtein, NormalizedCompressionDistance
+
+from strsimpy.levenshtein import Levenshtein as SameLevenshtein
+```
+
+按模块导入返回的对象与包根路径导出的对象相同。基类位于 `strsimpy.string_distance`、`strsimpy.string_similarity` 和 `strsimpy.shingle_based` 中。
+
+## 族系
+
+| 族系 | 公开类 |
+| --- | --- |
+| 编辑与序列 | `Levenshtein`、`NormalizedLevenshtein`、`WeightedLevenshtein`、`Damerau`、`OptimalStringAlignment`、`JaroWinkler`、`StrCmp95`、`MLIPNS`、`LongestCommonSubsequence`、`MetricLCS`、`RatcliffObershelp`、`NGram` |
+| Shingle 与集合 | `QGram`、`Cosine`、`Jaccard`、`SorensenDice`、`OverlapCoefficient`、`Tversky`、`Tanimoto` |
+| Token | `Bag`、`MongeElkan` |
+| 序列对齐 | `NeedlemanWunsch`、`SmithWaterman`、`Gotoh` |
+| 压缩 | `NormalizedCompressionDistance` |
+| 实验性 | `SIFT4`、`SIFT4Options` |
+| 基类与辅助函数 | `StringDistance`、`NormalizedStringDistance`、`MetricStringDistance`、`StringSimilarity`、`NormalizedStringSimilarity`、`ShingleBased`、`shingle_profile` |
+
+[API 参考](/python-string-similarity/reference/api/)按精确的构造函数、方法、返回类型和注册信息对这些类进行了分组。
+
+## 相关指南
+
+- [选择算法](/python-string-similarity/guides/choosing-an-algorithm/)
+- [语义、限制与差异](/python-string-similarity/guides/compatibility/)
+- [性能](/python-string-similarity/guides/performance/)

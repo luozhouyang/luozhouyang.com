@@ -1,0 +1,216 @@
+---
+title: "数据库设计：作为单一事实来源的结账会话"
+description: 为什么你需要在业务逻辑与支付网关之间有一张本地结账会话表——以及为什么网关 metadata 是一个陷阱。
+sidebar:
+  order: 23
+---
+
+这里有一个 bug，如果你天真地构建支付集成，它就会缠上你：顾客付了钱，webhook 触发，而你的处理器需要创建订单。但 webhook 载荷里不含你的购物车 ID、用户 ID 或折扣码。这些上下文去哪了？
+
+如果你把它们塞进网关的 `metadata` 字段，用 Stripe 可能没问题。但一旦你接入 PayPal——其中 `custom_id` 是一个 127 字符的字符串，且没有结构保证——你的上下文就会丢失。订单被创建却没有行项目。购物车永远不被清空。折扣永远不被记录。
+
+解决办法是一张 `checkout_sessions` 表。它是没人会在为时已晚之前想起的最重要的表。
+
+## 网关 Metadata 的问题
+
+Stripe 和 PayPal 都允许你给支付附加自定义数据：
+
+- Stripe：`metadata`——键值映射，最多 50 个键，每个值 500 字符。可靠。
+- PayPal：`custom_id`——单个字符串，127 字符。无结构。并非所有 webhook 路径都保证携带。
+
+诱人的做法：
+
+```typescript
+// Don't do this
+const session = await stripe.checkout.sessions.create({
+  metadata: {
+    cartId: "crt_abc123",
+    userId: "usr_def456",
+    discountCodeId: "dsc_ghi789",
+    discountAmountCents: "500",
+  },
+});
+```
+
+这在 Stripe 上可行。然后你加上 PayPal：
+
+```typescript
+// This is where it breaks
+const order = await paypal.orders.create({
+  purchase_units: [{
+    custom_id: JSON.stringify({
+      cartId: "crt_abc123",
+      userId: "usr_def456",
+      discountCodeId: "dsc_ghi789",
+      discountAmountCents: 500,
+    }),
+    // ...
+  }],
+});
+```
+
+问题：
+1. `custom_id` 是 127 字符。那段 JSON 是 95 字符。用户 ID 再长一点就溢出了。
+2. PayPal 针对 `PAYMENT.CAPTURE.COMPLETED` 的 webhook 并不总是包含 `custom_id`。回退的对账路径会完全丢失你的上下文。
+3. 你在一个绝不能崩溃的 webhook 处理器里，从强类型字符串字段中解析 JSON。一个格式错误的载荷，订单就不再被创建。
+
+业界最佳实践（Stripe 自己的架构以及 Primer、Spreedly 这类支付编排层都采用）：**永远不要依赖网关 metadata 承载内部上下文。**
+
+## 解决方案：本地会话行
+
+```sql
+CREATE TABLE checkout_sessions (
+  id TEXT PRIMARY KEY,
+  gateway TEXT NOT NULL,
+  gateway_session_id TEXT UNIQUE,
+  cart_id TEXT REFERENCES carts(id),
+  user_id TEXT REFERENCES users(id),
+  email TEXT,
+  discount_code_id TEXT REFERENCES discount_codes(id),
+  discount_amount_cents INTEGER NOT NULL DEFAULT 0,
+  subtotal_cents INTEGER NOT NULL DEFAULT 0,
+  shipping_cents INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+```
+
+这一行在调用网关**之前**创建。它保存了 webhook 处理器需要的一切。网关只需要返回它的交易 ID——其他所有东西都在本地解析。
+
+## 生命周期
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  POST /api/checkout                                              │
+│                                                                  │
+│  1. 校验购物车，计算金额                                         │
+│  2. INSERT checkout_sessions (status=pending, gateway_session_id=NULL) │
+│  3. 调用 gateway.createCheckout(...)                             │
+│  4. UPDATE checkout_sessions SET gateway_session_id = result.id  │
+│  5. 返回 { url } 给客户端                                        │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼ （顾客在网关页面完成支付）
+┌─────────────────────────────────────────────────────────────────┐
+│  Webhook / Capture 处理器                                        │
+│                                                                  │
+│  1. 从 webhook/capture 响应接收 gateway_session_id               │
+│  2. SELECT * FROM checkout_sessions                              │
+│     WHERE gateway_session_id = ?                                 │
+│  3. 如果未找到 → 记录日志并返回（未知会话）                      │
+│  4. 如果 status = 'completed' → 返回（幂等，已处理）             │
+│  5. 从该行读取 cart_id、user_id、折扣                            │
+│  6. 由购物车创建订单 + 订单条目                                  │
+│  7. 清空购物车                                                   │
+│  8. UPDATE checkout_sessions SET status = 'completed'            │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+会话行是桥梁。它把上下文带过跳转到网关再返回的过程。网关是黑盒，它收钱并返回交易 ID。其他一切都是你的。
+
+## 为什么 `gateway_session_id` 在插入时可空
+
+看第 2 步：该行插入时 `gateway_session_id = NULL`。网关交易 ID 只有在第 3 步（网关调用返回）之后才知道。存在一个短暂窗口：行已存在，却还没有网关链接。
+
+为什么不先调用网关再插入？因为如果网关调用成功而插入失败（数据库错误、Worker 超时），你已经向顾客收了钱，却没有结账记录。webhook 会触发，找不到会话，订单就丢了。
+
+先插入，就能保证在钱移动之前记录已存在。第 4 步的回填只是一次简单的 UPDATE。如果它失败，你会有一个没有网关 ID 的 pending 会话——可以通过查询网关 API 的近期会话恢复。
+
+`gateway_session_id` 上的 `UNIQUE` 约束允许 NULL（SQLite 将 NULL 视为互不相同）。多个会话可以同时处于没有网关 ID 的 pending 状态。一旦设置，该 ID 唯一——不会有两个会话共享同一笔网关交易。
+
+## 状态字段：幂等锚点
+
+```typescript
+status: text("status").notNull().default("pending"),
+```
+
+取值：`pending`、`completed`、`failed`。
+
+这就是幂等机制。webhook 会多次触发。Stripe 在超时时重试。PayPal 既发送同步 capture 响应，又发送异步 webhook。没有去重，你就会创建重复订单。
+
+检查很简单：
+
+```typescript
+if (session.status === "completed") {
+  return null;  // already processed, no-op
+}
+```
+
+为什么不在订单表上去重（检查是否存在带有该 `gateway_session_id` 的订单）？因为会话检查更快（通过唯一索引做单行查找），语义也更清晰。会话是工作单元。订单是结果。你检查工作单元，而不是结果。
+
+## 为什么要存金额？
+
+会话存储了 `subtotal_cents`、`shipping_cents`、`total_cents`。但订单也存这些。这不是冗余吗？
+
+是的，而且是刻意为之。会话金额是**呈现给网关**的金额。订单金额是**网关确认**的金额。在正常路径下，二者相同。在边界情况下（货币转换、网关舍入），它们可能差一分钱。
+
+两者都保留让你可以对账：“我们要求网关收 55.99 美元，它收了 55.99 美元。”如果出现分歧，你有审计轨迹。
+
+更实际地说：会话金额在结账时计算（调用网关之前）。订单金额来自 webhook 载荷（支付之后）。如果 webhook 载荷缺少金额（PayPal 的 webhook 有时省略明细），会话行就是回退来源。
+
+## 折扣上下文
+
+```typescript
+discountCodeId: text("discount_code_id").references(() => discountCodes.id),
+discountAmountCents: integer("discount_amount_cents").notNull().default(0),
+```
+
+折扣在结账时解析并冻结在会话中。为什么不只存折扣码字符串，等到 webhook 时再解析？
+
+因为折扣码可能在结账与 webhook 之间被停用。顾客输入了有效码，看到了折扣价，并完成了支付。如果管理员就在那 30 秒窗口内停用了该码，webhook 处理器会拒绝这个折扣。顾客付了 47.50 美元，系统却认为他们欠 50 美元。一片混乱。
+
+把折扣冻结在会话中意味着：“在结账那一刻，这个折扣是有效的，金额就是这个。”webhook 处理器信任会话，而不是折扣码的当前状态。
+
+## 确认流程与网关无关
+
+这就是回报。`createOrderFromPayment` 函数不知道也不关心用的是哪个网关：
+
+```typescript
+async function createOrderFromPayment(db, event, gatewayName, request) {
+  const session = await getSessionByGatewayId(db, event.sessionId);
+  if (!session) return null;
+  if (session.status === "completed") return null;
+
+  // Everything below is identical for Stripe and PayPal
+  const cartItems = await getCartItems(db, session.cartId);
+  const order = await createOrder(db, session, cartItems, event);
+  await clearCart(db, session.cartId);
+  await markSessionCompleted(db, session.id);
+  return order.id;
+}
+```
+
+网关相关代码被隔离在两处：
+1. `createCheckout`——如何调用网关。
+2. `verifyWebhook` / `captureOrder`——如何把网关响应解析成 `WebhookEvent`。
+
+这两个边界之间的一切都是共享的。增加第三个网关（Adyen、Square）意味着实现一个新类。会话表、订单创建逻辑、购物车清空——全都不变。
+
+## 这张表替代了什么
+
+在这张表存在之前，系统把上下文放在 Stripe 的 `metadata` 中：
+
+```typescript
+// Old approach (fragile)
+metadata: { cartId, userId, discountCodeId }
+```
+
+而 webhook 处理器解析它：
+
+```typescript
+// Old approach (breaks with PayPal)
+const { cartId, userId } = session.metadata;
+```
+
+会话表用一次数据库查找取代了这一切。成本是每次结账多一行。收益是：网关无关的确认、没有 metadata 大小限制、没有字符串化解析，以及每次结账尝试（包括放弃的）都留下永久审计轨迹。
+
+## 被放弃的会话
+
+一个 `status = 'pending'` 且没有对应订单的会话就是被放弃的结账。顾客开始了但没完成。
+
+这些行会逐渐积累。它们对分析（放弃率）和调试（“顾客说付了钱但没有创建订单——我看看他们的会话”）都很有用。
+
+我们不会激进地清理它们。它们很小（每条约 200 字节）。在独立商店规模下，一年的放弃结账大概 10,000 行——2MB。不值得为此跑清理 cron。

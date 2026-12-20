@@ -1,0 +1,82 @@
+---
+title: 客户端与请求选项
+description: 配置 anyapi-go 的默认值、超时、重试、幂等以及单次调用选项。
+sidebar:
+  order: 2
+---
+
+## 客户端选项
+
+使用函数式选项构造客户端：
+
+```go
+client, err := anyapi.NewClient(
+	anyapi.WithAPIKey(key),
+	anyapi.WithBaseURL(anyapi.DefaultBaseURL), // default
+	anyapi.WithHTTPClient(httpClient),         // default &http.Client{}
+	anyapi.WithTimeout(5*time.Minute),         // default DefaultTimeout
+	anyapi.WithMaxRetries(2),                  // default 2
+	anyapi.WithMaxInProgressWait(60*time.Second),
+	anyapi.WithIdempotency(anyapi.IdempotencyAuto), // or IdempotencyOff
+)
+```
+
+| 常量 | 默认值 |
+| --- | --- |
+| `DefaultBaseURL` | `https://api.getanyapi.com` |
+| `DefaultTimeout` | 5 分钟（与网关执行预算一致） |
+| `DefaultMaxRetries` | 首次尝试之后的 2 次重试 |
+| `DefaultMaxInProgressWait` | 60 秒 |
+
+| 选项 | 说明 |
+| --- | --- |
+| `WithAPIKey(key)` | 设置 API 密钥。省略时，`NewClient` 会读取 `ANYAPI_API_KEY`。 |
+| `WithBaseURL(url)` | 覆盖网关基础 URL。末尾的斜杠会被去除。 |
+| `WithHTTPClient(client)` | 使用调用方提供的 `*http.Client`。每次请求的 context 超时仍然生效。 |
+| `WithTimeout(d)` | 单次请求超时。必须大于零。 |
+| `WithMaxRetries(n)` | 首次尝试之后的重试次数。不得为负数。 |
+| `WithMaxInProgressWait(d)` | 整个调用等待 `409 idempotency_in_progress` 结束的总预算。设为零时会立即暴露该 409 错误。 |
+| `WithIdempotency(mode)` | `IdempotencyAuto`（默认）或 `IdempotencyOff`。 |
+
+即使请求选项提供了密钥，`IdempotencyOff` 也会禁用 `Idempotency-Key` 请求头。
+
+## 请求选项
+
+将单次调用选项传递给任意生成的方法或 `Run`：
+
+```go
+result, err := client.Google.Search(ctx, input,
+	anyapi.WithFields("title", "link"),
+	anyapi.WithMaxItems(5),
+	anyapi.WithSummary(true),
+	anyapi.WithRequestTimeout(90*time.Second),
+	anyapi.WithRequestMaxRetries(1),
+	anyapi.WithRequestMaxInProgressWait(30*time.Second),
+	anyapi.WithIdempotencyKey("my-request-key"),
+)
+```
+
+无效的请求选项值会在发送任何请求之前返回 `*anyapi.AnyAPIError`：包括负数 `maxItems`、非正数超时、负数重试次数或负数 in-progress 等待时间。
+
+## 幂等
+
+默认情况下，每个计费 POST 都会获得一个自动生成的可打印 ASCII 幂等键，重试会复用这个完全相同的键。`WithIdempotencyKey` 可覆盖它；校验会拒绝超出 1–255 字节可打印 ASCII（`0x21`–`0x7e`）范围的键。
+
+对于分页 SKU 调用，显式幂等键会按页派生（`key-p1`、`key-p2`，依此类推）。
+
+## 重试
+
+- **429 响应**会重试，并在延迟不超过 8 秒时遵循 `Retry-After`。更长的延迟会立即以设置好 `RetryAfter` 的 `*anyapi.RateLimitedError` 返回。
+- **409 `idempotency_in_progress`** 会在整个调用的 `MaxInProgressWait` 预算内等待并重试。其他 409 响应为终止性错误。
+- **计费 POST 的网络故障**仅在能够证明确实发生在请求发送之前（DNS 或 dial/proxy-connect）时才会重试。对于计费 POST，含义不明的传输故障绝不会重试。
+- **超时**按每次尝试计算，且从不重试。
+
+退避从 500 ms 开始，逐次翻倍，最高 8 秒，并带有抖动。
+
+## 超时
+
+`WithTimeout` 设置客户端范围的单次请求超时。`WithRequestTimeout` 为单次调用覆盖它。对于 `Run` 和生成的方法，返回 HTTP 202 的持久化任务会一直被跟进，直到整体调用截止时间；如果任务仍在运行时截止时间已到，SDK 会返回带有持久化请求 ID 的 `*anyapi.RequestPendingError`。
+
+## User-Agent
+
+SDK 发送 `anyapi-go/<Version>` 作为 `User-Agent`，本版本的 `Version` 为 `1.0.0`。

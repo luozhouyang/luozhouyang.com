@@ -1,0 +1,80 @@
+---
+title: 算法
+description: 选择字符串相似度、距离、对齐或压缩度量，并了解其精确语义。
+sidebar:
+  order: 2
+  group:
+    label: 算法
+---
+
+`strsimpy` 按所执行的比较类型对其算法进行分组。下面的页面涵盖了每个公开类的公式、复杂度、空输入行为和已知限制。
+
+<CardGrid>
+  <Card title="编辑距离" icon="ph:pencil-simple-line" href="/python-string-similarity/algorithms/edit-distance/">
+    Levenshtein、加权 Levenshtein、Damerau、Optimal String Alignment、MLIPNS 和 Strcmp95。
+  </Card>
+  <Card title="序列相似度" icon="ph:arrows-left-right" href="/python-string-similarity/algorithms/sequence-similarity/">
+    Jaro-Winkler、最长公共子序列、Metric LCS 和 Ratcliff-Obershelp。
+  </Card>
+  <Card title="基于 Shingle 的算法" icon="ph:grid-four" href="/python-string-similarity/algorithms/shingle-based/">
+    N-Gram、Q-Gram、Cosine、Jaccard、Sorensen-Dice、Overlap、Tversky 和 Tanimoto。
+  </Card>
+  <Card title="基于 Token 的算法" icon="ph:list-dashes" href="/python-string-similarity/algorithms/token-based/">
+    用于 token 或字符多重集的 Bag distance 和 Monge-Elkan。
+  </Card>
+  <Card title="序列对齐" icon="ph:rows" href="/python-string-similarity/algorithms/alignment/">
+    Needleman-Wunsch、Smith-Waterman 和 Gotoh 得分，可选返回对齐路径。
+  </Card>
+  <Card title="压缩" icon="ph:file-zip" href="/python-string-similarity/algorithms/compression/">
+    使用游程编码器的归一化压缩距离。
+  </Card>
+  <Card title="实验性算法" icon="ph:flask" href="/python-string-similarity/algorithms/experimental/">
+    SIFT4、其选项及其分词器。
+  </Card>
+</CardGrid>
+
+## 选择度量
+
+使用[选择指南](/python-string-similarity/guides/choosing-an-algorithm/)进行面向任务的比较。简而言之：
+
+- 当需要编辑次数时，使用 **Levenshtein** 或 **Damerau**；需要 0-1 分数时，选择归一化变体。
+- 对短名称和拼写错误较多的记录链接，使用 **Jaro-Winkler** 或 **Strcmp95**。
+- 对以 shingle 或集合表示的文档，使用 **Jaccard**、**Cosine**、**Tversky** 或 **Tanimoto**。
+- 对名称或短地址等 token 序列，使用 **Monge-Elkan**。
+- 需要对齐路径或仿射空位评分时，使用 **alignment** 类；想要 Gestalt/difflib 风格的比率时，使用 **Ratcliff-Obershelp**。
+- 仅当基于压缩器的距离适用且其限制可接受时，才使用 **NormalizedCompressionDistance**。
+
+## 属性一览
+
+| 类 | 类型 | 归一化 | 度量 | 说明 |
+| --- | --- | --- | --- | --- |
+| `Levenshtein` | 距离 | 否 | 是 | 统一的编辑代价 |
+| `NormalizedLevenshtein` | 距离 + 相似度 | 是 | 否 | 编辑次数除以较长字符串长度 |
+| `WeightedLevenshtein` | 距离 | 否 | 否 | 可调用对象定义插入、删除和替换代价 |
+| `Damerau` | 距离 | 否 | 是 | 不受限的相邻换位 |
+| `OptimalStringAlignment` | 距离 | 否 | 否 | 受限换位；提供 `alignment()` |
+| `JaroWinkler` | 相似度 + 距离 | 是 | 否 | 带前缀加成的 Jaro 分数 |
+| `MLIPNS` | 相似度 + 距离 | 是 | 否 | 二值产品名称启发式 |
+| `Strcmp95` | 相似度 + 距离 | 是 | 否 | 人口普查局 Jaro-Winkler 变体 |
+| `LongestCommonSubsequence` | 距离 | 否 | 否 | 仅插入和删除 |
+| `MetricLCS` | 距离 | 是 | 是 | 归一化 LCS 距离 |
+| `RatcliffObershelp` | 相似度 + 距离 | 是 | 否 | Gestalt 模式匹配 |
+| `NGram` | 距离 | 是 | 否 | Kondrak 的归一化 n-gram 距离 |
+| `QGram` | 距离 | 否 | 否 | L1 轮廓距离 |
+| `Cosine` | 相似度 + 距离 | 是 | 否 | 轮廓余弦 |
+| `Jaccard` | 相似度 + 距离 | 是 | 是 | Shingle 集合 |
+| `SorensenDice` | 相似度 + 距离 | 是 | 否 | Shingle 集合 |
+| `OverlapCoefficient` | 相似度 + 距离 | 是 | 否 | Shingle 集合 |
+| `Tversky` | 相似度 + 距离 | 是 | 否 | 当 `alpha != beta` 时非对称 |
+| `Tanimoto` | 相似度 + 距离 | 是 | 是 | 标准集合 Tanimoto（Jaccard） |
+| `Bag` | 距离 | 否 | 是 | 字符多重集距离 |
+| `MongeElkan` | 相似度 + 距离 | 是 | 否 | Token 序列 |
+| `NeedlemanWunsch` | 得分 + 对齐 | 否 | 否 | 全局，线性空位 |
+| `SmithWaterman` | 得分 + 对齐 | 否 | 否 | 局部，线性空位 |
+| `Gotoh` | 得分 + 对齐 | 否 | 否 | 全局，仿射空位 |
+| `NormalizedCompressionDistance` | 距离 | 否 | 否 | 仅 RLE 压缩器 |
+| `SIFT4` | 距离 | 否 | 否 | 实验性 |
+
+<Aside type="caution" title="归一化不等同于度量">
+归一化值位于 0 和 1 之间。度量还额外满足三角不等式。归一化 Levenshtein、Jaro-Winkler、Tversky 和 Ratcliff-Obershelp 都不是度量。详情参见[选择算法](/python-string-similarity/guides/choosing-an-algorithm/)。
+</Aside>

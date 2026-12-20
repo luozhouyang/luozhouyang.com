@@ -1,0 +1,98 @@
+---
+title: 提供程序
+description: 每个 Fleet 提供程序的能力矩阵、集成命令、二进制文件发现和智能体类型。
+sidebar:
+  order: 4
+---
+
+提供程序适配器将一种智能体运行时转换为规范化的会话和事件。守护进程会为每个已注册的提供程序声明一个能力描述符，创建会话的请求可以显式指定一个提供程序，也可以回退到 `agent.default_provider`。
+
+适配器只报告它们实际实现的能力。下面的列表是代码库中的精确矩阵。
+
+## 能力矩阵
+
+| 能力 | `mock` | `claude` | `codex` | `opencode` | `generic` |
+| --- | --- | --- | --- | --- | --- |
+| `streaming` | 是 | 是 | 是 | 是 | 是 |
+| `interrupt` | 是 | 是 | 是 | 是 | 是 |
+| `resume` | 是 | 是 | 是 | 是 | 否 |
+| `permission_approval` | 是 | 否 | 是 | 是 | 否 |
+| `structured_events` | 是 | 是 | 是 | 是 | 否 |
+| `structured_diff` | 否 | 否 | 否 | 否 | 否 |
+| `session_persistence` | 是 | 是 | 是 | 是 | 否 |
+| `tool_calls` | 是 | 是 | 是 | 是 | 否 |
+| `images` | 否 | 否 | 否 | 否 | 否 |
+
+当 Claude 二进制文件支持 `--resume` 时，它会声明 `resume`；对于正常安装的 CLI，这是默认情况。Codex 和 OpenCode 与 mock 提供程序相匹配，只是它们不报告结构化差异。通用 PTY 适配器有意只支持流式传输和中断。
+
+<Aside type="note" title="权限审批">
+在此适配器中，Claude 的 stream-json 模式没有提供有文档记录的权限响应通道，因此 `permission_approval` 为 `false`。需要审批的 Claude 会话无法通过 Fleet 获得批准；如果你的工作流依赖该能力，请使用具有 `permission_approval` 的提供程序。
+</Aside>
+
+## Mock
+
+mock 提供程序在进程内运行，不需要外部二进制文件。它始终可用，并且除非配置另有说明，否则是默认提供程序。它会发出确定性的流式事件，并支持权限、恢复和工具调用，因此成为测试和本地开发的参考提供程序。
+
+## Claude Code
+
+- 二进制文件：`agent.claude_bin`，默认 `claude`。
+- 调用方式：CLI 以打印模式运行，参数为 `-p --input-format stream-json --output-format stream-json --include-partial-messages --verbose`。
+- 恢复：当二进制文件支持时，传入 `--resume <native session id>`。
+- 可用性：针对配置的可执行文件检查 `binary_exists`。
+
+## Codex
+
+- 二进制文件：`agent.codex_bin`，默认 `codex`。
+- 调用方式：`codex app-server --listen stdio://`，通过 stdio 使用 JSON-RPC 2.0。
+- 能力：原生权限审批、工具调用和恢复。
+- 可用性：针对配置的可执行文件检查 `binary_exists`。
+
+## OpenCode
+
+- 二进制文件：`agent.opencode_bin`，默认 `opencode`。
+- 集成：守护进程使用 OpenCode v2 HTTP API。首次使用时，它会以 `opencode serve --hostname 127.0.0.1 --port 0` 启动一个私有服务器，发现打印出的 URL 和 password，并为后续会话复用该服务器。
+- 现有服务器：设置 `OPENCODE_SERVER_URL`，并在服务器需要时设置 `OPENCODE_SERVER_PASSWORD`，以复用已在运行的实例。
+- 可用性：当配置了服务器 URL 或二进制文件存在时为 true。
+
+## 通用 PTY
+
+通用适配器在 PTY 中运行兼容终端的智能体，并将其输出作为文本流式传输。
+
+- 将 `FLEET_GENERIC_BIN` 设置为可执行文件来启用它。
+- 通过 `FLEET_GENERIC_ARGS` 传递参数，按空白字符拆分。
+- 可用性：针对该可执行文件检查 `binary_exists`。
+- 能力：仅支持流式传输和中断。不支持恢复、权限审批、结构化事件、会话持久化或工具调用映射。
+
+## 发现与可用性
+
+提供程序可用性会在守护进程声明其提供程序时重新计算。
+
+| 提供程序 | 可用性规则 |
+| --- | --- |
+| `mock` | 始终可用。 |
+| `claude` | `binary_exists(claude_bin)`。 |
+| `codex` | `binary_exists(codex_bin)`。 |
+| `opencode` | 配置了服务器 URL，或 `binary_exists(opencode_bin)`。 |
+| `generic` | `binary_exists(FLEET_GENERIC_BIN)`。 |
+
+当路径是文件时，`binary_exists` 接受包含 `/` 的绝对或相对路径，否则会搜索 `PATH`。已注册但不可用的提供程序仍会被列出，并带有 `available: false`，这样客户端就可以解释会话创建为何会失败。
+
+## 智能体类型
+
+会话会记录具体的智能体类型以及提供程序 ID：
+
+| 提供程序 | `agent_type` |
+| --- | --- |
+| `claude` | `claude-code` |
+| `codex` | `codex` |
+| `opencode` | `opencode` |
+| `mock` | `mock` |
+| `generic` | `generic` |
+
+mock 和 generic 适配器使用其提供程序 ID 作为智能体类型。
+
+## 会话行为
+
+提供程序选择是按会话进行的。`POST /api/v1/sessions` 和 `fleet admin sessions create` 接受可选的提供程序；省略时，守护进程使用 `agent.default_provider`。不支持的操作会失败而不是被模拟：恢复通用会话、批准 Claude 权限，或向任何当前提供程序请求结构化差异，都会返回类似 `unsupported` 或 `provider_unavailable` 的错误。
+
+参见 [Agent 运行时](/fleet/how-it-works/agent-runtime/) 了解适配器之上如何组装会话、轮次和事件。参见[会话](/fleet/how-it-works/sessions/)了解生命周期，参见[错误](/fleet/reference/errors/)了解与提供程序相关的代码。

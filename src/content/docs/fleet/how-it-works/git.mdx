@@ -1,0 +1,137 @@
+---
+title: Git 操作
+description: fleet-daemon 如何以仅含 argv 的子进程运行 Git、解析 status、diff、summary、branches 和 log，并用独立策略控制写入。
+sidebar:
+  order: 7
+---
+
+Git 访问归 `fleet-daemon` 所有。管理端绝不会在机器上运行 Git；它会校验用户、应用写入
+策略、追加审计记录，并通过机器 socket 转发类型化 RPC。守护进程将该 RPC 转换为一次
+显式指定工作目录和参数向量的单独 `git` 调用。
+
+由此得到的是一个刻意保持精简的接口：读取 status、diff、summary、branches 和 log；
+写入仅限 stage、unstage、commit 和 switch。
+
+<pre class="mermaid">{`
+flowchart LR
+  B["浏览器"]
+  API["fleet-admin REST API"]
+
+  subgraph Daemon["fleet-daemon"]
+    D["Git 服务"]
+    R["GitRunner<br/>argv + cwd + 超时 + 输出上限"]
+  end
+
+  B --> API
+  API -->|"读取 RPC"| D
+  API -->|"写入 RPC<br/>allow_writes + 可选 write token<br/>审计 ok / denied / error"| D
+  D --> R
+  R -->|"exec"| G["git CLI"]
+  G --> REPO["仓库工作树"]
+  REPO -->|"status / diff / refs"| G
+`}</pre>
+
+## 工作方式
+
+1. **命令封装。** 每次调用都是
+   `git -c color.ui=false --no-pager --no-optional-locks`，后面接子命令参数。
+   进程在工作区根目录中运行，并设置
+   `GIT_TERMINAL_PROMPT=0` 和 `LC_ALL=C`。`GIT_DIR`、`GIT_WORK_TREE`、
+   `GIT_INDEX_FILE`、`GIT_OBJECT_DIRECTORY`、`GIT_ALTERNATE_OBJECT_DIRECTORIES`
+   以及 `GIT_COMMON_DIR` 会被移除，以免守护进程自身的环境重定向该命令。
+2. **发现。** `git rev-parse --show-toplevel --absolute-git-dir
+   --is-inside-work-tree` 决定工作区是否位于工作树内。干净的“not a git repository”
+   结果会变成 `None`，而不是硬失败。
+3. **状态。** `git status --porcelain=v2 -z --branch -- .` 会被解析为
+   分支、HEAD、领先/落后以及文件变更。`XY` 对的两侧会分别成为独立的已暂存和
+   未暂存条目。当工作区是仓库的子目录时，会剥离 `--show-prefix`，使路径保持
+   相对于工作区。
+4. **Diff。** 修订版本通过 `rev-parse --verify --end-of-options
+   <rev>^{commit}` 解析并校验。Diff 运行时带 `--no-color`、
+   `--no-ext-diff`、`--relative`、可选的 `--cached` 或
+   `base..head`/`base`/`head` 选择器、`--unified=N`、可选的
+   `--ignore-all-space`，以及显式的 `-- <path|.>`。
+5. **未跟踪文件。** 只有工作树对索引的 diff 会包含它们。
+   `ls-files --others --exclude-standard -z` 会找出它们；每个文件以
+   2 MiB 上限读取，在前 8000 字节中嗅探是否为二进制内容，并合成为
+   新增文件的 hunk。
+6. **解析。** 统一 diff 解析器会处理重命名、复制、二进制标记和 C 风格引号路径。
+   摘要会为范围合并 `--numstat -z` 与 `--name-status`，并纳入未跟踪文件。分支来自
+   `for-each-ref`；log 是格式化后的 `git log`，默认限制为 50，最大为 500。
+7. **结构化 diff 上限。** 每个文件最多保留 5,000 行或 512 KiB 的
+   hunk 内容。达到上限的文件会被标记 `truncated`，整个 diff 的
+   `truncated` 标志也会被设置。`git.diff.raw` 运行相同命令，但会以文本形式返回
+   补丁；如果 16 MiB 输出上限将其截断，结果会携带
+   `truncated: true`，管理端会发送 `X-Fleet-Truncated: true`。
+8. **写入。** Stage 使用 `git add --`，unstage 使用
+   `git restore --staged --`，commit 使用 `git commit --no-gpg-sign -m`
+   （可附带 `--amend` 和路径），checkout 使用
+   `git switch`（或 `switch -c`）。
+9. **授权与审计。** 当 `git.allow_writes` 为 false 时，守护进程会拒绝所有写入。
+   管理端执行相同的开关，并且当设置了 `git.write_token` 时，还额外要求
+   `X-Fleet-Git-Token`。每次尝试都会以 `ok`、`denied` 或 `error` 记录审计，
+   并包含操作者、组织和主体。
+
+## 设计决策
+
+| 决策 | 替代方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 仅用 argv 执行并使用加固的环境 | Shell 命令字符串 | 无 shell 插值或继承的 `GIT_*` 重定向 | 每次调用都必须设置环境 |
+| 显式工作区根目录加 `--relative` 和 `-- .` | 在仓库根目录运行 | 位于子目录中的工作区无法看到或触碰兄弟目录 | 需要对状态路径做前缀剥离 |
+| 使用带 `-z` 的 porcelain v2 | 人类可读的 status | 稳定的机器格式和 NUL 安全的路径 | 需要更多解析代码 |
+| 类型化的统一 diff 解析器 | 返回原始补丁 | UI 可以渲染 hunk 和行号 | 解析器必须覆盖重命名、复制、二进制和引号处理 |
+| 限制结构化 hunk 并提供原始回退 | 截断整个 diff，或只返回原始结果 | 仪表盘渲染有界 hunk，完整补丁仍只需一次请求 | 客户端必须检查 `truncated` 而不能假定完整性 |
+| 在 diff 前解析修订版本 | 直接透传修订版本 | 阻止类选项字符串和歧义 ref | 每个修订版本多一个 Git 进程 |
+| 独立的写入策略和可选写入令牌 | 复用用户凭据 | 自动化可以持有写入凭据，而无需对所有内容的读取权限 | 需要分发第二个凭据 |
+| 在守护进程中合成未跟踪文件的 diff | 每个文件运行一次 `git diff --no-index` | 不产生额外 Git 进程，也不暴露外部路径 | 2 MiB 上限和二进制嗅探成为守护进程策略 |
+| 暴露固定的命令集 | 通用 Git 透传 | 无法触及 push、merge、rebase、reset、tags 或 remotes | 某些工作流需要终端 |
+
+## 故障模式与保证
+
+| 情况 | 行为 | 保证 |
+| --- | --- | --- |
+| 工作区不是 Git 仓库 | `not_a_repository` | 不会对无关仓库运行任何命令 |
+| 修订版本缺失或无效 | 在 Git 运行前返回无效路径错误 | 类选项的修订版本无法注入参数 |
+| 每个流的命令输出超过 16 MiB | 命令失败，但 `git.diff.raw` 除外，它会返回标记为截断的已捕获前缀 | 不会出现静默截断的 Git 输出；被截断的原始补丁是显式的 |
+| 命令超过其超时时间 | 命令失败 | 挂起的 Git 进程无法永久阻塞守护进程 |
+| Checkout 会覆盖本地更改 | 冲突（`409`） | 工作树不会被静默丢弃 |
+| 提交没有可提交内容 | 冲突（`409`） | 调用方得到具体结果，而不是通用 500 |
+| 写入被禁用 | 管理端和守护进程均返回 `403` | 读取仍然可用 |
+| 写入令牌缺失或错误 | 返回 `403`，而不是 `401` | SPA 不会将其误认为过期的用户会话 |
+| 审计插入失败 | 大声记录日志；已执行的 Git 命令不会回滚 | 命令结果不会被错误报告 |
+| 未跟踪文件超过 2 MiB 或看似二进制 | 跳过，或作为空的二进制条目返回 | 不会发生无界读取 |
+
+## 配置与限制
+
+| 设置或限制 | 默认值 | 效果 |
+| --- | --- | --- |
+| `git.allow_writes` / `FLEET_GIT_WRITES` | `true` | 为 false 时禁用 stage、unstage、commit 和 switch |
+| `git.write_token` / `FLEET_GIT_WRITE_TOKEN` | 未设置 | 每次写入都要求 `X-Fleet-Git-Token` |
+| 输出上限 | 每个流 16 MiB | 更大的输出会使命令失败；只有原始 diff 会降级为标记为截断的补丁 |
+| 每个文件的结构化 diff | 5,000 行或 512 KiB | 保留靠前的 hunk 并设置 `truncated` |
+| status、发现、branches 超时 | 10 s | 短时读取操作 |
+| diff、summary、log、写入超时 | 30 s | 较长的操作 |
+| 每次写入的路径数 | 1000 | 更大的批次会被拒绝 |
+| 提交消息 | 非空，最多 64 KiB | 在 Git 看到之前检查 |
+| 分支名称 | 最多 255 字节，遵循 Git ref 规则 | 拒绝控制字符和禁止序列 |
+| Log 限制 | 50，钳制在 1–500 | 提交历史分页大小 |
+| 未跟踪文件上限 | 2 MiB | 更大的文件会被跳过 |
+| 二进制嗅探 | 前 8000 字节 | NUL 或无效 UTF-8 会将文件标记为二进制 |
+
+当写入路径是绝对路径、包含 `..`、指向 `.git`，或使用诸如 `:` 的 pathspec magic 时，
+该路径会被拒绝。守护进程还会剥离 Git 自身的环境，因此恶意的父进程无法重定向索引或
+对象存储。
+
+<Aside type="warning" title="按设计只读，而非偶然只读">
+  Push、merge、rebase、reset、tag 和 remote 操作均不暴露。需要这些操作的工作区
+  需要普通终端；这是有意设定的边界，而不是缺少某个开关。
+</Aside>
+
+## 相关
+
+- [Git 指南](/fleet/guides/git/)：查看更改并使用写入控制。
+- [工作区、文件与搜索](/fleet/how-it-works/workspace/)：路径包含限制。
+- [安全模型](/fleet/how-it-works/security/)：写入授权与审计。
+- [存储与数据所有权](/fleet/how-it-works/storage/)：会话与审计记录。
+- [配置参考](/fleet/reference/configuration/)：Git 设置。
+- [错误参考](/fleet/reference/errors/)：Git 错误码。

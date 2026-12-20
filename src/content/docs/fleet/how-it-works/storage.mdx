@@ -1,0 +1,141 @@
+---
+title: 存储与数据归属
+description: Fleet 为何将管理端与守护进程的 SQLite 数据库分开、每个数据库如何证明自己的角色，以及元数据、转录和审计记录归哪一方所有。
+sidebar:
+  order: 8
+---
+
+Fleet 使用两个 SQLite 数据库，它们具有不同的 schema、不同的迁移和不同的所有者。`fleet-admin` 保存控制平面元数据。`fleet-daemon` 保存只有该机器才能知道的本地状态，其中包括作为权威来源的智能体转录。
+
+这种分离由代码强制执行，而不仅仅靠文件名。每个数据库都带有一个 `storage_meta.role` 标记，进程拒绝打开声明了另一角色的数据库。
+
+<pre class="mermaid">{`
+flowchart LR
+  A["fleet-admin 进程"] --> ADB[("fleet-admin.db<br/>role = admin")]
+  D["fleet-daemon 进程"] --> DDB[("fleet-daemon.db<br/>role = daemon")]
+
+  ADB --> AM["组织 · 用户 · 机器<br/>工作区 · 会话 · 权限<br/>审计 · 配对码"]
+  DDB --> DM["工作区 · workspace_entries<br/>会话 · 轮次 · 消息<br/>工具调用 · 权限 · outbox"]
+
+  ADB -.->|"仅元数据"| DDB
+  DDB -.->|"按需代理转录"| ADB
+`}</pre>
+
+## 工作原理
+
+1. **解析路径。** 管理端默认使用 `~/.fleet/admin/fleet-admin.db`，守护进程默认使用 `~/.fleet/daemon/fleet-daemon.db`。服务端配置没有系统状态目录；两个服务都以调用者用户身份运行。
+2. **打开 SQLite。** 两端都启用 WAL 日志、5 秒忙等待超时、外键，以及最多 8 个连接的连接池。在 Unix 上，数据库、WAL 和共享内存文件的权限被限制为 `0600`。
+3. **检查角色。** 如果 `storage_meta` 存在，其 `role` 值必须与当前进程匹配。不匹配会在任何迁移或写入之前失败。
+4. **接管旧版数据库。** 拆分前的数据库有表但没有角色标记。进程会使用 `VACUUM INTO` 写入带时间戳的备份，然后运行角色专属迁移，该迁移会删除另一角色的表。
+5. **运行迁移。** 每个 crate 都内嵌自己的迁移集。管理端迁移从不创建转录表；守护进程迁移从不创建组织、用户、机器或审计表。
+6. **提供读写。** 管理端仓储处理用户、组织、机器、工作区和会话元数据、配对码以及审计。守护进程仓储处理工作区、目录索引、会话、轮次、消息、工具调用、权限、问题以及事件 outbox。
+
+## 管理端 schema
+
+<pre class="mermaid">{`
+erDiagram
+  organizations ||--o{ users : "包含"
+  organizations ||--o{ machines : "拥有"
+  organizations ||--o{ pairing_codes : "签发"
+  organizations ||--o{ audit_logs : "划定范围"
+  machines ||--o{ machine_orgs : "映射"
+  machines ||--o{ machine_revocations : "记录"
+  machines ||--o{ workspaces : "承载"
+  workspaces ||--o{ agent_sessions : "拥有"
+`}</pre>
+
+管理端存储工作区路径和会话元数据，以便在机器离线时仍能路由请求并渲染列表。它不存储仓库内容、转录副本，也不存储实时的权限/问题载荷。`GET /sessions/{id}` 会从守护进程代理历史；当机器离线时，响应会标记 `metadata.history_unavailable`，且实时权限/问题数组为空，而不是提供部分缓存。
+
+## 守护进程 schema
+
+<pre class="mermaid">{`
+erDiagram
+  workspaces ||--o{ workspace_entries : "缓存"
+  workspaces ||--o{ agent_sessions : "承载"
+  agent_sessions ||--o{ agent_turns : "具有"
+  agent_turns ||--o{ agent_messages : "包含"
+  agent_turns ||--o{ agent_tool_calls : "调用"
+  agent_sessions ||--o{ permission_requests : "请求"
+  agent_sessions ||--o{ question_requests : "请求"
+  agent_sessions ||--o{ event_outbox : "发出"
+  event_outbox ||--o{ event_acks : "确认"
+`}</pre>
+
+守护进程拥有转录。轮次、消息和工具调用与其 outbox 条目在同一事务中提交，这正是持久事件投递能跨越断连实现的原因。`event_cursors` 跟踪管理端消费者的位置。乱序确认存放在 `event_acks` 中直到缺口补齐；已投递的行及其确认会随着游标推进而被清理，而损坏或过大的行会被确认并删除，而不是阻塞后续事件。
+
+作为参考，管理端的表为 `storage_meta`、`organizations`、`users`、`memberships`、`auth_sessions`、`auth_identities`、`auth_oauth_states`、`machines`、`machine_revocations`、`machine_orgs`、`workspaces`、`agent_sessions`、`audit_logs`、`pairing_codes`、`org_invitations`、`realtime_tickets` 和 `processed_agent_events`。守护进程的表为 `storage_meta`、`workspaces`、`workspace_entries`、`agent_sessions`、`agent_turns`、`agent_messages`、`agent_tool_calls`、`permission_requests`、`question_requests`、`event_outbox`、`event_cursors` 和 `event_acks`。
+
+事件票据是一次性的，绑定到用户和组织，且仅以哈希形式存储。管理端会清理消费过或过期超过一小时的票据，清理发生在进程的第一张票据以及此后每创建 256 张票据时。管理端有意不包含转录表；其迁移会删除这些表，而守护进程迁移会删除仅属于管理端的表。
+
+## 数据归属
+
+| 数据 | 所有者 | 管理端副本 | 生命周期 |
+| --- | --- | --- | --- |
+| 仓库内容与文件字节 | 机器的文件系统 | 从不 | 直到用户或仓库对其进行更改 |
+| 目录索引（`workspace_entries`） | 守护进程数据库 | 从不 | 列表时刷新；随工作区一起移除 |
+| 智能体轮次、消息、工具调用 | 守护进程数据库 | 从不；按需代理 | 直到会话被删除 |
+| 会话元数据 | 两个数据库 | 仅元数据 | 关闭会设为 `terminated`；删除会移除 |
+| 权限请求与问题 | 守护进程数据库 | 从不；按需代理 | 待处理请求在重启时取消；记录随会话删除而删除 |
+| 工作区名称与根路径 | 两个数据库 | 仅元数据 | 直到工作区被移除 |
+| 组织、用户、机器、配对码 | 管理端数据库 | 权威来源 | 直到被删除或撤销 |
+| 机器撤销记录 | 管理端数据库 | 权威来源 | 永久；取消撤销会恢复范围，但不会恢复 token |
+| 审计日志 | 管理端数据库 | 权威来源 | 仅追加 |
+| 实时事件票据 | 管理端数据库 | 权威来源（仅哈希） | 60 秒一次性 TTL；已消费和过期票据在一小时后清理 |
+| 持久事件 outbox 与确认 | 守护进程数据库 | 游标由管理端确认 | 在确认前重放，随后清理 |
+
+## 设计决策
+
+| 决策 | 备选方案 | 原因 | 代价 |
+| --- | --- | --- | --- |
+| 两个数据库各自独立迁移 | 单一共享 schema | 避免跨进程写入争用，也避免意外访问对方的表 | 两个文件，且无法跨数据库连接 |
+| `storage_meta.role` 标记 | 依赖文件名或路径 | 配置错误的进程会在修改错误数据之前失败 | 启动时遇到旧版或标记错误的数据库会失败 |
+| 接管旧版数据库前用 `VACUUM INTO` 备份 | 原地升级 | 拆分前的数据库可恢复 | 额外占用等于数据库大小的磁盘空间 |
+| WAL、5 s 忙等待超时、8 个连接 | 默认回滚日志 | 读操作不会阻塞写操作，突发请求会短暂等待 | 产生 WAL 和 SHM 附属文件 |
+| 数据库、`-wal` 和 `-shm` 使用 `0600` 模式 | 依赖 umask | token 哈希、审计与转录都很敏感 | 仅同一用户可访问 |
+| 管理端元数据与守护进程转录分离 | 将转录复制到管理端 | 只有一个转录权威来源，控制平面中不含仓库内容 | 离线时历史不可用 |
+| 事务性 outbox | 直接从内存发送事件 | 在崩溃与断连情况下保证至少一次投递 | 需要重放与去重 |
+| 关闭即归档；删除即移除 | 单一破坏性操作 | 关闭可逆；删除是显式操作 | 已关闭的会话在删除前仍占用存储 |
+
+## 失败模式与保证
+
+| 情况 | 行为 | 保证 |
+| --- | --- | --- |
+| 数据库角色与进程不匹配 | 启动失败且不做修改 | 让管理端指向守护进程数据库不会将其破坏 |
+| 打开了拆分前的数据库 | 使用 `VACUUM INTO` 写入备份，然后运行角色迁移 | 原始状态可恢复 |
+| 数据库被锁定 | 最多等待 5 s，随后返回错误 | 写入不会被静默丢弃 |
+| 迁移失败 | 启动失败 | 进程不会以不完整的 schema 提供服务 |
+| 管理端离线 | 浏览器的历史请求报告 `history_unavailable` | 管理端绝不把过期的转录当作当前内容展示 |
+| 守护进程离线 | 管理端元数据仍然保留；转录无法访问 | 机器与会话列表仍可渲染 |
+| 会话被关闭 | 状态变为 `terminated`；历史保留 | 关闭不是删除 |
+| 会话被删除 | 会话、轮次、消息、工具调用和权限被移除 | 删除是永久的 |
+| 磁盘已满 | 写入失败 | 没有提交就不会报告成功 |
+
+## 配置与限制
+
+| 设置或限制 | 默认值 | 效果 |
+| --- | --- | --- |
+| 管理端状态目录 | `~/.fleet/admin` | 包含 `fleet-admin.db` 与控制平面配置 |
+| 守护进程状态目录 | `~/.fleet/daemon` | 包含 `fleet-daemon.db`、机器密钥和 token |
+| `FLEET_DB` | 未设置 | 覆盖该角色的数据库路径 |
+| `FLEET_DATA_DIR` | 未设置 | 移动该角色的数据目录 |
+| 日志模式 | WAL | 单写者与并发读者 |
+| 忙等待超时 | 5 s | 写者等待锁的最长时间 |
+| 外键 | 开启 | 每个数据库内部保持引用完整性 |
+| 连接池 | 8 | 最大并发 SQLite 连接数 |
+| 文件权限 | 数据库、`-wal` 和 `-shm` 均为 `0600` | 仅所有者可访问 |
+| outbox 保留 | 直到被确认 | 已投递的行和过期确认会随着连续游标推进而被清理 |
+| 实时票据保留 | 消费或过期后 1 小时 | 在进程的第一张票据以及此后每 256 次创建时清理 |
+| 已处理事件保留 | 每台机器最新的 65,536 个持久 id | 随着新 id 被记录而清理 |
+
+<Aside type="caution" title="分别备份每个角色">
+  守护进程备份不能替代管理端备份。管理端保存用户、组织、配对码和审计记录；守护进程保存转录。请一起恢复它们，否则控制平面与历史会不一致。
+</Aside>
+
+## 相关文档
+
+- [部署拓扑](/fleet/how-it-works/deployment/)：了解每种安装模式下这些文件存放的位置。
+- [安全模型](/fleet/how-it-works/security/)：了解 token 存储与数据处理。
+- [工作区、文件与搜索](/fleet/how-it-works/workspace/)：了解目录索引。
+- [事件](/fleet/how-it-works/events/)：了解 outbox 与确认流程。
+- [运维指南](/fleet/guides/operations/)：了解备份与服务管理。
+- [配置参考](/fleet/reference/configuration/)：了解数据库路径与覆盖项。

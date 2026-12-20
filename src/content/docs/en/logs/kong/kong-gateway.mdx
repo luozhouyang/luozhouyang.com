@@ -1,0 +1,48 @@
+---
+title: 'Kong Gateway'
+description: "Kong's core model, plugin execution phases, and a few commands I commonly use when debugging the gateway locally."
+date: 2024-07-18
+tags: ['Kong', 'API Gateway']
+sidebar:
+  order: 32
+---
+
+What makes Kong pleasant to use is that it breaks the gateway into a few remarkably stable abstractions: **Service** describes the upstream, **Route** describes the matching rules, and **Plugin** describes the behavior inserted into the request chain. Once you get these three layers straight, most configuration stops getting messy.
+
+## Service and Route
+
+A Service is the logical name of an upstream service, holding connection details such as `host`, `port`, `protocol`, and timeouts. A Route is responsible for "which requests should enter this Service," and can match by path, host, method, and header.
+
+A single Service can have multiple Routes attached. For example, if the same backend exposes both `/api` and `/internal`, with authentication on the former and intranet-only access on the latter, you don't need to duplicate the upstream configuration.
+
+## Plugin execution phases
+
+Kong plugins are not a simple middleware queue; they have explicit execution phases:
+
+- `certificate`: TLS handshake phase
+- `rewrite`: modify the request path or headers
+- `access`: authentication, rate limiting, and pre-routing decisions
+- `response`: process the response before it is returned to the client
+- `log`: record logs and metrics
+
+Understanding the phases is more important than memorizing plugin names. For example, put authentication plugins in `access` and logging plugins in `log`, so that a rejected request still leaves a record.
+
+## Common local commands
+
+```bash
+# Start a minimal Kong + Postgres setup
+docker compose up -d
+
+# Check that the configuration has taken effect
+curl -i http://localhost:8001/services
+
+# Attach a key-auth plugin to a service
+curl -X POST http://localhost:8001/services/example/plugins \
+  -d name=key-auth
+```
+
+When debugging the gateway, I usually first confirm whether the Route matched, then check the plugin execution order, and only then suspect the upstream. Kong's Admin API and logs are enough to separate these three steps.
+
+## A few lessons
+
+Don't treat Kong as a "universal business layer." It is well suited for cross-cutting concerns such as authentication, rate limiting, routing, and observability; complex business orchestration should stay inside the services. The thinner the gateway, the smaller the failure surface.
