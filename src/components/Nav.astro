@@ -22,6 +22,7 @@ const menuLabel = isEnglish ? 'Open menu' : '打开菜单';
 
 <header class="nav-shell fixed inset-x-0 top-0 z-50 border-b border-white/[0.06] bg-space-950/55 backdrop-blur-xl">
   <div class="shell flex h-[var(--nav-height)] items-center justify-between gap-3">
+    <div class="flex min-w-0 items-center gap-3">
     <a href={home} class="group flex items-center gap-3">
       <span class="relative grid size-9 place-items-center rounded-full border border-hud/35 bg-hud/[0.06]">
         <svg viewBox="0 0 32 32" class="size-5 text-hud" fill="none" aria-hidden="true">
@@ -36,6 +37,10 @@ const menuLabel = isEnglish ? 'Open menu' : '打开菜单';
         <span class="mt-1 text-[0.76rem] tracking-[0.18em] text-ink-faint">PERSONAL LAB</span>
       </span>
     </a>
+    <a href={home} title="回到首页" aria-label="回到首页" class="inline-flex shrink-0 items-center rounded-full border border-white/12 px-3 py-1.5 font-mono text-[0.7rem] tracking-[0.1em] text-ink-dim transition-colors hover:border-hud/50 hover:text-hud">
+      回到首页
+    </a>
+    </div>
 
     <nav class="hidden items-center gap-6 md:flex" aria-label={navLabel}>
       {navItems.map((item) => (
@@ -70,7 +75,7 @@ const menuLabel = isEnglish ? 'Open menu' : '打开菜单';
         </svg>
       </button>
       <a
-        href={site.github}
+        href={site.repo}
         target="_blank"
         rel="noreferrer"
         class="nav-github group inline-flex items-center gap-2 rounded-full border border-white/12 px-3.5 py-2 font-mono text-[0.8rem] tracking-[0.12em] text-ink transition-colors hover:border-hud/50 hover:text-hud"
@@ -118,7 +123,7 @@ const menuLabel = isEnglish ? 'Open menu' : '打开菜单';
           <a href={alternate} class="block rounded-xl px-4 py-3 font-mono text-xs tracking-[0.12em] text-ink-faint hover:bg-white/5 hover:text-hud" aria-label={`${copy.nav.language} — ${copy.nav.languageLabel}`} hreflang={isEnglish ? 'zh-CN' : 'en'}>
             {copy.nav.language}
           </a>
-          <a href={site.github} target="_blank" rel="noreferrer" class="mt-1 flex items-center justify-between rounded-xl border-t border-white/8 px-4 py-3 font-mono text-xs tracking-[0.12em] text-hud">
+          <a href={site.repo} target="_blank" rel="noreferrer" class="mt-1 flex items-center justify-between rounded-xl border-t border-white/8 px-4 py-3 font-mono text-xs tracking-[0.12em] text-hud">
             {copy.nav.github} <span aria-hidden="true">↗</span>
           </a>
         </div>

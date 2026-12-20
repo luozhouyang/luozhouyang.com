@@ -130,3 +130,20 @@ export function getLanguageSwitch(
   }
   return null;
 }
+
+const DOCS_GITHUB_REPOS: Record<string, string> = {
+  "etsy-go": "https://github.com/luozhouyang/etsy-go",
+  "anyapi-go": "https://github.com/luozhouyang/anyapi-go",
+  "amazon-sp-go": "https://github.com/luozhouyang/amazon-sp-go",
+  "python-string-similarity": "https://github.com/luozhouyang/python-string-similarity",
+  openscout: "https://github.com/luozhouyang/openscout",
+  fleet: "https://github.com/luozhouyang/fleet",
+  fastcart: "https://github.com/luozhouyang/fastcart",
+  minigateway: "https://github.com/luozhouyang/minigateway",
+  logs: "https://github.com/luozhouyang/logs",
+};
+
+export function getDocsGithubUrl(path: string): string | null {
+  const segment = normalizePath(path).split("/").filter(Boolean)[0];
+  return segment ? (DOCS_GITHUB_REPOS[segment] ?? null) : null;
+}

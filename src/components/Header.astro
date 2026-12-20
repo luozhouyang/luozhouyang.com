@@ -25,12 +25,14 @@ interface Props {
   showSidebar?: boolean;
   sections?: SidebarSection[];
   languageSwitch?: LanguageSwitch | null;
+  githubUrl?: string;
 }
 
 // `entryId` is part of Props as a forward-compat hook (the version-switcher
 // recipe reads it) but the base Header doesn't use it — leave it off the
 // destructure to avoid an unused-var warning.
-const { collection, showSidebar = true, sections: sectionsProp, languageSwitch } = Astro.props;
+const { collection, showSidebar = true, sections: sectionsProp, languageSwitch, githubUrl } = Astro.props;
+const githubHref = githubUrl ?? config.github;
 
 // Normalize trailing slash so isActive matches sidebar hrefs.
 const currentSlug = stripBase(Astro.url.pathname, import.meta.env.BASE_URL).replace(/\/$/, "") || "/";
@@ -75,6 +77,16 @@ const resolveSectionHref = (href: string): string =>
         </a>
       </slot>
 
+      <a
+        href={homeHref}
+        title="回到首页"
+        aria-label="回到首页"
+        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground no-underline transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <Icon name="ph:house" class="h-4 w-4" aria-hidden="true" />
+        <span>回到首页</span>
+      </a>
+
       {showSections && (
         <nav aria-label="Sections" class="hidden md:flex items-center gap-1 ms-4 ps-4 border-s border-border h-6 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {sections.map((section) => (
@@ -101,9 +113,9 @@ const resolveSectionHref = (href: string): string =>
       {config.search !== false && <SearchTrigger />}
       {/* Without search, the reader's single-key switch lives here. */}
       {config.search === false && <ShortcutsToggle compact />}
-      {config.github && (
+      {githubHref && (
         <LinkButton
-          href={config.github}
+          href={githubHref}
           variant="minimal"
           shape="square"
           size="sm"

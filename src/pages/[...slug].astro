@@ -14,7 +14,7 @@ import {
 } from "@cloudflare/nimbus-docs/runtime";
 import { components } from "../components";
 import { getCollection } from "astro:content";
-import { filterSidebarForLocale, getLanguageSwitch } from "../lib/docs-locale";
+import { filterSidebarForLocale, getDocsGithubUrl, getLanguageSwitch } from "../lib/docs-locale";
 
 export const getStaticPaths = getDocsStaticPaths;
 
@@ -39,7 +39,14 @@ const docsRoutes = new Set(
     return `/${doc.id}/`;
   }),
 );
-const languageSwitch = getLanguageSwitch(currentSlug, docsRoutes);
+const languageSwitch = getLanguageSwitch(currentSlug, docsRoutes) ?? {
+  href: "/",
+  label: "中文",
+  hreflang: "zh-CN",
+  title: "切换到中文",
+};
+const githubUrl =
+  getDocsGithubUrl(currentSlug) ?? "https://github.com/luozhouyang/luozhouyang.com";
 const prevNext = await getPrevNext(currentSlug, {
   sidebarTree: sidebar === false ? [] : sidebar,
   overrides: { prev: entry.data.prev, next: entry.data.next },
@@ -80,6 +87,7 @@ const socialImage = entry.data.socialImage ?? ogImageUrl;
   collection={entry.collection}
   entryId={entry.id}
   languageSwitch={languageSwitch}
+  githubUrl={githubUrl}
 >
   <Content components={components} />
 </DocsLayout>

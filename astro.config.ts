@@ -47,6 +47,7 @@ export default defineConfig({
     "/blog": "/logs/",
     "/blog/kong-gateway": "/logs/zh/kong/kong-gateway/",
     "/blog/lost-in-orbit": "/logs/zh/lost-in-orbit/",
+    "/blog/2024/07/18/kong-gateway": "/logs/zh/kong/kong-gateway/",
   },
   adapter: cloudflare({ prerenderEnvironment: "node" }),
   vite: {
