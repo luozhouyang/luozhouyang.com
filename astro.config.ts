@@ -69,6 +69,7 @@ const nimbusConfig = defineNimbusConfig({
     },
   ],
   sidebar: {
+    scope: "section",
     items: [
       { label: "Home", link: "/" },
       { label: "Etsy Go SDK", autogenerate: { directory: "etsy-go" } },
