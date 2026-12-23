@@ -1,97 +1,21 @@
 ---
-title: 测试策略
-description: Vitest 多环境项目、fixture 约定、Playwright E2E 跳过条件与发布门禁。
+title: Go + Wails 测试矩阵
+description: Go、前端、扩展、workspace 检查与本机 Wails 构建的测试矩阵，以及 Linux 开发前置配置。
 sidebar:
   order: 4
 ---
 
-测试分为三层：Vitest 单元与集成测试、基于 fixture 的解析测试、Playwright E2E。前两层必须完全离线且确定性；E2E 依赖 Electron 与构建产物，条件不足时明确跳过，绝不伪造通过。
-
-## Vitest projects
-
-根目录 `vite.config.ts` 定义三个 project，用不同的运行环境隔离被测代码：
-
-| Project | 环境 | 主要范围 |
+| 层级 | 命令 | 覆盖 |
 | --- | --- | --- |
-| `node` | Node | `packages/**`、`apps/desktop/**`、`tests/**`、`tools/**` 的纯逻辑与集成测试。 |
-| `dom` | jsdom | `packages/ui/**` 与桌面渲染进程的 React 组件测试。 |
-| `extension` | jsdom | `apps/extension/**` 的 Adapter、任务与界面测试。 |
+| Go 单元/领域 | `cd apps/desktop && go test ./... -race -count=1` | apperr/events/paths/database/domains/discovery/taskengine/channel/secrets/settings/logging/services |
+| Go 静态检查 | `cd apps/desktop && go vet ./...` | 全量 Go 包 |
+| 前端 | `pnpm --filter @openscout/web test && pnpm --filter @openscout/web build` | bindings 适配、错误/事件桥接、页面、路由 |
+| 扩展 | `pnpm --filter @openscout/extension test && pnpm --filter @openscout/extension build` | 采集与消息协议、快写、社媒捕获 |
+| Workspace | `pnpm test` | 前端、扩展、contracts/shared/ui |
+| 类型/格式 | `pnpm check` | 仓库 lint 与类型检查 |
+| 一键脚本 | `apps/desktop/scripts/test-all.sh` | 依次执行 Go vet、Go -race、前端、扩展 |
+| 本机 Wails 构建 | `cd apps/desktop && wails3 task build` | 生成 bindings、前端构建、Go 产物编译 |
 
-常用命令：
+Linux（Ubuntu 24.04+）首次构建/运行前执行 `pnpm setup:linux-apparmor`；`pnpm dev` / `pnpm build` 会自动运行 `apps/desktop/scripts/preflight.mjs` 修复 pnpm 自管理启动器。直接执行 `wails3 task build` 前可先运行 `node apps/desktop/scripts/preflight.mjs`。
 
-```bash
-pnpm test            # 全部 project
-pnpm test:node       # 仅 node
-pnpm test:dom        # 仅 dom
-pnpm test:watch      # 监听模式
-```
-
-`node` project 会排除 `apps/desktop/src/renderer/**`，因为渲染测试需要 jsdom；桌面包自己的配置会把它们路由到 `renderer` project。
-
-## Fixture 优先
-
-采集与解析测试不访问真实站点，而是读取提交在仓库中的确定性 fixture：
-
-```text
-tests/fixtures/
-├── marketplace/etsy/      # 搜索、详情、空结果、拦截页、结构漂移
-├── marketplace/temu/
-└── ...
-```
-
-一个平台的 fixture 至少覆盖：成功搜索、商品详情、空结果、验证码、`403`、`429` 与 markup drift。断言要检查字段、来源 URL、warning 与完整性分数，而不只是“没有抛异常”。fixture 必须脱敏，去掉个人信息、cookie 与凭据。
-
-Connector 测试同样使用 fixture 或内存传输层，覆盖成功、空结果、限流、鉴权失败与畸形载荷，并单独证明：不支持的能力返回 `unsupported`，不会退化成空成功。
-
-## Playwright E2E
-
-E2E 只放在 `tests/e2e`，由 `playwright.config.ts` 的 `testDir` 与 `testMatch` 限定，不会误收 Vitest 用例。每个 spec 使用独立的临时 user-data 目录，避免 Electron 单实例锁冲突；除本机通道用例外，端口默认交给系统分配。
-
-运行方式：
-
-```bash
-pnpm exec playwright test
-```
-
-以下条件不满足时，测试使用 `test.skip` 并记录原因：
-
-- 找不到 Electron 可执行文件，或桌面应用尚未构建；
-- 扩展构建产物不存在；
-- 当前环境没有可用的浏览器或图形会话；
-- `safeStorage` 等系统能力不可用。
-
-跳过不是通过。CI 与本地都应保留跳过原因，便于判断是环境缺失还是功能回归。E2E 不会为了跑通而下载浏览器或外部依赖。
-
-## 不访问外网
-
-单元、集成与 fixture 测试都不发起外部网络请求。需要外部数据的场景一律用 fixture、假 Provider 或本地测试服务器替代。E2E 同样不登录真实平台、不触发真实采集；采集路径用本地 fixture 页面验证。
-
-## 发布门禁
-
-提交前运行：
-
-```bash
-pnpm check
-pnpm check:boundaries
-pnpm test
-pnpm build
-```
-
-或一次执行：
-
-```bash
-pnpm ready
-```
-
-`pnpm ready` 依次运行 check、边界检查、全部测试与构建。E2E 不在该命令内，需要单独执行 `pnpm exec playwright test`；发布清单要求 E2E 通过，或在缺少环境时带有明确记录的跳过原因。
-
-## 写测试的建议
-
-- 先写失败用例，再改实现；解析类问题优先补 fixture。
-- 测试行为与契约，不断言内部实现细节。
-- 对“缺失数据”单独写断言，确保界面不会把它渲染成 0。
-- 新增依赖边时同步更新边界检查，而不是在测试里绕过。
-
-## 相关阅读
-
-[扩展与适配器](/openscout/development/extension/) 说明采集失败与 fixture 的位置；[契约与边界](/openscout/architecture/contracts/) 解释边界检查为何不能关闭。
+Go 测试内包含旧 SQLite fixture 迁移、备份恢复、扩展通道 `/health`/`/ws` 协议 fixture 与 discovery/分析边界用例；测试不访问外网。

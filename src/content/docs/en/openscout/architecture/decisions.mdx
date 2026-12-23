@@ -1,0 +1,33 @@
+---
+title: Architecture decisions
+description: Architecture decision records for moving OpenScout from a TypeScript daemon and Electron shell to Go and Wails v3.
+sidebar:
+  order: 4
+---
+
+## ADR-001 (superseded): TypeScript daemon + Electron shell
+
+The early implementation used a Hono/Node.js local daemon, a shared web UI and a thin Electron desktop shell, together with Agent/MCP/Skills capabilities. It was superseded by the Go + Wails decision below and is kept here for history.
+
+## ADR-002: Go + Wails v3 single-process desktop app
+
+- Status: Accepted
+- Date: 2026-12-17
+
+### Context
+
+Converge the local product research workbench from a Node.js daemon + Electron shell into a single-process native desktop app, reducing distribution complexity while reusing the React UI and Chrome extension protocol.
+
+### Decision
+
+- Use **Wails v3** as the desktop shell and frontend/backend binding layer; the Go backend absorbs the former daemon's capabilities.
+- Use **modernc.org/sqlite** + **goose/v3** migrations for the data layer; use **riverqueue/river** + the SQLite driver as the task engine; move domain calculations, reports, profit and the extension channel to Go.
+- Keep React 19 + TanStack Query on the frontend; business pages call Go services through generated Wails bindings and typed runtime events. Remove Agent/MCP/AI/Skills functionality and its UI.
+- Keep the Chrome extension channel protocol: `127.0.0.1:47831`, `/ws`, `/health`, `CHANNEL_PROTOCOL_VERSION = 1`.
+- Keep compatibility with the existing SQLite user data directory and `secrets.key`/`secrets.json` formats; the first version runs no destructive migration.
+- Keep the error protocol `__PI_IPC_ERROR__:` + JSON `{code,message,retryable,context?}`, aligned between Go services and frontend `IpcClientError`.
+
+### Impact
+
+- The repository removes the old `apps/daemon`, Electron shell, legacy TS backend packages and Agent/MCP/AI dependencies, keeping only the Go backend, React frontend, extension and required shared types.
+- Packaging and release are owned by Wails Taskfile/platform configuration; the updater returns disabled when unconfigured or in development.

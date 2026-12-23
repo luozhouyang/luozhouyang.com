@@ -1,0 +1,49 @@
+---
+title: Go + Wails release checklist
+description: Platform dependencies, build versions, test gates, functional smoke tests and signing/notarization checklist for macOS, Windows and Linux.
+sidebar:
+  order: 5
+---
+
+## Platform dependencies
+
+- **macOS**: Xcode Command Line Tools; signing uses a `Developer ID Application` certificate and notarization uses `notarytool` credentials. Supports universal binaries (arm64 + amd64).
+- **Windows**: Go 1.26+, WebView2 Runtime (the installer may guide installation), NSIS or MSIX packaging toolchain and a code-signing certificate.
+- **Linux**: GTK4 + WebKitGTK 6.0 development/runtime libraries; package as deb/AppImage for the distribution.
+
+## Build and versions
+
+- [ ] Version numbers synced: root `package.json`, `apps/desktop/frontend/package.json`, `apps/desktop/build/config.yml`, Go `version` (`apps/desktop/main.go`).
+- [ ] `cd apps/desktop && wails3 generate bindings -ts` produces no warnings and is committed.
+- [ ] `cd apps/desktop && wails3 task build` succeeds for the current platform.
+- [ ] All three platform artifacts launch: macOS `.app`/`.dmg`, Windows installer and Linux deb/AppImage.
+
+## Test gates
+
+- [ ] Go: `go vet ./...` and `go test ./... -race -count=1` pass.
+- [ ] Frontend: `pnpm --filter @openscout/web test` and build pass.
+- [ ] Extension: `pnpm --filter @openscout/extension test` and build pass.
+- [ ] Legacy SQLite fixture migration + backup/restore tests pass.
+- [ ] Extension protocol fixture replay + real extension pairing verification pass.
+
+## Functional smoke tests
+
+- [ ] First launch creates the data directory and database.
+- [ ] Copying a legacy user data directory opens directly with complete data.
+- [ ] Closing the window hides it to the tray; tray restore/exit works.
+- [ ] Single instance: launching again focuses the existing window.
+- [ ] Launch-at-login switch: macOS login item / Windows startup entry / Linux autostart file takes effect and can be disabled.
+- [ ] Extension connect, pair, reject and revoke; task dispatch and collection callback work.
+- [ ] Products/discovery/profit/procurement/reports/tracking/social/settings pages read and write normally.
+- [ ] Report exports XLSX/CSV/Markdown/HTML open correctly.
+- [ ] Database backup works and provides a restore hint.
+- [ ] Update check (when enabled) discovers and verifies a Release; returns disabled when unconfigured.
+- [ ] No leftover processes/ports after exit.
+
+## Signing, notarization and release
+
+- [ ] macOS: `codesign` verification passes; `xcrun notarytool submit` succeeds and `stapler` attaches the ticket; `spctl -a -vv` passes.
+- [ ] Windows: installer and executable are signed; SmartScreen/antivirus checks pass.
+- [ ] Linux: package checksums, desktop file, icons and dependency declarations check out.
+- [ ] Generate and upload `SHA256SUMS` and release notes.
+- [ ] Record known irreversible changes and rollback steps (see [Rollback and data protection](/en/openscout/development/rollback/)).

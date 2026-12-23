@@ -1,0 +1,26 @@
+---
+title: Go + Wails cutover rollback and data protection plan
+description: Pre-upgrade data backup, rollback steps and known irreversible changes for Go + Wails.
+sidebar:
+  order: 6
+---
+
+## Back up before upgrading
+
+- The existing user data directory layout is reused completely; its location does not change.
+- Before the first launch of the Go build, back up the entire user data directory; database backups use SQLite `VACUUM INTO` to `database/backups/pre-go-wails-<timestamp>.db`.
+- Keep `secrets.key` / `secrets.json` in their original formats and back them up; the keyring adapter stays compatible.
+- The first Go version's migrations only add tables/columns (nullable or with defaults); they do not drop or rename old tables/columns, nor clean up Agent-related data tables.
+
+## Rollback steps
+
+1. Quit OpenScout and confirm the tray/background process has exited.
+2. Back up the current user data directory (especially `database/openscout.db`, `secrets.key`, `secrets.json`).
+3. To restore data, copy `database/backups/<timestamp>.db` back to `database/openscout.db` and remove the adjacent `-wal`/`-shm` temporary files.
+4. Install the previous release package and launch it to confirm the data is readable.
+5. If the new version wrote columns/tables unknown to the old version, prefer restoring from the pre-upgrade backup; do not manually drop old tables.
+
+## Known irreversible changes
+
+- The current Go version's migrations run no destructive DDL; legacy Agent/MCP/AI tables remain in the database but are no longer used by the UI.
+- Removing legacy TS backend code does not affect runtime data; rollback is done by installing the previous release package.
