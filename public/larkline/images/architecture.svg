@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img" aria-labelledby="larkline-arch-title larkline-arch-desc">
+  <title id="larkline-arch-title">larkline architecture</title>
+  <desc id="larkline-arch-desc">
+    A larkline process connects Feishu / Lark surfaces to local coding-agent child processes and a durable per-profile store.
+    The Rust binary contains the larkline-lark transport and rendering layer, larkline-core policy and run loop, headless
+    comment/meeting hosts, larkline-agent driver runtime, larkline-persistence, and shared larkline-kernel models.
+  </desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#7f90ae"/>
+    </marker>
+    <marker id="arrowAccent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#7de3e0"/>
+    </marker>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.49  0 0 0 0 0.89  0 0 0 0 0.88  0 0 0 0.16 0"/>
+    </filter>
+  </defs>
+
+  <style>
+    .title { font-family: "Noto Sans"; font-size: 30px; font-weight: 600; font-style: normal; fill: #f2f5ff; letter-spacing: -0.03em; }
+    .subtitle { font-family: "Noto Sans"; font-size: 16px; font-weight: 400; font-style: normal; fill: #95a2bd; }
+    .card-title { font-family: "Noto Sans"; font-size: 23px; font-weight: 600; font-style: normal; fill: #f2f5ff; letter-spacing: -0.02em; }
+    .card-sub { font-family: "Noto Sans"; font-size: 14px; font-weight: 400; font-style: normal; fill: #95a2bd; }
+    .module-title { font-family: "Noto Sans"; font-size: 18px; font-weight: 600; font-style: normal; fill: #eef2ff; }
+    .module-sub { font-family: "Noto Sans"; font-size: 13px; font-weight: 400; font-style: normal; fill: #9eabc6; }
+    .subhead { font-family: "Noto Sans"; font-size: 13px; font-weight: 600; font-style: normal; fill: #dce5f7; }
+    .body { font-family: "Noto Sans"; font-size: 15px; font-weight: 400; font-style: normal; fill: #c3cce0; }
+    .small { font-family: "Noto Sans"; font-size: 13px; font-weight: 400; font-style: normal; fill: #8e9bb7; }
+    .mono { font-family: "DejaVu Sans Mono"; font-size: 13px; font-weight: 400; font-style: normal; fill: #b7c3da; }
+    .pill { font-family: "Noto Sans"; font-size: 12.5px; font-weight: 500; font-style: normal; fill: #dbe4f6; }
+    .label { font-family: "Noto Sans"; font-size: 13px; font-weight: 500; font-style: normal; fill: #a7b4cf; }
+    .card { fill: #090f1c; stroke: #263149; stroke-width: 1.5; }
+    .module { fill: #0d1527; stroke: #2a3854; stroke-width: 1.25; }
+    .module-accent { fill: #0c1625; stroke: #365a66; stroke-width: 1.5; }
+    .submodule { fill: #0a1222; stroke: #263551; stroke-width: 1.1; }
+    .pill-bg { fill: #111d33; stroke: #2e405f; stroke-width: 1; }
+    .line { stroke: #7f90ae; stroke-width: 2; fill: none; }
+    .divider { stroke: #22304a; stroke-width: 1.2; }
+  </style>
+
+  <rect width="1600" height="1040" fill="#03050c"/>
+  <ellipse cx="800" cy="135" rx="420" ry="180" fill="none" filter="url(#softGlow)"/>
+
+  <text class="title" x="50" y="58">larkline architecture</text>
+  <text class="subtitle" x="50" y="88">one static Rust binary per profile · five local coding agents · unified durable runtime</text>
+
+  <!-- Feishu / Lark -->
+  <rect class="card" x="30" y="220" width="290" height="330" rx="16"/>
+  <text class="card-title" x="56" y="260">Feishu / Lark</text>
+  <text class="body" x="56" y="300">DM · group · topic</text>
+  <text class="body" x="56" y="326">Cloud-doc comments</text>
+  <text class="body" x="56" y="352">Meetings</text>
+  <line class="divider" x1="56" y1="374" x2="294" y2="374"/>
+  <text class="label" x="56" y="402">Open platform API</text>
+  <text class="small" x="56" y="428">WebSocket events</text>
+  <text class="small" x="56" y="450">REST · CardKit</text>
+  <text class="small" x="56" y="472">card callbacks</text>
+  <text class="small" x="56" y="510">one PersonalAgent app per profile</text>
+
+  <!-- Local host: Agent child processes -->
+  <rect class="card" x="1220" y="620" width="330" height="160" rx="16"/>
+  <text class="card-title" x="1246" y="655">Agent CLI child processes</text>
+  <text class="body" x="1246" y="690">claude · codex · pi</text>
+  <text class="body" x="1246" y="714">opencode · omp</text>
+  <text class="small" x="1246" y="741">stdio · JSONL RPC · ACP</text>
+  <text class="small" x="1246" y="763">spawned, supervised, resumed</text>
+
+  <!-- Local host: Working directory -->
+  <rect class="card" x="1220" y="835" width="330" height="140" rx="16"/>
+  <text class="card-title" x="1246" y="870">Working directory / Git</text>
+  <text class="body" x="1246" y="904">files · git · tests · worktrees</text>
+  <text class="small" x="1246" y="930">agent's cwd, not a sandbox</text>
+  <text class="small" x="1246" y="951">its permission mode decides access</text>
+
+  <!-- Bridge outer -->
+  <rect class="card" x="430" y="105" width="680" height="880" rx="20"/>
+  <rect x="431" y="106" width="678" height="878" rx="19" fill="none" stroke="#3a4a68" stroke-width="1"/>
+
+  <text class="card-title" x="460" y="145">larkline bridge</text>
+  <text class="card-sub" x="460" y="169">one process per profile · Tokio async Rust</text>
+  <text class="mono" x="1080" y="145" text-anchor="end">larkline</text>
+
+  <!-- larkline-lark -->
+  <rect class="module module-accent" x="460" y="190" width="620" height="78" rx="12"/>
+  <text class="module-title" x="482" y="222">larkline-lark</text>
+  <text class="module-sub" x="482" y="246">WebSocket transport · REST · CardKit renderer · callback auth · comment / meeting gateways</text>
+
+  <!-- larkline-core -->
+  <rect class="module" x="460" y="280" width="620" height="282" rx="12"/>
+  <text class="module-title" x="482" y="310">larkline-core</text>
+  <text class="module-sub" x="482" y="332">policy · queueing · unified orchestration</text>
+
+  <rect class="submodule" x="482" y="348" width="286" height="58" rx="9"/>
+  <text class="subhead" x="496" y="373">Access + commands</text>
+  <text class="small" x="496" y="392">allowlists · admins · /commands</text>
+
+  <rect class="submodule" x="792" y="348" width="286" height="58" rx="9"/>
+  <text class="subhead" x="806" y="373">Debounce + durable queue</text>
+  <text class="small" x="806" y="392">600 ms batching · per-scope persistence</text>
+
+  <rect class="submodule" x="482" y="414" width="286" height="58" rx="9"/>
+  <text class="subhead" x="496" y="439">Unified run loop</text>
+  <text class="small" x="496" y="458">concurrency cap · session resolution</text>
+
+  <rect class="submodule" x="792" y="414" width="286" height="58" rx="9"/>
+  <text class="subhead" x="806" y="439">Permissions + interactions</text>
+  <text class="small" x="806" y="458">approvals · questions · timeouts</text>
+
+  <rect class="submodule" x="482" y="480" width="286" height="58" rx="9"/>
+  <text class="subhead" x="496" y="505">ConversationView folding</text>
+  <text class="small" x="496" y="524">text · reasoning · tools · diff · state</text>
+
+  <rect class="submodule" x="792" y="480" width="286" height="58" rx="9"/>
+  <text class="subhead" x="806" y="505">Task planner + worktrees</text>
+  <text class="small" x="806" y="524">subtasks · isolated git branches</text>
+
+  <!-- headless hosts -->
+  <rect class="module" x="460" y="574" width="620" height="56" rx="12"/>
+  <text class="module-title" x="482" y="600">larkline-comments · larkline-meeting</text>
+  <text class="module-sub" x="482" y="620">headless hosts for document comments, meeting Q&amp;A and summaries</text>
+
+  <!-- larkline-agent -->
+  <rect class="module module-accent" x="460" y="644" width="620" height="112" rx="12"/>
+  <text class="module-title" x="482" y="675">larkline-agent</text>
+  <text class="module-sub" x="482" y="697">DriverAgentRuntime · DriverRegistry · process supervision</text>
+
+  <rect class="pill-bg" x="482" y="714" width="108" height="29" rx="14"/>
+  <text class="pill" x="536" y="733" text-anchor="middle">Claude native</text>
+  <rect class="pill-bg" x="600" y="714" width="108" height="29" rx="14"/>
+  <text class="pill" x="654" y="733" text-anchor="middle">Codex native</text>
+  <rect class="pill-bg" x="718" y="714" width="108" height="29" rx="14"/>
+  <text class="pill" x="772" y="733" text-anchor="middle">Pi JSONL RPC</text>
+  <rect class="pill-bg" x="836" y="714" width="118" height="29" rx="14"/>
+  <text class="pill" x="895" y="733" text-anchor="middle">OpenCode ACP</text>
+  <rect class="pill-bg" x="964" y="714" width="104" height="29" rx="14"/>
+  <text class="pill" x="1016" y="733" text-anchor="middle">OMP ACP</text>
+
+  <!-- larkline-persistence -->
+  <rect class="module" x="460" y="770" width="620" height="98" rx="12"/>
+  <text class="module-title" x="482" y="800">larkline-persistence</text>
+  <text class="mono" x="1058" y="800" text-anchor="end">~/.larkline/profiles/&lt;profile&gt;/</text>
+  <line class="divider" x1="482" y1="814" x2="1058" y2="814"/>
+  <text class="subhead" x="482" y="837">runtime.sqlite3</text>
+  <text class="small" x="482" y="856">turns · events · interactions · outbox · sessions</text>
+  <text class="subhead" x="780" y="837">file state + keystore</text>
+  <text class="small" x="780" y="856">sessions · settings · pending · secrets.enc</text>
+
+  <!-- larkline-kernel -->
+  <rect class="module" x="460" y="882" width="620" height="54" rx="12"/>
+  <text class="module-title" x="482" y="906">larkline-kernel</text>
+  <text class="module-sub" x="482" y="925">shared pure domain models · IDs · events · config · permissions</text>
+
+  <!-- Arrows -->
+  <path class="line" d="M 320 230 H 426" marker-end="url(#arrowAccent)"/>
+  <text class="label" x="375" y="217" text-anchor="middle">events</text>
+
+  <path class="line" d="M 430 260 H 324" marker-end="url(#arrowAccent)"/>
+  <text class="label" x="377" y="282" text-anchor="middle">cards · replies</text>
+
+  <path class="line" d="M 1110 682 H 1216" marker-end="url(#arrowAccent)"/>
+  <text class="label" x="1163" y="668" text-anchor="middle">spawn</text>
+
+  <path class="line" d="M 1220 716 H 1114" marker-end="url(#arrow)"/>
+  <text class="label" x="1167" y="737" text-anchor="middle">events</text>
+
+  <path class="line" d="M 1385 780 V 831" marker-end="url(#arrow)"/>
+  <text class="label" x="1400" y="810">cwd</text>
+</svg>
