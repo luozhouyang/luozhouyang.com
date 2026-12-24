@@ -11,6 +11,7 @@ import { PackageManagers } from "./components/ui/package-managers";
 import { Step, Steps } from "./components/ui/steps";
 import { Tabs, TabItem } from "./components/ui/tabs";
 
+import LarklineLogo from "./components/LarklineLogo.astro";
 import PluginArchitecture from "./components/diagrams/PluginArchitecture.astro";
 import PluginAsyncSequence from "./components/diagrams/PluginAsyncSequence.astro";
 import PluginInvocationSequence from "./components/diagrams/PluginInvocationSequence.astro";
@@ -36,6 +37,7 @@ export const components = {
   SsrTopology,
   SystemRequestSequence,
   SystemTopology,
+  LarklineLogo,
   PackageManagers,
   Step,
   Steps,

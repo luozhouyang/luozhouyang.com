@@ -119,7 +119,11 @@ daemon 的 stdout/stderr 日志位于
 ```
 
 `/status` 会展示 profile、app id、tenant、生效的项目/agent/model/effort、cwd、回复模式、
-运行时状态、会话是否可恢复以及当前正在运行的 scope。用 `/help` 查看全部命令。
+运行时状态、会话是否可恢复以及当前正在运行的 scope。用 `/help` 查看分组可折叠的全部命令。
+
+展示语言默认中文；用 `/lang en` 或 `/lang zh` 切换当前 scope，`/lang reset` 恢复 profile
+默认，管理员可用 `/config set displayLocale en` 修改默认值。前台运行时也可用
+`larkline --lang en run` 临时覆盖。
 
 <Aside type="tip" title="切换项目">
   用 `/cd /absolute/path/to/project` 或 `/session project <名称|路径>` 把当前会话指向

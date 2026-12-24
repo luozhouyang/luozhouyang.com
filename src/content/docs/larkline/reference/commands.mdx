@@ -27,6 +27,7 @@ sidebar:
 --home <path>       默认 $LARKLINE_HOME 或 ~/.larkline
 --profile <name>    默认 $LARKLINE_PROFILE 或当前激活 profile
 -v / -vv            提高日志级别
+--lang <zh|en>      覆盖 profile 默认展示语言
 ```
 
 `ps` 和 `kill` 读取 `~/.larkline/registry/processes.json`。`larkline run` 启动时注册，
@@ -44,13 +45,14 @@ sidebar:
 | `/cd <绝对路径\|~/子路径>` | 切换当前 scope 的工作目录（管理员）；会中断当前任务并重置会话 |
 | `/pwd` | 显示生效的工作目录 |
 | `/ws [list\|save <name>\|use <name>\|remove <name>]` | 管理命名项目/工作目录别名（`/work` 同义，管理员） |
-| `/resume [<数量>\|page <n>\|use <session-id>\|<session-id>]` | 列出本地保存的会话目录或绑定指定会话，详见[会话与队列](/larkline/guides/sessions/) |
+| `/resume [<数量>\|page <n>\|search <文本>\|use <session-id>\|<session-id>]` | 列出合并后的会话目录（私聊为可翻页卡片）或绑定指定会话，详见[会话与队列](/larkline/guides/sessions/) |
 | `/status` | 显示 profile、app id、tenant、生效设置、cwd、回复模式、运行时状态、模型/effort 选项、会话是否可恢复、活跃 scope 和并发占用 |
 | `/doctor` | 管理员在聊天内自检 agent、二进制/缓存、会话、工作区、并发、SQLite 诊断、保留/清理状态、连接状态；`/doctor echo` 是显式 opt-in 的 agent 探测 |
 | `/config` | 查看回复偏好和并发上限 |
 | `/config set messageReply <card\|markdown\|text>` | 设置最终回复模式（管理员） |
 | `/config set showToolCalls <true\|false>` | 显示或隐藏工具摘要（管理员） |
 | `/config set maxConcurrentRuns <1-50>` | 设置全局 agent 并发上限并立即生效（管理员） |
+| `/config set displayLocale <zh\|en>` | 设置当前 profile 的默认展示语言（管理员） |
 | `/timeout [<1-120>\|off\|default]` | 查看或设置当前 scope 的空闲探活分钟数；`off` 关闭，`default` 清除覆盖；`/timeout comment:<hash> <分钟>` 需要管理员 |
 | `/task [<目标>\|list\|show <id>\|cancel <id>\|retry <id>]` | 创建/管理后台子任务；可选 `--worktree`、`--max-tasks N`、`--agent`、`--cwd` |
 | `/diff` | 查看当前 Git 状态、暂存/未暂存统计和 diff（截断展示，并附带 `larkline.diff` 文件） |
@@ -68,7 +70,8 @@ sidebar:
 | `/stop` | 中断当前聊天/话题中的任务，效果等同卡片停止按钮 |
 | `/stop <scope>` | 中断指定 scope 的运行，如 `comment:<hash>`、`meeting:<id>`（管理员） |
 | `/meeting ...` | 会议智能体命令，见[云文档评论与会议](/larkline/guides/comments-meetings/) |
-| `/help` | 显示完整命令列表 |
+| `/lang [zh\|en\|reset]`、`/language` | 查看或设置当前 scope 的展示语言；`reset` 恢复 profile 默认值 |
+| `/help` | 显示按分类折叠的帮助卡片 |
 
 ## 管理权限
 
@@ -93,8 +96,9 @@ sidebar:
 
 owner 查询失败时，非管理员一律拒绝。
 
-`/config`、`/status`、`/pwd`、`/resume`、`/session show`、`/agent list|show|capabilities`、
-`/diff`、`/project`、`/pr`、`/ci` 和 `/task` 的查询类子命令对通过消息策略的用户开放。
+`/config`、`/status`、`/pwd`、`/resume`、`/lang`、`/session show`、
+`/agent list|show|capabilities`、`/diff`、`/project`、`/pr`、`/ci` 和 `/task` 的查询类子命令
+对通过消息策略的用户开放。
 
 ## 命令与队列
 
@@ -106,6 +110,7 @@ owner 查询失败时，非管理员一律拒绝。
 - `/diff`、`/project`、`/pr`、`/ci`
 - `/test`、`/build`、`/lint`
 - `/task`、`/task list`、`/task show ...`、`/task cancel ...`、`/task retry ...`
+- `/lang`、`/language`
 
 其他命令（`/new`、`/clear`、`/cd`、`/session project`、`/session agent`、`/ws use` 等）
 会中断当前任务并清空该 scope 的排队批次。
@@ -114,13 +119,18 @@ owner 查询失败时，非管理员一律拒绝。
 
 `/config set messageReply` 控制最终回答的投递方式：
 
-- **`card`**：运行期间创建并更新 CardKit 流式卡片，展示答案、紧凑工具摘要和停止按钮；
-  超过约 8.5 分钟自动接到新卡片。
-- **`markdown`**（默认）：当前 Rust 构建同样使用卡片渲染器，卡片无法继续更新时回退为
-  普通消息。
+- **`card`**：运行期间创建并更新 CardKit 流式卡片，展示答案、可折叠的思考/工具面板和
+  停止按钮；超过约 8.5 分钟自动接到新卡片。
+- **`markdown`**（默认）：当前 Rust 构建使用 CardKit 2.0 卡片渲染 Markdown 回答、折叠
+  过程面板、代码块工具输入输出和底部元数据；卡片无法继续更新时回退为普通消息。
 - **`text`**：不创建卡片，运行结束时发送一条纯文本消息。
 
+回答卡片的底部元数据展示 agent、状态、耗时、模型、思考强度、输出 tokens（以及有时的
+用量信息）；thinking 和 tool calls 是可折叠面板，工具输入/输出以 fenced code block 展示。
 `showToolCalls` 只影响最终卡片或文本中的工具摘要，不改变 agent 行为。
+
+命令回复也会发送为统一卡片（`Larkline · <命令>`），超长内容会截断；`/help` 使用按分类
+折叠的卡片。`/new` 向导、权限/提问卡片和任务卡片都与当前展示语言保持一致。
 
 飞书会在流式卡片创建约 10 分钟后停止接受更新。larkline 在约 8.5 分钟时创建新卡片并
 继续展示；如果新卡片无法创建，则停止更新并单独发送最终答案。

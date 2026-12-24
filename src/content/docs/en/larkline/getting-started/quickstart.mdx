@@ -123,7 +123,11 @@ Send a message in a DM. In a group, `@`-mention the bot. Start with:
 
 `/status` shows the profile, app id, tenant, effective project/agent/model/effort, cwd, reply
 mode, runtime state, whether the session is resumable, and live run scopes. Use `/help` for
-the full command list.
+the categorized, collapsible command list.
+
+Display language defaults to Chinese. `/lang en` and `/lang zh` switch the current scope,
+`/lang reset` returns to the profile default, and admins can change that default with
+`/config set displayLocale en`. Foreground runs can also use `larkline --lang en run`.
 
 <Aside type="tip" title="Switch projects">
   Use `/cd /absolute/path/to/project` or `/session project <name|path>` to point the current

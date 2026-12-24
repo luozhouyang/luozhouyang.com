@@ -46,6 +46,10 @@ larkline task --prompt "修复登录重定向并补充测试" --agent codex --cw
 - 回调按钮带签名 token，只接受当前 bridge 的本地卡片操作。
 - `/task show`、`/task list` 返回文本和面板卡片；`/task cancel` 请求取消任务组；
   `/task retry` 取消旧任务并按相同目标重新规划、提交。
+- 任务组和子任务状态写入 `runtime.sqlite3` 的 `chat_task_groups` / `chat_task_states`；
+  重启后 `/task list` 和 `/task show` 仍可查看历史任务组。重启时仍未完成的子任务会被标记
+  为 `failed` 并带 `task interrupted by bridge restart` 原因，可用 `/task retry` 重试。
+- 任务卡片、按钮和状态标签会跟随当前展示语言；agent 生成的结果摘要保持原文。
 
 ### Worktree 隔离
 

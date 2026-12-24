@@ -53,7 +53,8 @@ drops settings.
     "showToolCalls": true,
     "maxConcurrentRuns": 10,
     "runIdleTimeoutMinutes": 15,
-    "eventRetentionDays": 30
+    "eventRetentionDays": 30,
+    "displayLocale": "zh"
   },
   "access": {
     "allowedUsers": ["ou_xxx"],
@@ -119,6 +120,7 @@ See [Agents and providers](/en/larkline/guides/agents/) for provider details.
 | `cleanupMaxBatch` | `1000` | Max rows one automatic cleanup may delete; `0` disables the guard |
 | `cleanupOnStartup` | `true` | Run durable cleanup once at startup |
 | `walWarnBytes` | 64 MiB | Doctor warns when the WAL exceeds this size |
+| `displayLocale` | `zh` | Profile default display language (`zh` or `en`); a scope `/lang` override wins, and CLI `--lang` overrides only this process |
 
 ### `access`
 
@@ -164,6 +166,11 @@ Legacy names `LARK_CHANNEL_HOME`, `LARK_CHANNEL_PROFILE`, and
 For callbacks the key defaults to the profile App Secret; explicit `callback.secret` (or
 `callback.keys` for rotation) or `LARKLINE_CALLBACK_SECRET` still wins. The bridge and the
 signing client must use the same value.
+
+Display language precedence is the scope `/lang` override → profile
+`preferences.displayLocale` → Chinese default. Admins can set the profile default with
+`/config set displayLocale en`; CLI `larkline --lang en run` (or after the subcommand)
+overrides the language for one process.
 
 ## Keystore
 

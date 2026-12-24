@@ -12,6 +12,7 @@ keeps its own:
 
 - resumable agent session (matched by agent and the working directory it was created in);
 - project/working directory, agent, model, and reasoning effort settings;
+- display-language override (`/lang`);
 - pending message queue;
 - idle-timeout override (`/timeout`).
 
@@ -77,26 +78,51 @@ saves the new session's settings against that group. You then talk to the bot in
   session while keeping agent, model, effort, and timeout settings.
 - `/ws` (alias `/work`) manages named project aliases stored in `projects.json`.
 
+## Display language
+
+```text
+/lang
+/lang zh
+/lang en
+/lang reset
+/language
+```
+
+- Display language defaults to Chinese. `/lang zh|en` stores a scope override, and
+  `/lang reset` clears it back to the profile default.
+- `/lang` does not require admin and preserves the active run and queued work; `/language`
+  is an alias.
+- Admins can change the profile default with `/config set displayLocale zh|en`.
+- Static labels in command replies, help, the `/new` wizard, permission/question cards, task
+  cards, and answer cards follow the active display language; agent-produced content stays as
+  the model wrote it.
+- CLI `larkline --lang en run` overrides the display language for one process.
+
 ## Resuming sessions
 
 ```text
 /resume
 /resume 10
 /resume page 2
+/resume search <text>
 /resume use <session-id>
 /resume <session-id>
 ```
 
-- `/resume` shows the locally saved session catalog (scope, agent, session id, cwd). In DMs
-  it renders as a card and supports pagination; `/resume page <n>` pages five entries,
-  `/resume <1-20>` sets the page size.
+- `/resume` merges and deduplicates the locally saved catalog (scope, agent, session id,
+  cwd) with the current provider's native history; `/resume search <text>` filters by id,
+  title, scope, cwd, and source.
+- In DMs it renders as a card with previous/next and restore buttons; `/resume page <n>`
+  pages five entries, and `/resume <1-20>` sets the page size.
 - Group chats do not show history details; only `/resume use <session-id>` works there.
-- OpenCode additionally lists sessions under the current working directory through ACP
-  `session/list` (cursor pagination capped at 100 entries, OpenCode child sessions filtered
-  out). The runtime starts lazily only when `/resume` is explicitly requested.
-- This build does not implement Codex thread history listing or resume; `/resume use`
-  returns an explicit notice and asks you to start a new session by sending a message.
-- Other providers show only the local saved catalog; binding a known session id still works.
+- Claude Code additionally reads session metadata from `~/.claude/projects/**/*.jsonl`
+  (id, cwd, title, mtime, up to 100 entries; transcript text is never read); Codex reads
+  `~/.codex/sessions/**/*.jsonl`; OpenCode lists sessions under the current working directory
+  through ACP `session/list` (cursor pagination capped at 100 entries, child sessions
+  filtered out). Pi and OMP show only the local saved catalog.
+- Native history readers lazily start the provider runtime only when `/resume` is explicitly
+  requested; a history-read failure is reported in the list without hiding local saved
+  sessions.
 - `/resume use` interrupts the active run and binds the chosen session id for future
   messages.
 

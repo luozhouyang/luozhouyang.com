@@ -9,11 +9,12 @@ sidebar:
 
 ## Workspace 分层
 
-larkline 是一个 Rust workspace，共八个 crate：
+larkline 是一个 Rust workspace，共九个 crate：
 
 | Crate | 职责 |
 | --- | --- |
 | `larkline-kernel` | 纯领域模型：配置（`AgentKind`、profile、权限）、ID、turn/session 状态、统一事件、能力、交互模型和脱敏工具；不依赖飞书 SDK、Tokio 或 agent SDK |
+| `larkline-i18n` | 展示语言（`DisplayLocale`）、中英文 keyed catalog、旧文本 phrase 本地化和回退；供 core、lark、CLI 共享 |
 | `larkline-core` | 应用/领域层：统一运行循环、命令与设置、防抖队列、并发限制、持久化运行时、事件聚合与 `ConversationView`、权限、恢复/outbox、任务规划与执行、平台/agent/存储端口 |
 | `larkline-persistence` | 文件存储（profile、session、workspace、project、scope 设置、pending、callback nonce、加密 keystore）和 SQLite 持久化 schema、迁移与遗留导入 |
 | `larkline-lark` | 飞书 / Lark 适配：WebSocket、REST、CardKit 渲染与流式卡片、回调/nonce、reaction、媒体、COT、评论/会议网关与统一视图卡片 |
@@ -32,6 +33,7 @@ larkline-cli
   → larkline-lark
   → larkline-comments / larkline-meeting
 larkline-kernel（共享纯模型）
+larkline-i18n（中英文展示文案）
 ```
 
 `larkline-core` 只通过 `AgentRuntime` / `AgentDriver` 与 agent 交互，只通过仓储端口访问存储；
@@ -64,8 +66,8 @@ larkline-kernel（共享纯模型）
 - `application/permissions.rs`：`PermissionManager`、决策校验、超时拒绝和交互审计；
 - `application/outbox.rs`、`application/recovery.rs`：可重试外部投递和启动恢复；
 - `application/run/unified`：唯一的 IM 运行循环；
-- `application/task.rs`：`SequentialTaskPlanner`、`DriverTaskExecutor`、`PlanExecutor` 和
-  worktree 隔离。
+- `application/task.rs`：`SequentialTaskPlanner`、`DriverTaskExecutor`、`PlanExecutor` 和 worktree 隔离；
+- `larkline-i18n`：`DisplayLocale` 与 keyed message catalog，payload 中的旧中文/英文帮助与卡片标签也通过 phrase 本地化，支持 scope/profile/CLI 三层语言来源。
 
 所有 provider 都输出带 kernel ID 和序号上下文的 `AgentEventEnvelope`。有一个统一的执行路径，
 不存在旧 adapter 回退或并行的运行器。

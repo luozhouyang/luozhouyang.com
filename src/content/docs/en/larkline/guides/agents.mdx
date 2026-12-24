@@ -43,7 +43,9 @@ pi --mode rpc
   requests, which the bridge renders as Feishu approval cards; rejection or a missing UI
   blocks the tool. The gate waits about 5 minutes; the bridge interaction card also follows
   the unified timeout.
-- Image attachment limit defaults to 10 MiB.
+- Image input is supported: images are sent with the prompt in the RPC `images` field.
+  Local-file or base64 images are capped at 10 MiB each by default (larger images fail with
+  an explicit error); the driver never fetches URL images.
 
 ### Oh My Pi (OMP)
 

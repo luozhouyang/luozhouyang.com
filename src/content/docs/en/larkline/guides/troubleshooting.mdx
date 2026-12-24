@@ -151,6 +151,17 @@ The Windows binary is not code-signed yet, so SmartScreen may warn on first run.
 release artifacts are Developer ID-signed and notarized when Apple secrets are configured
 (currently pending).
 
+## Wrong or mixed display language
+
+- Send `/lang` in the current scope to inspect the effective language, profile default, and
+  where it came from.
+- Use `/lang zh` or `/lang en` to store a scope override; `/lang reset` clears it back to
+  the profile default.
+- Admins can change the profile default with `/config set displayLocale zh|en`; foreground
+  CLI runs can override one process with `larkline --lang en run`.
+- Command and card labels follow the display language; agent-produced content (tool output
+  and answer text) remains in the model's original language and is not machine-translated.
+
 ## Still stuck
 
 Open an issue with the (redacted) `larkline doctor` output, platform, agent version, relevant

@@ -5,6 +5,8 @@ sidebar:
   order: 0
 ---
 
+<LarklineLogo alt="Larkline logo" />
+
 larkline is a single long-running static binary. You send a message in a Feishu / Lark DM,
 group, or thread; it runs Claude Code, Codex, OpenCode, Pi Coding Agent, or Oh My Pi in a
 local working directory and streams what the agent is doing back into the chat. There is no
@@ -22,9 +24,15 @@ Node.js, npm, or language runtime at install time or at runtime.
 - **Sessions as group chats.** `/new` creates a group chat and binds a session to it, with
   its own project/working directory, agent, model, and reasoning effort; `/session` shows or
   changes those settings.
-- **Streaming cards.** The answer and a compact tool summary update on one card while the
-  agent works, with a stop button on running cards. After about 8.5 minutes progress rolls
-  over to a fresh card.
+- **Streaming and command cards.** The answer, reasoning, and compact tool summary update on
+  one card while the agent works, with a stop button on running cards. Tool inputs and
+  outputs render as code blocks and collapse when finished; the footer shows agent, elapsed
+  time, model, effort, and output tokens. Command replies use consistent cards, and `/help`
+  groups entries in collapsible sections. After about 8.5 minutes progress rolls over to a
+  fresh card.
+- **Chinese and English display.** Commands, help, interaction cards, task cards, and answer
+  cards default to Chinese and switch per scope with `/lang zh|en|reset`. Set a profile
+  default with `/config set displayLocale`; CLI `--lang` overrides one run.
 - **Durable runtime.** Every run, event, interaction, session record, and outbound reply is
   persisted to SQLite (`runtime.sqlite3`), with crash recovery, outbox retries, unknown-turn
   reconciliation, and audited cleanup.

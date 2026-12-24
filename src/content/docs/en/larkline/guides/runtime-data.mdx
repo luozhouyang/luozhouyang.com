@@ -26,6 +26,8 @@ The database records:
   audit;
 - **agent sessions / inbound messages / workspaces / conversations** and related structured
   records;
+- **chat task groups and task states**: `/task` groups and subtask state survive restarts;
+  active tasks are marked interrupted-failed when their executor is gone;
 - maintenance leases and maintenance task history.
 
 File state (`sessions.json`, `scope-settings.json`, `projects.json`, `pending.json`,

@@ -51,7 +51,8 @@ sidebar:
     "showToolCalls": true,
     "maxConcurrentRuns": 10,
     "runIdleTimeoutMinutes": 15,
-    "eventRetentionDays": 30
+    "eventRetentionDays": 30,
+    "displayLocale": "zh"
   },
   "access": {
     "allowedUsers": ["ou_xxx"],
@@ -116,6 +117,7 @@ sidebar:
 | `cleanupMaxBatch` | `1000` | 单次自动清理最多删除的行数；`0` 关闭保护 |
 | `cleanupOnStartup` | `true` | 启动时是否执行一次持久化清理 |
 | `walWarnBytes` | 64 MiB | WAL 超过该大小时 `doctor` 警告 |
+| `displayLocale` | `zh` | profile 默认展示语言，`zh` 或 `en`；scope 级 `/lang` 覆盖优先，CLI `--lang` 仅覆盖当前进程 |
 
 ### `access`
 
@@ -157,6 +159,10 @@ sidebar:
 
 卡片回调 key 默认使用 profile App Secret；显式 `callback.secret`（轮换时用
 `callback.keys`）或 `LARKLINE_CALLBACK_SECRET` 仍优先。bridge 与签名客户端必须使用相同值。
+
+展示语言优先级为 scope 的 `/lang` 覆盖 → profile `preferences.displayLocale` → 默认中文。
+修改 profile 默认值可用聊天内管理员命令 `/config set displayLocale en`；CLI 可用
+`larkline --lang en run`（或放在子命令后）临时覆盖当前进程。
 
 ## Keystore
 

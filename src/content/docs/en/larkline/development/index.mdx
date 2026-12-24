@@ -9,11 +9,12 @@ sidebar:
 
 ## Workspace layers
 
-larkline is a Rust workspace with eight crates:
+larkline is a Rust workspace with nine crates:
 
 | Crate | Responsibility |
 | --- | --- |
 | `larkline-kernel` | Pure domain models: config (`AgentKind`, profile, permissions), IDs, turn/session state, unified events, capabilities, interaction models, and redaction helpers. No Lark SDK, Tokio, or agent SDK dependencies |
+| `larkline-i18n` | Display locale (`DisplayLocale`), Chinese/English keyed catalogs, legacy phrase localization, and fallback; shared by core, lark, and CLI |
 | `larkline-core` | Application/domain layer: unified run loop, commands/settings, debounce queue, run limiter, durable runtime, event aggregation and `ConversationView`, permissions, recovery/outbox, task planner/executor, platform/agent/storage ports |
 | `larkline-persistence` | File stores (profile, session, workspace, project, scope settings, pending, callback nonces, encrypted keystore) plus the SQLite durable schema, migrations, and legacy import |
 | `larkline-lark` | Feishu / Lark adapter: WebSocket, REST, CardKit rendering and streaming cards, callbacks/nonces, reactions, media, COT, comment/meeting gateways, and unified view-model card rendering |
@@ -32,6 +33,7 @@ larkline-cli
   → larkline-lark
   → larkline-comments / larkline-meeting
 larkline-kernel (shared pure models)
+larkline-i18n (Chinese/English presentation text)
 ```
 
 `larkline-core` talks to agents only through `AgentRuntime` / `AgentDriver` and to storage only
@@ -70,7 +72,10 @@ depend on lark/agent/meeting/comments.
   recovery;
 - `application/run/unified`: the only IM run loop;
 - `application/task.rs`: `SequentialTaskPlanner`, `DriverTaskExecutor`, `PlanExecutor`, and
-  worktree isolation.
+  worktree isolation;
+- `larkline-i18n`: `DisplayLocale` and keyed message catalogs; legacy Chinese/English help and
+  card labels in payloads also go through phrase localization, with scope/profile/CLI
+  language precedence.
 
 All providers emit `AgentEventEnvelope`s with kernel IDs and sequence context. There is one
 execution path; no legacy adapter fallback or parallel runner remains.

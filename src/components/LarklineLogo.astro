@@ -1,0 +1,26 @@
+---
+/**
+ * Larkline logo for the docs pages: light and dark artwork switch with the
+ * site's data-mode theme.
+ */
+interface Props {
+  alt?: string;
+}
+
+const { alt = "Larkline logo" } = Astro.props;
+---
+
+<div class="my-8 flex justify-center">
+  <img
+    src="/larkline/images/larkline-logo-light.svg"
+    alt={alt}
+    width="520"
+    class="block h-auto w-full max-w-[520px] dark:hidden"
+  />
+  <img
+    src="/larkline/images/larkline-logo-dark.svg"
+    alt={alt}
+    width="520"
+    class="hidden h-auto w-full max-w-[520px] dark:block"
+  />
+</div>

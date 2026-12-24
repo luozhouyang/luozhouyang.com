@@ -132,6 +132,15 @@ larkline restart
 Windows 二进制目前未代码签名，首次运行可能触发 SmartScreen 警告。macOS release 产物在
 配置 Apple secrets 后签名并公证（目前仍待配置）。
 
+## 展示语言不正确或中英文混杂
+
+- 在当前 scope 发送 `/lang` 查看当前语言、profile 默认值和来源。
+- 用 `/lang zh` 或 `/lang en` 写入 scope 覆盖，`/lang reset` 恢复 profile 默认值。
+- 管理员用 `/config set displayLocale zh|en` 修改 profile 默认值；前台 CLI 可用
+  `larkline --lang en run` 临时覆盖当前进程。
+- 命令和卡片标签会随展示语言切换；agent 生成的内容（包括工具输出和回答正文）保持模型
+  原始语言，不会自动翻译。
+
 ## 仍然无法解决
 
 提 issue 时附上（脱敏后的）`larkline doctor` 输出、平台、agent 版本、相关 daemon 日志，以及

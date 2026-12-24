@@ -21,6 +21,8 @@ sidebar:
 - **interaction**：权限/提问/表单请求、状态、响应、发起人、超时和操作员审计；
 - **outbox**：最终回复与外部投递，支持重试、死信和操作员审计；
 - **agent session / inbound message / workspace / conversation** 等结构化记录；
+- **chat task group / task state**：`/task` 创建的任务组与子任务状态，重启后仍可查询，
+  未完成的子任务会标记为中断失败；
 - 维护租约与维护任务记录。
 
 文件状态（`sessions.json`、`scope-settings.json`、`projects.json`、`pending.json`、

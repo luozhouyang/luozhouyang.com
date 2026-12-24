@@ -27,6 +27,7 @@ Global options:
 --home <path>       defaults to $LARKLINE_HOME or ~/.larkline
 --profile <name>    defaults to $LARKLINE_PROFILE or the active profile
 -v / -vv            more logging
+--lang <zh|en>      override the profile display language
 ```
 
 `ps` and `kill` read `~/.larkline/registry/processes.json`. `larkline run` registers at
@@ -44,13 +45,14 @@ startup and removes its entry on normal exit and on Ctrl-C/SIGTERM.
 | `/cd <absolute path\|~/path>` | Switch the current scope's working directory (admin); interrupts the run and resets the session |
 | `/pwd` | Show the effective working directory |
 | `/ws [list\|save <name>\|use <name>\|remove <name>]` | Manage named project/workspace aliases (`/work` alias; admin) |
-| `/resume [<count>\|page <n>\|use <session-id>\|<session-id>]` | List the local saved session catalog or bind a specific session; see [Sessions and queues](/en/larkline/guides/sessions/) |
+| `/resume [<count>\|page <n>\|search <text>\|use <session-id>\|<session-id>]` | List the merged session catalog (a paged card in DMs) or bind a specific session; see [Sessions and queues](/en/larkline/guides/sessions/) |
 | `/status` | Show profile, app id, tenant, effective settings, cwd, reply mode, runtime state, model/effort options, whether the session is resumable, active scopes, and run slots |
 | `/doctor` | Admin in-chat self-check: agent, binary/cache, session, workspace, concurrency, SQLite diagnostics, retention/cleanup, connection state; `/doctor echo` is an explicit opt-in agent probe |
 | `/config` | Show reply preferences and the concurrency cap |
 | `/config set messageReply <card\|markdown\|text>` | Set the final reply mode (admin) |
 | `/config set showToolCalls <true\|false>` | Show or hide the tool summary (admin) |
 | `/config set maxConcurrentRuns <1-50>` | Set the global agent concurrency cap, applied immediately (admin) |
+| `/config set displayLocale <zh\|en>` | Set the profile default display language (admin) |
 | `/timeout [<1-120>\|off\|default]` | Show or set the current scope's idle-timeout minutes; `off` disables, `default` clears the override; `/timeout comment:<hash> <minutes>` is admin-only |
 | `/task [<goal>\|list\|show <id>\|cancel <id>\|retry <id>]` | Create/manage background subtasks; accepts `--worktree`, `--max-tasks N`, `--agent`, `--cwd` |
 | `/diff` | Show Git status, staged/unstaged stats, and diff (truncated display plus a `larkline.diff` attachment) |
@@ -68,7 +70,8 @@ startup and removes its entry on normal exit and on Ctrl-C/SIGTERM.
 | `/stop` | Abort the current chat/topic run, like the card's stop button |
 | `/stop <scope>` | Abort a specific scope such as `comment:<hash>` or `meeting:<id>` (admin) |
 | `/meeting ...` | Meeting agent commands, see [Comments and meetings](/en/larkline/guides/comments-meetings/) |
-| `/help` | Show the full command list |
+| `/lang [zh\|en\|reset]`, `/language` | Show or set the display language for this scope; `reset` clears the scope override |
+| `/help` | Show the categorized, collapsible help card |
 
 ## Admin gating
 
@@ -94,9 +97,9 @@ Admin resolution order:
 
 If owner lookup fails, non-admins are denied.
 
-`/config`, `/status`, `/pwd`, `/resume`, `/session show`, `/agent list|show|capabilities`,
-`/diff`, `/project`, `/pr`, `/ci`, and read-only `/task` subcommands are open to any sender
-admitted by the message policy.
+`/config`, `/status`, `/pwd`, `/resume`, `/lang`, `/session show`,
+`/agent list|show|capabilities`, `/diff`, `/project`, `/pr`, `/ci`, and read-only `/task`
+subcommands are open to any sender admitted by the message policy.
 
 ## Commands and the queue
 
@@ -108,6 +111,7 @@ scope. The following preserve the active run and queued work:
 - `/diff`, `/project`, `/pr`, `/ci`
 - `/test`, `/build`, `/lint`
 - `/task`, `/task list`, `/task show ...`, `/task cancel ...`, `/task retry ...`
+- `/lang`, `/language`
 
 Other commands (`/new`, `/clear`, `/cd`, `/session project`, `/session agent`, `/ws use`,
 etc.) interrupt the active run and clear that scope's queued batch.
@@ -117,14 +121,21 @@ etc.) interrupt the active run and clear that scope's queued batch.
 `/config set messageReply` controls how the final answer is delivered:
 
 - **`card`**: a CardKit streaming card is created and updated while the agent runs, showing
-  the answer, a compact tool summary, and a stop button; runs over about 8.5 minutes continue
-  on a fresh card.
-- **`markdown`** (default): the current Rust build also uses the card renderer and falls back
-  to a plain message when the card can no longer be updated.
+  the answer, collapsible thinking/tool panels, and a stop button; runs over about 8.5
+  minutes continue on a fresh card.
+- **`markdown`** (default): the current Rust build renders a CardKit 2.0 card with the
+  Markdown answer, collapsible process panels, fenced code blocks for tool input/output, and
+  a metadata footer; falls back to a plain message when the card can no longer be updated.
 - **`text`**: no card; one plain-text message is sent when the run finishes.
 
-`showToolCalls` only affects the tool summary in the final card or text reply; it does not
-change agent behavior.
+The answer footer shows the agent, status, elapsed time, model, reasoning effort, and output
+tokens (plus usage details when available). Thinking and tool calls are collapsible panels;
+tool input/output uses fenced code blocks. `showToolCalls` only affects the tool summary in
+the final card or text reply; it does not change agent behavior.
+
+Command replies are also sent as consistent cards (`Larkline · <command>`) with long content
+truncated; `/help` uses categorized collapsible panels. `/new` wizard cards, permission and
+question cards, and task cards follow the active display language.
 
 Feishu stops accepting streaming-card updates about 10 minutes after creation. larkline rolls
 over at about 8.5 minutes; if the new card cannot be created, it stops updating and sends the

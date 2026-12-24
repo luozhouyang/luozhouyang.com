@@ -11,6 +11,7 @@ sidebar:
 
 - 可恢复的 agent 会话（按 agent 和创建时的工作目录匹配）；
 - 项目/工作目录、agent、模型和思考强度设置；
+- 展示语言覆盖（`/lang`）；
 - 待处理消息队列；
 - 空闲探活覆盖（`/timeout`）。
 
@@ -71,25 +72,46 @@ sidebar:
   思考强度和 timeout 设置。
 - `/ws`（别名 `/work`）管理命名项目别名，保存在 `projects.json`。
 
+## 展示语言
+
+```text
+/lang
+/lang zh
+/lang en
+/lang reset
+/language
+```
+
+- 默认展示语言为中文；`/lang zh|en` 为当前 scope 写入覆盖，`/lang reset` 清除覆盖并回退
+  到 profile 默认值。
+- `/lang` 不需要管理员，并保留当前运行和排队批次；`/language` 是别名。
+- 管理员可用 `/config set displayLocale zh|en` 修改 profile 默认值。
+- 命令回复、帮助卡片、`/new` 向导、权限/提问卡片、任务卡片和回答卡片中的静态标签都会
+  按当前展示语言渲染；agent 生成的正文仍保持模型输出原文。
+- CLI 可用 `larkline --lang en run` 覆盖单次进程的展示语言。
+
 ## 恢复历史会话
 
 ```text
 /resume
 /resume 10
 /resume page 2
+/resume search <文本>
 /resume use <session-id>
 /resume <session-id>
 ```
 
-- `/resume` 展示本地保存的会话目录（按 scope 记录 agent、session id 和 cwd），
-  私聊会以卡片形式展示，支持分页；`/resume page <n>` 按每页 5 条翻页，`/resume <1-20>`
-  指定每页数量。
+- `/resume` 把本地保存的会话（scope、agent、session id、cwd）与当前 provider 的原生历史
+  合并去重后展示；`/resume search <文本>` 按 id、标题、scope、cwd 和来源过滤。
+- 私聊中以卡片形式展示，带上一页/下一页和“恢复”按钮；`/resume page <n>` 按每页 5 条
+  翻页，`/resume <1-20>` 指定每页数量。
 - 群聊中不展示历史会话详情，只允许 `/resume use <session-id>`。
-- OpenCode 额外通过 ACP `session/list` 列出当前工作目录下的历史会话（按 cursor 分页，
-  上限 100 条，过滤 OpenCode 子会话）；只有显式调用 `/resume` 时才懒启动 runtime。
-- 当前构建不支持 Codex thread 历史列表与恢复；`/resume use` 会给出明确提示，请直接发消息
-  开始新会话。
-- 其他 provider 只展示本地已保存会话目录；绑定指定 id 仍可用。
+- Claude Code 额外读取 `~/.claude/projects/**/*.jsonl` 的会话元数据（id、cwd、标题、
+  mtime，最多 100 条，不读取正文）；Codex 读取 `~/.codex/sessions/**/*.jsonl`；
+  OpenCode 通过 ACP `session/list` 列出当前工作目录下的会话（cursor 分页，上限 100 条，
+  过滤子会话）。Pi 和 OMP 只展示本地已保存会话目录。
+- 原生历史读取在显式调用 `/resume` 时才懒启动对应 provider 的 runtime；历史读取失败会
+  在列表中给出提示，不会阻止本地已保存会话展示。
 - `/resume use` 会中断当前任务并绑定指定 session id，后续消息继续该会话。
 
 ## 消息合并与排队

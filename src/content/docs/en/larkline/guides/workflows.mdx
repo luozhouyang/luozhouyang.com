@@ -51,6 +51,12 @@ any task failed or was cancelled.
 - `/task show` and `/task list` return text plus a panel card; `/task cancel` requests
   cancellation of the group; `/task retry` cancels the old tasks and replans/re-submits the
   same goal.
+- Task groups and per-task states persist in `runtime.sqlite3` (`chat_task_groups` and
+  `chat_task_states`), so `/task list` and `/task show` still work after a restart. Tasks
+  that were still active are marked `failed` with `task interrupted by bridge restart` and
+  can be retried with `/task retry`.
+- Task cards, buttons, and status labels follow the active display language; agent-produced
+  result summaries stay as written.
 
 ### Worktree isolation
 
