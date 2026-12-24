@@ -17,7 +17,7 @@ export const site = {
   stats: [
     { value: '79', label: 'public repos' },
     { value: '1k+', label: 'stars on flagship' },
-    { value: '09', label: 'mission files' },
+    { value: '10', label: 'mission files' },
   ],
   focus: ['Rust', 'TypeScript', 'LLM infra', 'Developer tools'],
 } as const;

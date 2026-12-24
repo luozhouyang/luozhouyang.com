@@ -1,0 +1,94 @@
+---
+title: 简介
+description: 一个自包含静态二进制，把飞书 / Lark 消息与本地编程 Agent 连接起来。
+sidebar:
+  order: 0
+---
+
+larkline 是一个只跑一个静态二进制的桥接进程：你在飞书 / Lark 的私聊、群聊或
+话题里发消息，它在本地工作目录启动 Claude Code、Codex、OpenCode、Pi Coding
+Agent 或 Oh My Pi，并把执行过程和最终答案流式写回聊天。安装和运行时都不需要
+Node.js、npm 或其他语言运行时。
+
+<Aside type="tip" title="初次使用？">
+  先看[安装](/larkline/getting-started/installation/)和[快速开始](/larkline/getting-started/quickstart/)：创建 profile、
+  扫码绑定飞书应用，然后运行或安装系统服务。
+</Aside>
+
+## 核心能力
+
+- **五种本地 Agent。** Claude Code、Codex、OpenCode、Pi Coding Agent、Oh My Pi
+  共用一套驱动与事件模型；可在 profile 中全局启用，也可以在会话级切换。
+- **会话即群聊。** `/new` 会新建一个群聊并绑定为会话，独立保存项目/工作目录、
+  agent、模型和思考强度；`/session` 查看或修改这些设置。
+- **流式卡片。** 答案和工具摘要持续更新在同一张卡片上，运行中的卡片带停止按钮；
+  超过约 8.5 分钟自动接到一张新卡片继续展示。
+- **持久化运行时。** 每一轮 run、事件、交互、会话记录和待发消息写入 SQLite
+  （`runtime.sqlite3`），支持崩溃恢复、outbox 重试、未知轮次核对和审计清理。
+- **授权与提问卡片。** Agent 的权限请求、工具调用审批、用户选择题和 ACP 表单都变成
+  带按钮/输入框的飞书卡片，只有发起本轮任务的人可以操作。
+- **任务编排与开发工作流。** `/task` 把目标拆成子任务并通过同一套 runtime 执行，
+  可选 Git worktree 隔离并应用/丢弃结果；`/diff`、`/test`、`/build`、`/lint`、
+  `/project`、`/pr`、`/ci` 在聊天里直接操作当前项目。
+- **云文档评论与会议。** 在支持的文档评论中 `@bot` 回复；可选的会议智能体可以入会、
+  回答问题并生成纪要。
+- **多 profile 与系统服务。** 同一台机器可维护多个应用、agent 和会话，支持
+  launchd、systemd 和 Task Scheduler。
+- **加密凭据。** App Secret 保存在本地 AES-256-GCM keystore 中，不写入
+  `config.json` 明文。
+
+## 运行条件
+
+- macOS、Linux 或 Windows。
+- 至少安装并登录一个本地编程 agent：`claude`、`codex`、`opencode`（支持 ACP）、
+  `pi` 或 `omp`。larkline 只负责启动本机已有二进制，agent 自身仍遵循它的安装要求。
+- 一个飞书 / Lark **PersonalAgent** 应用。`larkline onboard` 可以扫码创建并绑定。
+- 运行 bridge 的机器可以访问飞书 / Lark 网络。
+
+## 快速开始
+
+<Steps>
+  <Step title="安装二进制">
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/luozhouyang/larkline/main/install.sh -o /tmp/larkline-install.sh
+    sh /tmp/larkline-install.sh
+    ```
+  </Step>
+  <Step title="创建 profile">
+    ```bash
+    larkline onboard
+    ```
+  </Step>
+  <Step title="检查并运行">
+    ```bash
+    larkline doctor
+    larkline run
+    ```
+  </Step>
+</Steps>
+
+## 探索
+
+<CardGrid>
+  <Card title="快速开始" icon="ph:rocket-launch">
+    [安装与首次运行](/larkline/getting-started/)：release 产物、profile 创建和系统服务。
+  </Card>
+  <Card title="工作原理" icon="ph:flow-arrow">
+    [工作原理](/larkline/how-it-works/)：组成、统一事件管线和消息生命周期。
+  </Card>
+  <Card title="使用指南" icon="ph:compass">
+    [使用指南](/larkline/guides/)：Agent、会话、权限、工作流、运行数据、评论会议与故障排查。
+  </Card>
+  <Card title="参考" icon="ph:book-open">
+    [参考](/larkline/reference/)：CLI、聊天命令、配置字段、环境变量和数据目录。
+  </Card>
+  <Card title="开发" icon="ph:code">
+    [架构与开发](/larkline/development/)：workspace 分层、统一运行时和发布流程。
+  </Card>
+</CardGrid>
+
+## 项目链接
+
+- [GitHub 仓库](https://github.com/luozhouyang/larkline)
+- [English README](https://github.com/luozhouyang/larkline/blob/main/README.md)
+- [MIT License](https://github.com/luozhouyang/larkline/blob/main/LICENSE)

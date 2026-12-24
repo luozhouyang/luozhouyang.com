@@ -1,0 +1,26 @@
+---
+title: 使用指南
+description: 面向任务的指南，覆盖 agent 选择、会话、权限、任务工作流、运行数据和故障排查。
+sidebar:
+  order: 3
+  group:
+    label: 使用指南
+---
+
+这些页面按日常使用路径组织：先选择要驱动的本地 agent，再管理会话与权限，然后使用任务
+编排和本地工具命令，最后了解持久化运行时与恢复。每篇指南都以当前代码行为为准。
+
+## 指南目录
+
+| 页面 | 你会学到 |
+| --- | --- |
+| [Agent 与 Provider](/larkline/guides/agents/) | 五种 agent 的协议、二进制解析、默认选择与 provider 配置 |
+| [会话与队列](/larkline/guides/sessions/) | 会话即群聊、scope 设置、`/resume`、消息合并、持久化队列与空闲控制 |
+| [权限与授权](/larkline/guides/permissions/) | 访问模式、各 provider 的审批卡片、提问/表单卡片和访问控制 |
+| [任务与开发工作流](/larkline/guides/workflows/) | `/task` 子任务、Git worktree 隔离，以及 `/diff`、`/test`、`/build`、`/lint`、`/pr`、`/ci` |
+| [运行数据与恢复](/larkline/guides/runtime-data/) | SQLite 持久化、outbox、启动恢复、保留策略和 `larkline db` 运维命令 |
+| [云文档评论与会议](/larkline/guides/comments-meetings/) | 在云文档评论中触发 bot，以及可选的会议智能体 |
+| [故障排查](/larkline/guides/troubleshooting/) | doctor、静默 bot、卡片问题、授权超时、陈旧进程和数据库异常 |
+
+需要了解内部架构时请看[工作原理](/larkline/how-it-works/)；命令和配置字段见
+[参考](/larkline/reference/)。

@@ -1,0 +1,128 @@
+---
+title: 权限与授权
+description: 运行权限模式、授权卡片、提问/表单卡片、超时和访问控制。
+sidebar:
+  order: 2
+---
+
+## 运行权限模式
+
+Profile 的 `permissions` 块决定 agent 的访问级别以及工具调用是否变成授权卡片：
+
+```json
+{
+  "permissions": {
+    "defaultAccess": "workspace",
+    "maxAccess": "workspace",
+    "claude": { "permissionMode": "default" }
+  }
+}
+```
+
+<Aside type="warning" title="默认是 full">
+  未配置 `permissions`（也没有旧 `sandbox` 块）时，默认 `defaultAccess` 和 `maxAccess`
+  都是 `full`：Claude 使用 `bypassPermissions`，Codex 使用 `danger-full-access`，不会
+  出现授权卡片。需要人工审批时请显式设置 `workspace` 或 `read-only`。
+</Aside>
+
+Access 映射：
+
+| Access | Claude `--permission-mode` | Codex `--sandbox` |
+| --- | --- | --- |
+| `read-only` | `plan` | `read-only` |
+| `workspace` | `acceptEdits` | `workspace-write` |
+| `full` | `bypassPermissions` | `danger-full-access` |
+
+- `defaultAccess` 会被钳制到 `maxAccess` 以内；`maxAccess` 是硬上限。
+- `permissions.claude.permissionMode` 可覆盖 `default` / `acceptEdits` / `plan` /
+  `bypassPermissions`，但只有在 rank 不超过 `maxAccess` 时生效。
+- 旧 `sandbox` 块（`default`/`max` 或 `defaultMode`/`maxMode`）在缺少新块时仍被读取。
+
+## 各 Provider 的审批行为
+
+### Claude Code
+
+- `default` 或 `acceptEdits` 时使用 stdio 权限询问/控制协议；需要审批的工具调用变成卡片。
+- `plan` 和 `bypassPermissions` 不会询问，走普通一次性 stdin 路径。
+- 审批卡片显示 agent、工作目录、命令/路径和参数；参数在约 12KB 卡片预算内完整展示，
+  超出时带提示截断。
+- “允许本次”原样放行；“本次会话都允许”在 CLI 提供会话建议时发送；“拒绝”告知模型用户
+  拒绝。
+
+### Codex
+
+- `read-only` 或 `workspace`（workspace-write）时自动使用 `codex app-server` JSON-RPC，
+  命令执行、文件修改和额外权限请求走同一张授权卡片。
+- `full`（danger-full-access）保持 `codex exec --json`，不询问。
+- `agents.providers.codex.approvals = false` 或 `mode = "exec"` 可显式强制非交互路径。
+
+### OpenCode
+
+处理 ACP `session/request_permission`：
+
+- `full`：自动允许。
+- `read-only`：自动允许只读/搜索工具，拒绝编辑、执行、删除和移动。
+- `workspace`：自动允许读取和 cwd 内编辑；执行、删除、移动、cwd 外编辑和未知工具发卡。
+- 按钮来自 OpenCode 提供的权限选项（allow once/always、reject once/always）。
+- 评论和会议等 headless 运行从不发卡，需要审批的请求自动拒绝。
+- OpenCode 表单 elicitation 支持字符串/枚举、布尔、整数/数字、必填项和自定义“其他”输入；
+  提交前按 schema 校验。多选、嵌套数组等不支持 schema 会直接取消。
+
+### Pi Coding Agent
+
+- 默认加载内置权限门禁扩展；除只读工具外，工具调用通过扩展 UI 请求变成授权卡片。
+- 允许一次、始终允许或拒绝；无 UI（headless）时直接阻止工具。
+- 扩展自身等待约 5 分钟后取消；bridge 侧仍按统一交互超时管理。
+
+### Oh My Pi（OMP）
+
+- ACP 模式下通过 ACP 权限请求发卡；原生 JSONL 模式按对应驱动能力处理。
+- Headless 运行不发卡。
+
+## 提问与表单
+
+Claude `AskUserQuestion`、Codex `request_user_input`、Pi 扩展 UI 和 OpenCode elicitation
+共用同一套交互通道：
+
+- 选项变成按钮；多选带提交按钮。
+- 多个问题逐个回答；选项和自由文本混合（包括 `isOther`）使用按钮 + 输入框的混合卡片。
+- 自由文本渲染成飞书表单。
+- 答案按各 agent 原生格式回传（如 Claude `updatedInput.answers`、Codex
+  `answers[questionId].answers[]`）。
+
+## 交互规则
+
+- 只有本轮**第一条消息的发送者**可以点击；其他人的点击会被拒绝。
+- 授权/提问卡片是普通非流式消息，不受 8.5 分钟流式卡片限制影响。
+- 10 分钟未响应会自动拒绝/取消；卡片发送失败会立即拒绝，避免 agent 挂起。
+- 停止运行、agent 崩溃、runtime 关闭或会话被替换时，未决交互会 fail-closed 取消。
+- 卡片发在当前聊天中，其他成员也能看到命令和参数（只有发起人能点击）。工具参数敏感时
+  不要在群里做授权。
+- 评论、会议和 `larkline task` 等 headless 运行没有授权卡片；需要工具执行时使用 full
+  access。
+
+## 访问控制
+
+- `access.allowedUsers` 限制谁能在私聊、群聊和评论线程中触发 bot；**空列表表示不做用户
+  白名单限制**。
+- 群/话题消息默认要求 `@bot`；`access.requireMentionInGroup` 可关闭，`preferences` 里的
+  旧位置仅在 `access` 未设置时生效。
+- `access.admins` 控制管理员命令；为空时由 `access.allowedUsers` 充当管理员集合；
+  运行时应用 owner 也始终被接受（Applications API 查询结果缓存 30 分钟）。
+- 卡片点击的权限校验使用 `admins`、`allowedUsers`、`allowedChats` 和运行时 owner；
+  空名单对非 owner 默认拒绝。`allowedChats` 目前不作用于普通消息。
+- `allowedUsers` 为空时，任何能触达应用的人都能私聊 bot；对外分享前请显式配置。
+
+`/invite` 和 `/remove` 用于维护名单：
+
+```text
+/invite user @某人
+/invite admin @某人
+/invite group
+/remove user @某人
+/remove admin @某人
+/remove group
+```
+
+`/invite group` / `/remove group` 必须在目标群里执行。`/invite all group` 在当前构建没有
+群列表接口，只返回逐个群执行的指引。

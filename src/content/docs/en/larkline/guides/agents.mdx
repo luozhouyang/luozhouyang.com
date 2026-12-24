@@ -1,0 +1,171 @@
+---
+title: Agents and providers
+description: Protocols, binaries, selection precedence, and provider configuration for the five local agents.
+sidebar:
+  order: 0
+---
+
+## Supported providers
+
+larkline ships five built-in providers sharing one driver, event, and interaction model:
+
+| Provider | id / binary | Default transport | Protocol and notes |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | `native_stdio` | stdio `stream-json`; uses the control protocol for permissions/questions when approvals are enabled |
+| Codex | `codex` | `native_stdio` | `codex exec --json`; switches to `codex app-server` JSON-RPC when approvals are required |
+| OpenCode | `opencode` | `acp_stdio` | Launches `opencode acp` through the ACP SDK; model/effort come from dynamic `configOptions` |
+| Pi Coding Agent | `pi` | `native_json_rpc` | `pi --mode rpc` JSONL RPC; built-in permission-gate extension and question support |
+| Oh My Pi (OMP) | `omp` | `acp_stdio` | `omp --mode acp`; can explicitly opt back into the legacy native JSONL transport |
+
+Every provider binary must be a locally executable CLI. larkline only spawns the child and
+translates its protocol; it does not handle provider login. For example, OpenCode requires
+`opencode auth login` in a terminal.
+
+### Codex's two native modes
+
+- `native_stdio` (default) runs `codex exec --json`.
+- `native_json_rpc` runs `codex app-server`. When the permission policy requires approvals
+  (`read-only` or `workspace`/`workspace-write`), the runtime picks app-server automatically;
+  `full` keeps the `exec` path.
+- `agents.providers.codex.mode` can explicitly force `exec` or `app_server`.
+
+### Pi Coding Agent
+
+Pi 1.x does not expose an ACP endpoint; larkline uses its long-lived JSONL RPC mode:
+
+```bash
+pi --mode rpc
+```
+
+- A model in `provider/model` form is split into `--provider` and `--model`.
+- Resuming passes `--session <native-session-id>`.
+- The built-in permission-gate extension turns non-read tool calls into permission UI
+  requests, which the bridge renders as Feishu approval cards; rejection or a missing UI
+  blocks the tool. The gate waits about 5 minutes; the bridge interaction card also follows
+  the unified timeout.
+- Image attachment limit defaults to 10 MiB.
+
+### Oh My Pi (OMP)
+
+OMP defaults to ACP:
+
+```bash
+omp --mode acp
+```
+
+- Capabilities are negotiated through ACP `initialize`.
+- To use the legacy native JSONL driver, set
+  `agents.providers.omp.transport = "native_stdio"`; its default args are `--jsonl` and its
+  resume args are `--resume {session_id}`.
+- Do not treat Pi and OMP as the same provider: their ids, binaries, and protocols are
+  independent.
+
+## Enable and select
+
+### All enabled by default
+
+When `agents.enabled` is absent, all five providers are enabled (`claude`, `codex`,
+`opencode`, `pi`, `omp`). New profiles also write the full enabled list explicitly. Disable a
+provider with `agents.providers.<id>.enabled = false` or by removing it from `enabled`.
+
+### Default agent precedence
+
+`default_agent` resolves in this order:
+
+1. `agents.default` (if enabled);
+2. `defaults.agent` (if enabled);
+3. legacy `agentKind`;
+4. the first provider in `agents.enabled`.
+
+Session-level settings (`/new --agent`, `/session agent`, `/agent use`) override the default
+for that scope only. Model and effort defaults come from `defaults.model` / `defaults.effort`;
+the legacy `preferences.model` still acts as the model fallback.
+
+### Binary resolution
+
+1. `agents.binaries.<provider>` in the profile;
+2. the `<PROVIDER>_BIN` environment variable (`CLAUDE_BIN`, `CODEX_BIN`, `OPENCODE_BIN`,
+   `PI_BIN`, `OMP_BIN`);
+3. `PATH` lookup of the provider's default binary name.
+
+Commands and diagnostics follow the same order: `larkline doctor`, `run`, `profile`, `task`,
+and in-chat `/agent`, `/status`, and `/doctor` all honor `agents.binaries`.
+
+## Selecting and switching
+
+CLI one-shot override:
+
+```bash
+larkline run --agent codex
+larkline run --agent pi --cwd /path/to/project
+```
+
+In chat:
+
+```text
+/agent list
+/agent show
+/agent capabilities
+/agent use opencode
+/session agent pi
+/new --agent omp
+```
+
+- `/agent list`, `show`, and `capabilities` are open to message-policy-admitted users;
+  `/agent use` is admin-only.
+- `/session agent` and `/agent use` both switch the scope's provider binding without deleting
+  other providers' session records; the next run resolves the resumable session for the
+  current provider and cwd.
+- `/session agent` interrupts the current run and resets the scope's session context; `/agent
+  use` also interrupts the current run and switches the binding, but keeps stored session
+  entries isolated by provider so later runs only reuse that provider's own native session.
+
+## Provider configuration
+
+Per-provider overrides live under `agents.providers.<id>`:
+
+```json
+{
+  "agents": {
+    "enabled": ["claude", "codex", "opencode", "pi", "omp"],
+    "default": "claude",
+    "binaries": {
+      "claude": "/Users/me/.local/bin/claude",
+      "opencode": "/Users/me/.opencode/bin/opencode",
+      "pi": "/Users/me/.local/bin/pi"
+    },
+    "providers": {
+      "codex": { "transport": "native_json_rpc", "mode": "app_server" },
+      "omp": { "transport": "acp_stdio", "args": ["--mode", "acp"] },
+      "claude": { "approvals": true }
+    }
+  }
+}
+```
+
+Fields:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Set `false` to disable the provider |
+| `transport` | Explicit transport: `native_stdio`, `native_json_rpc`, `acp_stdio`; invalid values are reported by doctor and at runtime |
+| `mode` | Codex: `exec` / `app_server`; other providers interpret it in their own driver |
+| `args` | Append/override provider launch arguments |
+| `approvals` | Extra Claude/Codex field; `false` disables the approval protocol and uses the non-interactive path |
+
+Transport selection is strictly config-driven: an explicit `transport` wins, otherwise the
+provider default applies. The driver registry never silently falls back to another transport
+when the requested one is missing; it returns an explicit error.
+
+## Sessions, models, and effort
+
+- Claude and Codex use built-in static model/effort option tables.
+- OpenCode's model/effort values come from the project's ACP `configOptions` (session
+  create/load/resume responses and `config_option_update` notifications) and may be empty
+  before the first session response. Once cached, `/session model` and `/session effort`
+  validate against the dynamic list.
+- Pi passes `provider/model` as launch arguments; OMP negotiates options over ACP.
+- Messages starting with `/` whose command matches a larkline command (for example `/help`,
+  `/status`, `/new`) are handled by larkline and cannot invoke a same-named agent slash
+  command or skill; other `/`-prefixed messages pass through to the agent (mainly relevant
+  to OpenCode).

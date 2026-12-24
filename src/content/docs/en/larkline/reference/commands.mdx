@@ -1,0 +1,139 @@
+---
+title: Commands
+description: CLI commands, in-chat commands, admin gating, and reply modes.
+sidebar:
+  order: 0
+---
+
+## CLI commands
+
+| Command | What it does |
+| --- | --- |
+| `larkline run [--cwd <path>] [--agent <provider>] [--dry-run]` | Run the bridge in the foreground. `--agent` overrides the profile default for this run; `--dry-run` validates and prints what would run without connecting or starting an agent process |
+| `larkline doctor [--strict] [--json]` | Check config, credentials, keystore, profiles, each provider's binary/protocol, SQLite store, and process registry. `--strict` treats warnings as failures; `--json` emits machine-readable output |
+| `larkline onboard [--name <name>] [--agent <provider>] [--tenant feishu\|lark] [--no-use]` | Create and bind a PersonalAgent app through the QR flow |
+| `larkline profile list\|create\|use\|remove\|show` | Manage profiles. `create` needs `--app-id` and accepts `--app-secret`, `--agent`, `--tenant`, `--no-use`; `remove` supports `--yes` and `--purge-secret`; `show` prints JSON |
+| `larkline secrets get\|set\|list\|remove` | Manage the encrypted keystore. `get` speaks the exec-provider stdin/stdout JSON protocol; `list` prints ids only |
+| `larkline start\|stop\|restart\|status\|unregister` | Manage the per-profile OS service |
+| `larkline ps` | List bridge processes from the shared registry, marking stale entries |
+| `larkline kill <id\|#>` | Stop a process by short id or 1-based list index |
+| `larkline upgrade [--check] [--target-version <v>]` | Report the latest release and print the installer command; never replaces the binary automatically |
+| `larkline task --prompt <goal> [--agent <provider>] [--cwd <path>] [--worktree] [--max-tasks <n>]` | Plan and execute subtasks from the CLI, see [Tasks and workflows](/en/larkline/guides/workflows/) |
+| `larkline db import\|rollback\|outbox\|interactions\|cleanup\|verify\|repair\|turns` | Maintain the durable SQLite runtime, see [Runtime data and recovery](/en/larkline/guides/runtime-data/) |
+
+Global options:
+
+```text
+--home <path>       defaults to $LARKLINE_HOME or ~/.larkline
+--profile <name>    defaults to $LARKLINE_PROFILE or the active profile
+-v / -vv            more logging
+```
+
+`ps` and `kill` read `~/.larkline/registry/processes.json`. `larkline run` registers at
+startup and removes its entry on normal exit and on Ctrl-C/SIGTERM.
+
+## In-chat commands
+
+| Command | Effect |
+| --- | --- |
+| `/new [group name] [--project <name\|path>] [--agent <claude\|codex\|opencode\|pi\|omp>] [--model <model>] [--effort <effort>]` | Create a new group chat as a session and save its settings; with no arguments opens a two-step card wizard. Requires `im:chat` |
+| `/new chat [group name]` | Compatibility alias for `/new`; still works and reminds you to migrate |
+| `/clear`, `/reset` | Interrupt the current run and clear context while keeping the scope's project, agent, model, effort, and timeout settings |
+| `/session [show\|project <name\|path>\|agent <provider>\|model <model\|default>\|effort <effort\|default>]` | Show or change current session settings; modifying subcommands are admin-only |
+| `/agent [list\|show\|capabilities\|use <provider>]` | Show available providers and the current binding; `use` is admin-only |
+| `/cd <absolute path\|~/path>` | Switch the current scope's working directory (admin); interrupts the run and resets the session |
+| `/pwd` | Show the effective working directory |
+| `/ws [list\|save <name>\|use <name>\|remove <name>]` | Manage named project/workspace aliases (`/work` alias; admin) |
+| `/resume [<count>\|page <n>\|use <session-id>\|<session-id>]` | List the local saved session catalog or bind a specific session; see [Sessions and queues](/en/larkline/guides/sessions/) |
+| `/status` | Show profile, app id, tenant, effective settings, cwd, reply mode, runtime state, model/effort options, whether the session is resumable, active scopes, and run slots |
+| `/doctor` | Admin in-chat self-check: agent, binary/cache, session, workspace, concurrency, SQLite diagnostics, retention/cleanup, connection state; `/doctor echo` is an explicit opt-in agent probe |
+| `/config` | Show reply preferences and the concurrency cap |
+| `/config set messageReply <card\|markdown\|text>` | Set the final reply mode (admin) |
+| `/config set showToolCalls <true\|false>` | Show or hide the tool summary (admin) |
+| `/config set maxConcurrentRuns <1-50>` | Set the global agent concurrency cap, applied immediately (admin) |
+| `/timeout [<1-120>\|off\|default]` | Show or set the current scope's idle-timeout minutes; `off` disables, `default` clears the override; `/timeout comment:<hash> <minutes>` is admin-only |
+| `/task [<goal>\|list\|show <id>\|cancel <id>\|retry <id>]` | Create/manage background subtasks; accepts `--worktree`, `--max-tasks N`, `--agent`, `--cwd` |
+| `/diff` | Show Git status, staged/unstaged stats, and diff (truncated display plus a `larkline.diff` attachment) |
+| `/project` | Show project context: branch, repo root, changed files, project markers, and detected test command |
+| `/test`, `/build`, `/lint` | Run project tests/build/lint in the background with live card output, stop button, and log attachment |
+| `/pr [create [title]\|view]` | Create or view a PR with `gh`; prints guidance when `gh` is missing |
+| `/ci` | Show current PR CI status with `gh pr checks` |
+| `/account [change]` | Show the current app/profile; credential changes print CLI guidance (admin) |
+| `/ps` | List active scopes and queued batches (admin) |
+| `/invite user\|admin\|group` | Maintain user/admin/group allowlists (admin) |
+| `/remove user\|admin\|group` | Remove user/admin/group entries (admin) |
+| `/exit <id\|#>` | Print guidance for stopping a process on the host (admin) |
+| `/reconnect [--wait]` | Trigger an in-process reconnect in `larkline run`; does not block the command (admin) |
+| `/doc` | Cloud-doc comment usage note |
+| `/stop` | Abort the current chat/topic run, like the card's stop button |
+| `/stop <scope>` | Abort a specific scope such as `comment:<hash>` or `meeting:<id>` (admin) |
+| `/meeting ...` | Meeting agent commands, see [Comments and meetings](/en/larkline/guides/comments-meetings/) |
+| `/help` | Show the full command list |
+
+## Admin gating
+
+The following commands or subcommands require an admin:
+
+- `/config set`
+- `/meeting`
+- `/stop <scope>`
+- `/cd`, `/ws`
+- `/doctor`
+- `/account`, `/ps`, `/exit`, `/reconnect`
+- `/invite`, `/remove`
+- Modifying `/session` subcommands (`project`, `agent`, `model`, `effort`)
+- `/agent use`
+- `/timeout` when targeting an explicit `comment:<scope>`
+
+Admin resolution order:
+
+1. sender is in `access.admins`;
+2. while `admins` is empty, sender is in `access.allowedUsers`;
+3. sender is the runtime app owner (resolved from the Applications API and cached for 30
+   minutes).
+
+If owner lookup fails, non-admins are denied.
+
+`/config`, `/status`, `/pwd`, `/resume`, `/session show`, `/agent list|show|capabilities`,
+`/diff`, `/project`, `/pr`, `/ci`, and read-only `/task` subcommands are open to any sender
+admitted by the message policy.
+
+## Commands and the queue
+
+Most in-chat commands bypass the debounce queue and drop messages already queued for that
+scope. The following preserve the active run and queued work:
+
+- `/session show`, `/session model`, `/session effort`
+- `/agent list`, `/agent show`, `/agent capabilities`
+- `/diff`, `/project`, `/pr`, `/ci`
+- `/test`, `/build`, `/lint`
+- `/task`, `/task list`, `/task show ...`, `/task cancel ...`, `/task retry ...`
+
+Other commands (`/new`, `/clear`, `/cd`, `/session project`, `/session agent`, `/ws use`,
+etc.) interrupt the active run and clear that scope's queued batch.
+
+## Reply modes
+
+`/config set messageReply` controls how the final answer is delivered:
+
+- **`card`**: a CardKit streaming card is created and updated while the agent runs, showing
+  the answer, a compact tool summary, and a stop button; runs over about 8.5 minutes continue
+  on a fresh card.
+- **`markdown`** (default): the current Rust build also uses the card renderer and falls back
+  to a plain message when the card can no longer be updated.
+- **`text`**: no card; one plain-text message is sent when the run finishes.
+
+`showToolCalls` only affects the tool summary in the final card or text reply; it does not
+change agent behavior.
+
+Feishu stops accepting streaming-card updates about 10 minutes after creation. larkline rolls
+over at about 8.5 minutes; if the new card cannot be created, it stops updating and sends the
+final answer as a separate message.
+
+## Concurrency
+
+`preferences.maxConcurrentRuns` (default 10, range 1–50) caps live agent runs across IM,
+comment, and meeting scopes. When the cap is reached, IM batches stay queued; comment and
+meeting runs wait up to 30 seconds for a slot and then reply with a timeout notice.
+`/config set maxConcurrentRuns <1-50>` writes the active profile and takes effect immediately;
+lowering the cap lets live runs finish and holds new starts until a slot frees up.

@@ -10,7 +10,9 @@ in the same Astro project.
 - Read the SDK source and README in the corresponding project repository before
   documenting behavior; document only what exists in the current code.
 - Each project's docs live in `src/content/docs/<project>/` and are served at
-  `/<project>/`. Existing projects: `etsy-go`, `anyapi-go`, `amazon-sp-go`.
+  `/<project>/`. Existing projects: `etsy-go`, `anyapi-go`, `amazon-sp-go`,
+  `python-string-similarity`, `openscout`, `fleet`, `fastcart`, `larkline`,
+  `minigateway`, and `logs`. English mirrors live under `src/content/docs/en/<project>/`.
 - Keep pages focused on the SDK: install, quickstart, authentication,
   configuration, results/errors, generated API surface, and regeneration.
 - Do not commit secrets, real credentials, tokens, or real customer data.

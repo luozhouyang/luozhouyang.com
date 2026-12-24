@@ -1,0 +1,159 @@
+---
+title: Troubleshooting
+description: Diagnose silent bots, agent failures, card issues, approval timeouts, stale processes, and database problems.
+sidebar:
+  order: 6
+---
+
+## Start with doctor
+
+```bash
+larkline doctor
+```
+
+It checks the state directory, config, profiles, active profile, app id, keystore decryption,
+every enabled agent's binary/version/transport/protocol support (OpenCode checks
+`acp --help`; ACP providers are probed over ACP), the SQLite store, process registry, and
+(as a warning) `lark-cli`. It exits non-zero when a required check fails.
+`larkline doctor --json` emits machine-readable output; `--strict` treats warnings as
+failures.
+
+## The bot is silent
+
+1. Run `larkline doctor`.
+2. Confirm the target agent is installed and logged in:
+
+   ```bash
+   claude --version
+   codex --version
+   opencode --version && opencode acp --help
+   pi --version
+   omp --version
+   ```
+
+   OpenCode provider login must be done in a terminal with `opencode auth login`; larkline
+   does not proxy login.
+3. Send `/status` in chat. Check the effective agent, cwd, runtime state, model/effort
+   options, and whether the session is resumable.
+4. Use `/agent show` and `/agent capabilities` to verify the provider binding and
+   capabilities.
+5. Use `/clear` to reset stale context while keeping settings, or `/new` to start a fresh
+   session in a new group.
+6. In groups, confirm you `@`-mentioned the bot (unless
+   `access.requireMentionInGroup` is `false`).
+
+For a foreground run, check the terminal output. For a service, read the daemon logs:
+
+```text
+~/.larkline/profiles/<profile>/logs/daemon/
+```
+
+## Agent missing or unavailable
+
+- Check `which <agent>`, `agents.binaries.<id>`, and the `<PROVIDER>_BIN` environment
+  variable precedence.
+- The OS service only records the `PATH` at install time. If the agent lives in a directory
+  loaded by an interactive shell profile, reinstall the service from a shell where the binary
+  is on `PATH`:
+
+  ```bash
+  larkline stop
+  larkline unregister
+  larkline start
+  ```
+
+- Use `larkline run --dry-run` to validate config, credentials, and the default agent binary
+  without connecting.
+- OpenCode must support `opencode acp --help`; `doctor` fails otherwise.
+
+## Card stopped updating
+
+If a run passed about 8.5 minutes, look for a newer card in the same chat: the bridge rolls
+progress over at 8.5 minutes and writes the final answer on the latest card. Only when the
+new card cannot be created does it stop updating and send the final answer separately after
+the run finishes.
+
+If the run has ended but the card has no terminal state, check daemon logs for card update or
+outbox errors.
+
+## No approval or question card appears
+
+- Confirm the profile's `permissions` block is not the default `full` (when absent it
+  defaults to full and never asks).
+- Check the agent permission mode: Claude `plan` and `bypassPermissions` and Codex `full`
+  never send cards; Codex `read-only`/`workspace` should use app-server mode.
+- Confirm this is an IM run; comments, meetings, `larkline task`, and other headless runs have
+  no approval cards.
+- Only the first sender of the run can click; other clicks are rejected.
+- Unanswered approval/question cards are denied/cancelled after 10 minutes; Pi's built-in
+  gate times out around 5 minutes.
+- `larkline doctor` does not probe the approval protocol; if the installed CLI is too old,
+  the run reports the CLI's error instead of silently auto-approving.
+
+## `larkline ps` shows stale entries
+
+A process killed with SIGKILL or a crash cannot unregister itself. The next `larkline run`
+prunes dead pids; until then `ps` marks entries `(stale)` and `kill` refuses to signal them.
+
+## `/reconnect` and connection issues
+
+`larkline run` starts a 15-second keepalive watchdog with an HTTP reachability probe and
+restarts the event loop when the connection is unhealthy; `/reconnect` (admin) requests an
+in-process forced reconnect. In daemon or non-long-connection contexts `/reconnect` returns
+guidance instead; use `larkline restart` or restart the foreground process.
+
+## Database or recovery problems
+
+```bash
+larkline db verify
+larkline db repair
+larkline db turns list --status unknown
+larkline db outbox list
+```
+
+- When `verify` fails, inspect missing tables/indexes, `quick_check`, and orphan/detached row
+  counts.
+- `repair --recreate-missing` recreates missing schema objects; `repair --vacuum` reclaims
+  space; operations record maintenance tasks and leases.
+- `Unknown` turns never replay prompts automatically. Inspect and resolve explicitly:
+
+  ```bash
+  larkline db turns show <id>
+  larkline db turns resolve <id> --outcome failed --reason "operator confirmed"
+  ```
+
+- Retry or purge dead-letter outbox entries after fixing the cause:
+
+  ```bash
+  larkline db outbox list
+  larkline db outbox retry <id>
+  larkline db outbox purge <id>
+  ```
+
+- In-chat `/doctor` (admin) shows database, WAL, maintenance tasks, retention/cleanup, outbox,
+  and interaction summaries.
+- If the database is corrupt or you want to roll back, remove `runtime.sqlite3` with
+  `larkline db rollback` once you accept losing durable runtime history; legacy file state
+  remains valid.
+
+## Change the App Secret
+
+```bash
+larkline secrets set app-<app_id>
+larkline restart
+```
+
+The config reference stays the same.
+
+## Windows SmartScreen warning
+
+The Windows binary is not code-signed yet, so SmartScreen may warn on first run. macOS
+release artifacts are Developer ID-signed and notarized when Apple secrets are configured
+(currently pending).
+
+## Still stuck
+
+Open an issue with the (redacted) `larkline doctor` output, platform, agent version, relevant
+daemon log lines, and any `larkline db verify` summary:
+
+[github.com/luozhouyang/larkline/issues](https://github.com/luozhouyang/larkline/issues)

@@ -1,0 +1,212 @@
+---
+title: Configuration
+description: Profiles, config fields, environment variables, keystore, workspaces, and the data directory.
+sidebar:
+  order: 1
+---
+
+## Profiles
+
+A profile is one bot identity: its Feishu / Lark app credentials, agent selection,
+preferences, access lists, sessions, and working directory. `config.json` uses schema v2 with
+an `activeProfile` and a `profiles` map; `--profile` (or `LARKLINE_PROFILE`) selects a profile
+for one command.
+
+The fragment below is a profile shape. Do not replace the whole `config.json` with it; edit
+the matching profile. The binary preserves fields it does not read yet, so a round-trip never
+drops settings.
+
+```json
+{
+  "agentKind": "claude",
+  "accounts": {
+    "app": {
+      "id": "cli_xxx",
+      "tenant": "feishu",
+      "secret": {
+        "source": "exec",
+        "provider": "bridge",
+        "id": "app-cli_xxx"
+      }
+    }
+  },
+  "agents": {
+    "enabled": ["claude", "codex", "opencode", "pi", "omp"],
+    "default": "claude",
+    "binaries": {
+      "claude": "/Users/me/.local/bin/claude",
+      "opencode": "/Users/me/.opencode/bin/opencode"
+    },
+    "providers": {
+      "codex": { "transport": "native_json_rpc" },
+      "omp": { "transport": "acp_stdio", "args": ["--mode", "acp"] }
+    }
+  },
+  "defaults": {
+    "agent": "claude",
+    "project": "app",
+    "model": "claude-opus-4-8",
+    "effort": "high"
+  },
+  "preferences": {
+    "messageReply": "markdown",
+    "showToolCalls": true,
+    "maxConcurrentRuns": 10,
+    "runIdleTimeoutMinutes": 15,
+    "eventRetentionDays": 30
+  },
+  "access": {
+    "allowedUsers": ["ou_xxx"],
+    "allowedChats": ["oc_xxx"],
+    "admins": ["ou_xxx"],
+    "requireMentionInGroup": true
+  },
+  "permissions": {
+    "defaultAccess": "workspace",
+    "maxAccess": "workspace",
+    "claude": { "permissionMode": "default" }
+  },
+  "workspaces": {
+    "default": "/Users/me/projects/app"
+  },
+  "meeting": {
+    "enabled": false
+  }
+}
+```
+
+## Fields
+
+### `accounts`
+
+`accounts.app` stores the app id, `tenant` (`feishu` / `lark`), and secret reference.
+`profile create` and `onboard` write a `source: "exec"` reference whose plaintext lives in the
+encrypted keystore.
+
+### `agents` and `defaults`
+
+- `agents.enabled`: providers this profile may use; defaults to all five. A provider-level
+  `enabled: false` also excludes it.
+- `agents.default`: preferred default provider; falls back to `defaults.agent`, legacy
+  `agentKind`, then the first entry in `agents.enabled`.
+- `agents.binaries`: provider-to-executable map, taking precedence over `<PROVIDER>_BIN`
+  environment variables and `PATH`.
+- `agents.providers.<id>`: `enabled`, `transport` (`native_stdio`, `native_json_rpc`,
+  `acp_stdio`), `mode`, `args`, plus `approvals` for Claude/Codex.
+- `defaults.agent`, `defaults.project`, `defaults.model`, `defaults.effort`: defaults for new
+  scopes; `defaults.model` falls back to legacy `preferences.model`.
+
+See [Agents and providers](/en/larkline/guides/agents/) for provider details.
+
+### `preferences`
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `messageReply` | `markdown` | Final reply mode: `card`, `markdown`, `text` |
+| `showToolCalls` | `true` | Include the tool summary in the final card/text |
+| `maxConcurrentRuns` | `10` | Global concurrency cap, clamped to 1–50 |
+| `agentStopGraceMs` | `5000` | Grace after cancel before forcing stop, clamped to 100–30000 ms |
+| `runIdleTimeoutMinutes` | unset | Global idle timeout, clamped to 1–120 minutes; `0` disables |
+| `requireMentionInGroup` | inherits `access` | Legacy location; `access.requireMentionInGroup` wins |
+| `cotMessages` | `off` | Process messages: `off`, `brief`, `detailed` (legacy `simple`/`on`) |
+| `reasoningDisplay` | `auto` | Reasoning display: `auto`, `off`, `inline`, `bubble` |
+| `eventRetentionDays` | `30` | Days non-critical durable events are kept; `0` disables pruning |
+| `sessionRetentionDays` | `0` | Days terminal sessions are kept; `0` disables cleanup |
+| `outboxAuditRetentionDays` | `0` | Days settled outbox audit rows are kept |
+| `auditOperationRetentionDays` | falls back above | Days operator audit rows are kept |
+| `inboundDedupRetentionDays` | `0` | Days inbound dedup keys are kept |
+| `recoveryPolicy` | `reconcile` | Startup recovery strategy: `reconcile` or `mark_unknown` |
+| `cleanupMaxBatch` | `1000` | Max rows one automatic cleanup may delete; `0` disables the guard |
+| `cleanupOnStartup` | `true` | Run durable cleanup once at startup |
+| `walWarnBytes` | 64 MiB | Doctor warns when the WAL exceeds this size |
+
+### `access`
+
+- `allowedUsers`: users allowed to trigger the bot. **An empty list applies no user
+  allowlist**, so anyone who can reach the app can DM it; set it explicitly before sharing.
+- `allowedChats`: currently consulted only for agent-rendered card clicks, not ordinary
+  messages.
+- `admins`: admin list; when empty, `allowedUsers` acts as the admin set; the runtime app
+  owner is always accepted.
+- `requireMentionInGroup`: whether groups/topics require `@bot`, default `true`.
+
+See [Permissions](/en/larkline/guides/permissions/) for the full access model.
+
+### `permissions`
+
+See [Permissions](/en/larkline/guides/permissions/). **Without a `permissions` block the defaults are
+`defaultAccess: full` and `maxAccess: full`**, i.e. Claude `bypassPermissions` and Codex
+`danger-full-access`. Set `workspace` or `read-only` explicitly to get approval cards.
+
+### `workspaces` and `meeting`
+
+- `workspaces.default`: profile default working directory. When unset, a managed directory
+  `<state-root>-workspaces/<profile>/default` (default
+  `~/.larkline-workspaces/<profile>/default`) is used.
+- `meeting`: meeting agent configuration (`enabled`, `trigger`, `respondIn`,
+  `pollIntervalMs`, `summaryTarget`, etc.), see
+  [Comments and meetings](/en/larkline/guides/comments-meetings/).
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `LARKLINE_HOME` | State root, default `~/.larkline`; `--home` wins |
+| `LARKLINE_PROFILE` | Profile for this process; `--profile` wins |
+| `LARKLINE_CALLBACK_SECRET` | Optional HMAC key override for card buttons; defaults to the profile App Secret |
+| `CLAUDE_BIN`, `CODEX_BIN`, `OPENCODE_BIN`, `PI_BIN`, `OMP_BIN` | Executable override when `agents.binaries` does not set one |
+
+Binary precedence: `agents.binaries.<id>` → matching `*_BIN` → `PATH`.
+
+Legacy names `LARK_CHANNEL_HOME`, `LARK_CHANNEL_PROFILE`, and
+`LARK_CHANNEL_CALLBACK_SECRET` are still read when the new names are absent.
+
+For callbacks the key defaults to the profile App Secret; explicit `callback.secret` (or
+`callback.keys` for rotation) or `LARKLINE_CALLBACK_SECRET` still wins. The bridge and the
+signing client must use the same value.
+
+## Keystore
+
+`profile create` and `onboard` encrypt the App Secret into the profile's `secrets.enc` with
+AES-256-GCM. Config stores only a reference. The key is derived from machine hostname,
+username, and a per-profile salt (`.keystore.salt`); copying only `secrets.enc` to another
+machine or user generally will not decrypt, so re-enter the secret there.
+
+```bash
+larkline secrets list                 # ids only
+larkline secrets set app-cli_xxx      # prompts without echo
+larkline secrets remove app-cli_xxx
+```
+
+## Data directory
+
+| Path | Content |
+| --- | --- |
+| `~/.larkline/config.json` | Root config: `activeProfile` and `profiles` |
+| `~/.larkline/profiles/<p>/runtime.sqlite3` | Durable runtime: turns, events, interactions, outbox, sessions, inbound dedup |
+| `~/.larkline/profiles/<p>/sessions.json` | Resumable session per scope/agent and `/timeout` overrides |
+| `~/.larkline/profiles/<p>/scope-settings.json` | Per-scope project, agent, model, effort |
+| `~/.larkline/profiles/<p>/projects.json` | Named project aliases managed by `/ws` |
+| `~/.larkline/profiles/<p>/workspaces.json` | Legacy per-scope working directory overrides |
+| `~/.larkline/profiles/<p>/pending.json` | Durable message queue (24h per-message TTL, 0600) |
+| `~/.larkline/profiles/<p>/callback-nonces.json` | Used/revoked card callback nonces |
+| `~/.larkline/profiles/<p>/secrets.enc`, `.keystore.salt` | Encrypted secret and salt |
+| `~/.larkline/profiles/<p>/media/`, `logs/daemon/` | Media cache and daemon logs |
+| `~/.larkline/registry/processes.json` | Process registry read by `ps` / `kill` |
+| `~/.larkline/secrets-getter` | Exec-provider wrapper used by `lark-cli` |
+
+## Upgrading and compatibility
+
+- The state layout, config schema v2, and keystore are stable across releases; secrets from
+  older releases still decrypt.
+- On first launch with the default home when `~/.larkline` does not exist, a legacy
+  `~/.lark-channel` directory is renamed to `~/.larkline`, and
+  `~/.lark-channel-workspaces` is moved the same way when possible. If both exist, the
+  existing `~/.larkline` wins.
+- You can run `larkline db import [--dry-run]` to import file state into SQLite on first use.
+  Legacy files are never modified, and `larkline db rollback` removes the database to return
+  to pure file state.
+- Upgrade steps: `larkline stop` → `larkline unregister` → install the new binary →
+  `larkline doctor` → `larkline start`. No re-onboarding and no App Secret re-entry are
+  needed.
+- Do not run two larkline processes against the same app and profile at once.

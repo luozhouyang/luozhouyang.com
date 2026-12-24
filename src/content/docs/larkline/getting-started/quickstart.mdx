@@ -1,0 +1,132 @@
+---
+title: 快速开始
+description: 创建 profile、检查配置、前台运行、安装系统服务并开始在聊天里使用。
+sidebar:
+  order: 1
+---
+
+本页从全新安装走到一个可以在飞书 / Lark 里对话的 bot。
+
+## 1. 创建 profile
+
+最简单的路径是通过扫描二维码创建 PersonalAgent 应用：
+
+```bash
+larkline onboard
+```
+
+终端会显示二维码。用飞书 / Lark 扫描并确认应用，profile 会写入
+`~/.larkline/config.json`。默认 profile 名是 `bot`（之后是 `bot-2`、`bot-3` 等）。
+
+常用参数：
+
+```bash
+larkline onboard --name work --agent codex --tenant lark
+```
+
+- `--agent` 可选 `claude`、`codex`、`opencode`、`pi`、`omp`，决定默认 agent；
+  所有已知 agent 都会默认启用，可在会话里切换。
+- `--tenant` 选择 `feishu` 或 `lark` 国际版。
+- `--no-use` 创建 profile 但不设为当前激活 profile。
+
+如果已经有 PersonalAgent 应用，可以直接创建 profile：
+
+```bash
+larkline profile create claude --app-id cli_xxx
+```
+
+命令会无回显提示输入 App Secret。脚本化场景可用 `--app-secret`，也可指定
+`--agent` 和 `--tenant lark`。
+
+无需一开始就指定项目目录：profile 会获得一个托管默认工作目录，之后可在聊天里用
+`/cd` 或 `/session project` 切换到真实项目。
+
+## 2. 检查配置
+
+```bash
+larkline doctor
+```
+
+`doctor` 会检查状态目录、配置、profile、当前 profile、app id、keystore 解密、每个
+已启用 agent 的二进制与协议支持（OpenCode 检查 `opencode acp --help`，ACP provider
+检查 ACP 响应）、运行时 SQLite 存储、进程注册表，以及（警告级）`lark-cli`。必要检查
+失败时退出码非零。
+
+所有 agent 检查都会遵循 `agents.binaries` 覆盖，打印解析出的二进制路径、版本和 transport。
+`doctor` 不检查 provider 登录状态；OpenCode 需要先在终端运行 `opencode auth login`。
+
+## 3. 前台运行
+
+```bash
+larkline run
+```
+
+`run` 会打印 profile、app、tenant、agent、workspace、回复模式和并发上限，然后连接飞书 /
+Lark 长连接。发送私聊，或在群里 `@bot`。
+
+按 `Ctrl-C` 停止。只校验配置、凭据和 agent 二进制而不连接、不启动 agent 进程：
+
+```bash
+larkline run --dry-run
+```
+
+临时覆盖默认 agent 或指定工作目录：
+
+```bash
+larkline run --agent opencode --cwd /path/to/project
+```
+
+## 4. 安装系统服务
+
+先停掉前台进程，再安装并启动按 profile 隔离的 daemon：
+
+```bash
+larkline start
+larkline status
+```
+
+`start` 在需要时安装或更新系统服务定义，停止旧实例，然后启动新实例。服务会记录
+二进制路径、profile 和启动 shell 的 `PATH`，保证退出登录后仍能找到 `claude`、`codex`
+等 agent。
+
+不要在同一个应用和 profile 上同时运行 `larkline run` 和系统服务。
+
+```bash
+larkline start [--profile <name>]
+larkline stop [--profile <name>]        # 停止并关闭开机自启
+larkline restart [--profile <name>]
+larkline status [--profile <name>]
+larkline unregister [--profile <name>]  # 移除系统服务注册
+```
+
+平台映射：
+
+| 平台 | 服务 |
+| --- | --- |
+| macOS | launchd 用户代理 `ai.larkline.bot.<profile>` |
+| Linux | systemd 用户单元 `larkline.bot.<profile>.service` |
+| Windows | Task Scheduler 任务 `Larkline.Bot.<profile>`，通过生成的 `.cmd` 包装启动 |
+
+daemon 的 stdout/stderr 日志位于
+`~/.larkline/profiles/<profile>/logs/daemon/`。
+
+## 5. 开始对话
+
+在私聊里直接发消息；在群里 `@` 提及 bot。先试：
+
+```text
+/status
+```
+
+`/status` 会展示 profile、app id、tenant、生效的项目/agent/model/effort、cwd、回复模式、
+运行时状态、会话是否可恢复以及当前正在运行的 scope。用 `/help` 查看全部命令。
+
+<Aside type="tip" title="切换项目">
+  用 `/cd /absolute/path/to/project` 或 `/session project <名称|路径>` 把当前会话指向
+  真实仓库。`/pwd` 显示生效目录。
+</Aside>
+
+<Aside type="note" title="会话即群聊">
+  `/new` 会创建一个新的飞书群聊作为会话，并保存该会话的项目、agent、模型和思考强度。
+  创建群聊需要应用有 `im:chat` 权限。
+</Aside>

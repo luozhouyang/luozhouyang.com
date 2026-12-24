@@ -1,0 +1,101 @@
+---
+title: Introduction
+description: One self-contained static binary that bridges Feishu / Lark with local coding agents.
+sidebar:
+  order: 0
+---
+
+larkline is a single long-running static binary. You send a message in a Feishu / Lark DM,
+group, or thread; it runs Claude Code, Codex, OpenCode, Pi Coding Agent, or Oh My Pi in a
+local working directory and streams what the agent is doing back into the chat. There is no
+Node.js, npm, or language runtime at install time or at runtime.
+
+<Aside type="tip" title="New here?">
+  Start with [Install](/en/larkline/getting-started/installation/) and [Quick start](/en/larkline/getting-started/quickstart/):
+  create a profile, bind a Feishu app by QR code, then run or install the service.
+</Aside>
+
+## What it does
+
+- **Five local agents.** Claude Code, Codex, OpenCode, Pi Coding Agent, and Oh My Pi share
+  one driver and event model. Enable them profile-wide or switch per session.
+- **Sessions as group chats.** `/new` creates a group chat and binds a session to it, with
+  its own project/working directory, agent, model, and reasoning effort; `/session` shows or
+  changes those settings.
+- **Streaming cards.** The answer and a compact tool summary update on one card while the
+  agent works, with a stop button on running cards. After about 8.5 minutes progress rolls
+  over to a fresh card.
+- **Durable runtime.** Every run, event, interaction, session record, and outbound reply is
+  persisted to SQLite (`runtime.sqlite3`), with crash recovery, outbox retries, unknown-turn
+  reconciliation, and audited cleanup.
+- **Approval and question cards.** Agent permission requests, tool prompts, user questions,
+  and ACP forms become Feishu cards with buttons or inputs; only the run's initiator can
+  answer.
+- **Task orchestration and coding workflows.** `/task` plans a goal into subtasks and runs
+  them through the same driver runtime, optionally in isolated Git worktrees, with buttons to
+  apply or revert results. `/diff`, `/test`, `/build`, `/lint`, `/project`, `/pr`, and `/ci`
+  operate on the current project from chat.
+- **Cloud-doc comments and meetings.** `@`-mention the bot in a supported document comment;
+  an opt-in meeting agent can join meetings, answer questions, and produce notes.
+- **Multiple profiles and OS services.** Keep separate apps, agents, and sessions on one
+  machine with launchd, systemd, or Task Scheduler integration.
+- **Encrypted credentials.** The App Secret is stored in a local AES-256-GCM keystore, never
+  as plaintext in `config.json`.
+
+## Requirements
+
+- macOS, Linux, or Windows.
+- At least one local coding agent installed and logged in: `claude`, `codex`, `opencode`
+  (with ACP support), `pi`, or `omp`. larkline only spawns the local binary; each agent keeps
+  its own installation requirements.
+- A Feishu / Lark **PersonalAgent** app. `larkline onboard` can create and bind one through
+  the QR flow.
+- Network access from the bridge host to Feishu / Lark.
+
+## Quick start
+
+<Steps>
+  <Step title="Install the binary">
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/luozhouyang/larkline/main/install.sh -o /tmp/larkline-install.sh
+    sh /tmp/larkline-install.sh
+    ```
+  </Step>
+  <Step title="Create a profile">
+    ```bash
+    larkline onboard
+    ```
+  </Step>
+  <Step title="Check and run">
+    ```bash
+    larkline doctor
+    larkline run
+    ```
+  </Step>
+</Steps>
+
+## Explore
+
+<CardGrid>
+  <Card title="Getting started" icon="ph:rocket-launch">
+    [Install and run](/en/larkline/getting-started/): release assets, profile creation, and the OS service.
+  </Card>
+  <Card title="How it works" icon="ph:flow-arrow">
+    [How it works](/en/larkline/how-it-works/): pieces, unified event pipeline, and message lifecycle.
+  </Card>
+  <Card title="Guides" icon="ph:compass">
+    [Guides](/en/larkline/guides/): agents, sessions, permissions, workflows, runtime data, comments/meetings, and troubleshooting.
+  </Card>
+  <Card title="Reference" icon="ph:book-open">
+    [Reference](/en/larkline/reference/): CLI, chat commands, configuration fields, environment variables, and data directory.
+  </Card>
+  <Card title="Development" icon="ph:code">
+    [Architecture and development](/en/larkline/development/): workspace layers, unified runtime, and releases.
+  </Card>
+</CardGrid>
+
+## Project links
+
+- [GitHub repository](https://github.com/luozhouyang/larkline)
+- [Chinese README](https://github.com/luozhouyang/larkline/blob/main/README.zh.md)
+- [MIT License](https://github.com/luozhouyang/larkline/blob/main/LICENSE)

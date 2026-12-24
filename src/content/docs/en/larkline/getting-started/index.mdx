@@ -1,0 +1,31 @@
+---
+title: Getting started
+description: Install larkline, create a profile, and run your first Feishu / Lark session.
+sidebar:
+  order: 1
+  group:
+    label: Getting started
+---
+
+larkline ships as a single static binary and only spawns local coding agents that
+you already have installed. Start with installation, bind a PersonalAgent app
+through the QR flow, then run in the foreground or install the OS service.
+
+<CardGrid>
+  <Card title="Installation" icon="ph:download-simple" href="/en/larkline/getting-started/installation/">
+    Release assets, checksums, version pinning, upgrades, and uninstall.
+  </Card>
+  <Card title="Quick start" icon="ph:rocket-launch" href="/en/larkline/getting-started/quickstart/">
+    Create a profile, check the setup, run in the foreground, install the service, and start chatting.
+  </Card>
+</CardGrid>
+
+## Before you start
+
+- At least one coding agent is installed and logged in (`claude`, `codex`, `opencode`, `pi`, or
+  `omp`).
+- A Feishu / Lark app is ready; `larkline onboard` can create one through the QR flow.
+- The bridge host can reach Feishu / Lark over the network.
+
+For the runtime model, continue to [How it works](/en/larkline/how-it-works/); for exact
+commands and fields, see [Reference](/en/larkline/reference/).

@@ -8,6 +8,7 @@ const repos = [
   'etsy-go',
   'fastcart',
   'fleet',
+  'larkline',
   'logs',
   'minigateway',
   'openscout',

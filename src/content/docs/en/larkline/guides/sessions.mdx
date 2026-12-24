@@ -1,0 +1,142 @@
+---
+title: Sessions and queues
+description: Sessions as group chats, scope settings, resume, queued turns, idle timeout, and long-running cards.
+sidebar:
+  order: 1
+---
+
+## Scope and sessions
+
+A scope is a DM, a group, a topic thread, a cloud-doc comment thread, or a meeting. Each scope
+keeps its own:
+
+- resumable agent session (matched by agent and the working directory it was created in);
+- project/working directory, agent, model, and reasoning effort settings;
+- pending message queue;
+- idle-timeout override (`/timeout`).
+
+Settings resolution precedence is: scope settings → profile `defaults` → legacy fields
+(`agentKind`, `preferences.model`, legacy workspace/project) → caller default working
+directory.
+
+## Sessions as group chats
+
+`/new` creates a new ordinary Feishu / Lark group chat, makes the requester its owner, and
+saves the new session's settings against that group. You then talk to the bot in that group.
+
+```text
+/new
+/new refactor --project app --agent codex --model gpt-5-codex --effort high
+```
+
+- With no arguments, `/new` opens a two-step card wizard.
+- It accepts `--project`, `--agent`, `--model`, and `--effort`.
+- Creating the group calls `POST /open-apis/im/v1/chats`, so the app needs `im:chat` and the
+  requester must be in the app's availability scope.
+- `/new chat ...` is a compatibility alias for `/new` with a migration hint.
+- Existing chats keep working: they inherit profile defaults until changed with `/session`.
+
+## Changing session settings
+
+```text
+/session
+/session show
+/session project <name|path>
+/session agent <claude|codex|opencode|pi|omp>
+/session model <model|default>
+/session effort <effort|default>
+```
+
+- `/session project` validates a path or named project, switches the location, interrupts the
+  current run, clears queued work, and resets the session.
+- `/session agent` validates that the provider is enabled and its binary is available, then
+  interrupts the run and resets the session.
+- `/session model` and `/session effort` do not interrupt the current run or drop queued work;
+  they apply to the active session when supported, otherwise to the next run. OpenCode valid
+  values come from the current project's ACP `configOptions`; after caching, invalid values are
+  rejected and the fallback is explained.
+- Modifying subcommands are admin-only; `/session show` is open.
+- Settings live in `scope-settings.json` and remain compatible with legacy `workspaces.json`
+  and `projects.json`.
+
+## Working directories and project aliases
+
+```text
+/cd /absolute/path
+/cd ~/projects/app
+/pwd
+/ws list
+/ws save app /absolute/path/to/app
+/ws use app
+/ws remove app
+/work list
+```
+
+- `/cd` is admin-only; the path must exist, `~` is expanded, and the result is canonicalized.
+- `/cd` and `/session project` interrupt the current run, clear queued work, and reset the
+  session while keeping agent, model, effort, and timeout settings.
+- `/ws` (alias `/work`) manages named project aliases stored in `projects.json`.
+
+## Resuming sessions
+
+```text
+/resume
+/resume 10
+/resume page 2
+/resume use <session-id>
+/resume <session-id>
+```
+
+- `/resume` shows the locally saved session catalog (scope, agent, session id, cwd). In DMs
+  it renders as a card and supports pagination; `/resume page <n>` pages five entries,
+  `/resume <1-20>` sets the page size.
+- Group chats do not show history details; only `/resume use <session-id>` works there.
+- OpenCode additionally lists sessions under the current working directory through ACP
+  `session/list` (cursor pagination capped at 100 entries, OpenCode child sessions filtered
+  out). The runtime starts lazily only when `/resume` is explicitly requested.
+- This build does not implement Codex thread history listing or resume; `/resume use`
+  returns an explicit notice and asks you to start a new session by sending a message.
+- Other providers show only the local saved catalog; binding a known session id still works.
+- `/resume use` interrupts the active run and binds the chosen session id for future
+  messages.
+
+## Batching and queueing
+
+- Messages within the 600 ms quiet window merge into one batch.
+- While a scope is running, new batches enter the per-scope durable queue (up to 100
+  messages per scope).
+- The queue is written through to `pending.json`; each message carries `queuedAtMs` and a
+  24-hour TTL. Expired messages are dropped on restore. File mode is 0600.
+- After a restart the bridge reports the restored count per scope and continues processing.
+- `/stop` aborts the current run and drops the scope's queued batch; most commands also clear
+  the queue (exceptions are listed in [Commands](/en/larkline/reference/commands/)).
+- Each inbound message carries an idempotency key so recovery and retries cannot duplicate a
+  turn.
+
+## Concurrency and idle control
+
+`preferences.maxConcurrentRuns` defaults to 10 (range 1–50) and is shared across IM, comment,
+and meeting runs.
+
+Idle detection:
+
+- `preferences.runIdleTimeoutMinutes` (1–120) or a scope-level `/timeout <1-120>` sets the
+  idle timeout. The scope override wins; `/timeout off` disables it for the scope and
+  `/timeout default` clears the override.
+- `/clear` keeps the scope's timeout override.
+- Without an idle timeout configured, runs are protected by a 30-minute hard cap; comment and
+  meeting runs are always bounded by that cap.
+
+## Long-running cards
+
+Feishu force-finalizes a streaming card about 10 minutes after creation and drops later
+updates. At about 8.5 minutes larkline:
+
+1. creates a fresh card;
+2. marks the old card `⏭ 过程已接续到下一张卡片`;
+3. continues on the new card with `↪ 接续上一张卡片`;
+4. writes the final answer on the latest card.
+
+If the new card cannot be created, the bridge stops updating and sends the final answer as a
+separate message after the run finishes. This is a server-side limit and applies to desktop
+and mobile clients alike.

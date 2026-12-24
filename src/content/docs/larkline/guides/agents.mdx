@@ -1,0 +1,160 @@
+---
+title: Agent 与 Provider
+description: 五种本地 agent 的协议、二进制解析、选择优先级和 provider 配置。
+sidebar:
+  order: 0
+---
+
+## 支持的 Provider
+
+larkline 内置五种 provider，共用统一的 driver、事件和交互模型：
+
+| Provider | id / 二进制 | 默认 transport | 协议与说明 |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | `native_stdio` | stdio `stream-json`；需要审批时使用控制协议提示权限和问题 |
+| Codex | `codex` | `native_stdio` | `codex exec --json`；需要审批时自动切到 `codex app-server` JSON-RPC |
+| OpenCode | `opencode` | `acp_stdio` | 通过 ACP SDK 启动 `opencode acp`；模型/effort 来自动态 `configOptions` |
+| Pi Coding Agent | `pi` | `native_json_rpc` | `pi --mode rpc` JSONL RPC；内置权限门禁扩展，支持提问 |
+| Oh My Pi（OMP） | `omp` | `acp_stdio` | `omp --mode acp`；仍可显式切回旧的 native JSONL transport |
+
+Provider 二进制都必须是本机可执行的 CLI。larkline 只负责启动子进程并翻译协议，不负责
+provider 登录；例如 OpenCode 需要先在终端执行 `opencode auth login`。
+
+### Codex 的两种原生模式
+
+- `native_stdio`（默认）对应 `codex exec --json`。
+- `native_json_rpc` 对应 `codex app-server`。当权限策略需要审批（`read-only` 或
+  `workspace`/`workspace-write`）时，运行时默认选择 app-server；`full` 保持 `exec` 路径。
+- 也可以用 `agents.providers.codex.mode` 显式指定 `exec` 或 `app_server`。
+
+### Pi Coding Agent
+
+Pi 1.x 不提供 ACP 端点，larkline 使用它的长驻 JSONL RPC 模式：
+
+```bash
+pi --mode rpc
+```
+
+- 模型支持 `provider/model` 形式，会拆成 `--provider` 和 `--model` 传给 Pi。
+- 恢复会话时传 `--session <native-session-id>`。
+- 默认加载内置权限门禁扩展：除只读工具外，工具调用会通过扩展 UI 请求变成飞书交互卡片；
+  拒绝或无 UI 时阻止执行。该门禁等待 5 分钟后取消，bridge 侧的交互卡片同样受统一超时保护。
+- 图片附件上限默认 10 MiB。
+
+### Oh My Pi（OMP）
+
+OMP 默认使用 ACP：
+
+```bash
+omp --mode acp
+```
+
+- 能力通过 ACP `initialize` 协商。
+- 如果要使用旧的 native JSONL 驱动，在 profile 中显式配置
+  `agents.providers.omp.transport = "native_stdio"`，默认参数为 `--jsonl`，恢复参数为
+  `--resume {session_id}`。
+- 不要将 Pi 与 OMP 当作同一个 provider：两者的 id、二进制和协议都独立。
+
+## 启用与选择
+
+### 默认启用全部
+
+`agents.enabled` 未配置时，五种 provider 默认全部启用（`claude`、`codex`、`opencode`、
+`pi`、`omp`）。新建 profile 时也会显式写入完整启用列表。可以用 `agents.providers.<id>.enabled = false`
+或从 `enabled` 列表中移除来关闭某个 provider。
+
+### 默认 Agent 的优先级
+
+`default_agent` 按以下顺序解析：
+
+1. `agents.default`（若该 provider 已启用）；
+2. `defaults.agent`（若已启用）；
+3. 旧字段 `agentKind`；
+4. `agents.enabled` 中的第一个 provider。
+
+会话级设置（`/new --agent`、`/session agent`、`/agent use`）覆盖默认值，但不影响其他
+scope。模型和思考强度的默认值来自 `defaults.model` / `defaults.effort`，旧字段
+`preferences.model` 仍作为模型回退。
+
+### 二进制解析顺序
+
+1. profile 中的 `agents.binaries.<provider>`；
+2. 环境变量 `<PROVIDER>_BIN`（`CLAUDE_BIN`、`CODEX_BIN`、`OPENCODE_BIN`、`PI_BIN`、
+   `OMP_BIN`）；
+3. `PATH` 查找 provider 默认二进制名。
+
+命令和诊断都使用同一顺序：`larkline doctor`、`run`、`profile`、`task` 和聊天内
+`/agent`、`/status`、`/doctor` 都会遵循 `agents.binaries`。
+
+## 选择与切换
+
+CLI 一次性覆盖：
+
+```bash
+larkline run --agent codex
+larkline run --agent pi --cwd /path/to/project
+```
+
+聊天内：
+
+```text
+/agent list
+/agent show
+/agent capabilities
+/agent use opencode
+/session agent pi
+/new --agent omp
+```
+
+- `/agent list`、`show`、`capabilities` 开放给已通过消息策略的用户；`/agent use` 需要管理员。
+- `/session agent` 和 `/agent use` 都会切换当前 scope 的 provider 绑定，但不会删除其他
+  provider 的会话记录；下次运行按当前 provider 和 cwd 解析可恢复会话。
+- `/session agent` 会中断当前任务并重置该 scope 的会话上下文；`/agent use` 也会中断当前
+  运行并切换绑定，但保留已存储的会话条目（按 provider 隔离，后续运行只复用该 provider
+  自己的原生 session）。
+
+## Provider 配置
+
+Per-provider 覆盖位于 `agents.providers.<id>`：
+
+```json
+{
+  "agents": {
+    "enabled": ["claude", "codex", "opencode", "pi", "omp"],
+    "default": "claude",
+    "binaries": {
+      "claude": "/Users/me/.local/bin/claude",
+      "opencode": "/Users/me/.opencode/bin/opencode",
+      "pi": "/Users/me/.local/bin/pi"
+    },
+    "providers": {
+      "codex": { "transport": "native_json_rpc", "mode": "app_server" },
+      "omp": { "transport": "acp_stdio", "args": ["--mode", "acp"] },
+      "claude": { "approvals": true }
+    }
+  }
+}
+```
+
+可用字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `enabled` | 设为 `false` 时禁用该 provider |
+| `transport` | 显式 transport：`native_stdio`、`native_json_rpc`、`acp_stdio`；无效值会在 doctor 和运行时报告 |
+| `mode` | Codex：`exec` / `app_server`；其他 provider 按各自驱动解释 |
+| `args` | 追加/覆盖 provider 启动参数 |
+| `approvals` | Claude/Codex 额外字段，`false` 时关闭审批协议，走非交互路径 |
+
+transport 选择严格由配置驱动：显式 `transport` 优先，否则使用 provider 默认值。驱动注册表
+不会在请求的 transport 不存在时静默降级到其他协议，而是返回明确错误。
+
+## 会话、模型与思考强度
+
+- Claude/Codex 使用内置静态模型和 effort 选项表。
+- OpenCode 的模型/effort 来自当前项目 ACP 响应中的 `configOptions`（会话创建/加载/恢复和
+  `config_option_update` 通知），在首次会话响应前可能为空；缓存后 `/session model` 和
+  `/session effort` 会按动态列表校验。
+- Pi 把 `provider/model` 作为启动参数传递；OMP 的选项由 ACP 协商。
+- 以 `/` 开头且与 larkline 命令同名的消息由 larkline 优先处理，无法调用同名 provider
+  斜杠命令；其他 `/` 开头消息会透传给 agent（主要面向 OpenCode）。

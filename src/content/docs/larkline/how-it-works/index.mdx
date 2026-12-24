@@ -1,0 +1,110 @@
+---
+title: 工作原理
+description: larkline 的组成、统一运行管线、持久化状态和恢复边界。
+sidebar:
+  order: 2
+  group:
+    label: 工作原理
+---
+
+larkline 是一个长期运行的桥接进程。它接收飞书 / Lark 事件，通过统一的
+`AgentDriver` 运行时启动或恢复 agent 会话，把事件折叠成对话视图并渲染到卡片，
+同时把每一轮的 turn、事件、交互和待发消息持久化到 SQLite。所有持久状态位于
+`~/.larkline`。
+
+## 核心架构
+
+<pre class="mermaid">{`
+flowchart TB
+  subgraph Feishu["飞书 / Lark"]
+    SURFACES["聊天 · 云文档评论 · 会议"]
+    API["开放平台 API<br/>WebSocket 事件 · REST · CardKit"]
+  end
+
+  subgraph Process["larkline 进程（每个 profile 一个）"]
+    TRANSPORT["larkline-lark<br/>长连接 · REST · CardKit · 回调"]
+    subgraph CoreLayer["larkline-core"]
+      COMMANDS["准入 · 命令 · 防抖 · 每 scope 队列"]
+      RUNLOOP["统一运行循环<br/>并发上限 · 会话解析"]
+      SERVICES["权限/交互 · 事件折叠<br/>任务规划 · worktree"]
+    end
+    HOSTS["larkline-comments · larkline-meeting<br/>评论 / 会议 headless 宿主"]
+    AGENT["larkline-agent<br/>DriverAgentRuntime · 驱动注册表"]
+    PERSIST["larkline-persistence<br/>runtime.sqlite3 · 文件状态 · keystore"]
+    KERNEL["larkline-kernel<br/>共享纯领域模型"]
+  end
+
+  subgraph Host["本机主机"]
+    AGENTS["Agent CLI 子进程<br/>claude · codex · opencode · pi · omp"]
+    WORKSPACE[("工作目录 / Git 仓库")]
+  end
+
+  SURFACES --> API
+  API -->|"WebSocket 事件 / 回调"| TRANSPORT
+  TRANSPORT -->|"REST / CardKit 发送"| API
+  TRANSPORT --> COMMANDS
+  TRANSPORT --> HOSTS
+  COMMANDS --> RUNLOOP
+  HOSTS --> RUNLOOP
+  RUNLOOP --> SERVICES
+  RUNLOOP --> AGENT
+  SERVICES --> AGENT
+  AGENT -->|"stdio / JSONL / ACP"| AGENTS
+  AGENTS --> WORKSPACE
+  RUNLOOP --> PERSIST
+  SERVICES --> PERSIST
+  PERSIST --> TRANSPORT
+  TRANSPORT -->|"流式卡片 / 回复 / 交互卡片"| API
+  KERNEL -.-> RUNLOOP
+`}</pre>
+
+有几个边界值得了解：
+
+- **飞书 / Lark** 是唯一远程服务。larkline 维持 WebSocket 长连接，并通过 REST 操作消息、
+  卡片、文件、评论和会议。
+- **bridge** 拥有策略、队列、并发控制、会话、agent 进程和卡片渲染。它是唯一同时了解
+  飞书和 agent 的部分。
+- **Agent 进程** 是本地 CLI 子进程：Claude/Codex 使用原生 stdio 协议，Pi 使用原生
+  JSONL RPC，OpenCode 与 OMP 通过 ACP stdio；larkline 不内嵌模型或工具运行时。
+- **工作目录** 是 agent 的 cwd，不是文件系统沙箱；agent 自己的权限模式和操作系统权限
+  决定它能访问什么。
+
+<Aside type="caution" title="没有额外沙箱">
+  larkline 不会在 agent 外面再套一层文件系统沙箱。需要硬隔离时请使用 agent 的权限模式、
+  容器或独立用户账号。
+</Aside>
+
+## 一次运行的管线
+
+一轮运行的核心链路是：准入与排队 → 解析 scope 设置 → 持久化 turn → 解析或恢复 agent
+会话 → 消费统一事件流并写入 SQLite → 折叠 `ConversationView` → 渲染流式卡片 → 终态收尾
+并通过 outbox 投递最终回复。
+
+权限请求、用户提问和 ACP 表单会暂停运行并生成持久化 interaction，只有本轮发起人可以
+响应；超时或进程退出会 fail-closed 取消。详细步骤见
+[消息与运行生命周期](/larkline/how-it-works/lifecycle/)，交互行为见
+[权限与授权](/larkline/guides/permissions/)。
+
+## 状态与恢复
+
+| 路径 | 内容 |
+| --- | --- |
+| `config.json` | `activeProfile` 和 `profiles` 映射 |
+| `profiles/<p>/runtime.sqlite3` | turns、events、interactions、outbox、sessions、inbound 去重 |
+| `profiles/<p>/sessions.json` | 每个 scope/agent 的可恢复会话和 `/timeout` 覆盖 |
+| `profiles/<p>/scope-settings.json` | 按 scope 的项目/agent/model/effort |
+| `profiles/<p>/pending.json` | 持久化消息队列（逐消息 24h TTL） |
+| `profiles/<p>/secrets.enc`、`.keystore.salt` | 加密 App Secret 与 salt |
+| `registry/processes.json` | `larkline ps` / `kill` 进程注册表 |
+
+`larkline run` 启动时会打开并校验 SQLite，执行启动恢复、保留清理、outbox 重试和 pending
+队列恢复，然后启动长连接、keepalive watchdog 与 `/reconnect` 控制。恢复策略、outbox
+运维和 `larkline db` 命令见[运行数据与恢复](/larkline/guides/runtime-data/)；代码分层和
+开发流程见[架构与开发](/larkline/development/)。
+
+## 后续阅读
+
+- [消息与运行生命周期](/larkline/how-it-works/lifecycle/)：一条消息从到达到最终回复的完整路径。
+- [运行数据与恢复](/larkline/guides/runtime-data/)：持久化模型、恢复策略、保留清理与运维命令。
+- [权限与授权](/larkline/guides/permissions/)：审批、提问、表单、超时与访问控制。
+- [架构与开发](/larkline/development/)：workspace 分层、统一运行时、CLI 装配与发布流程。

@@ -1,0 +1,128 @@
+---
+title: 会话与队列
+description: 会话即群聊、scope 设置、恢复、消息合并、持久化队列和长任务卡片。
+sidebar:
+  order: 1
+---
+
+## Scope 与会话
+
+一个 scope 是私聊、群聊、话题线程、云文档评论线程或会议。每个 scope 独立保存：
+
+- 可恢复的 agent 会话（按 agent 和创建时的工作目录匹配）；
+- 项目/工作目录、agent、模型和思考强度设置；
+- 待处理消息队列；
+- 空闲探活覆盖（`/timeout`）。
+
+设置解析优先级为：scope 设置 → profile `defaults` → 旧字段（`agentKind`、
+`preferences.model`、legacy workspace/project）→ 调用方提供的默认工作目录。
+
+## 会话即群聊
+
+`/new` 会创建一个新的普通飞书 / Lark 群聊，把发起人设为群主，并把新会话的设置保存到
+该群上；之后在这个群里和 bot 对话即可。
+
+```text
+/new
+/new refactor --project app --agent codex --model gpt-5-codex --effort high
+```
+
+- 不带参数打开两步卡片向导。
+- 支持 `--project`、`--agent`、`--model`、`--effort`。
+- 创建群聊调用 `POST /open-apis/im/v1/chats`，应用需要 `im:chat` 权限，发起人必须在
+  应用可用范围内。
+- `/new chat ...` 是兼容别名，等价于 `/new` 并附带迁移提示。
+- 已有聊天继续可用：在通过 `/session` 修改前继承 profile 默认值。
+
+## 修改会话设置
+
+```text
+/session
+/session show
+/session project <名称|路径>
+/session agent <claude|codex|opencode|pi|omp>
+/session model <模型|default>
+/session effort <强度|default>
+```
+
+- `/session project` 校验目标路径或命名项目，切换后中断当前任务、清空排队并重置会话。
+- `/session agent` 校验 provider 已启用且二进制可用，然后中断任务、重置会话。
+- `/session model` 和 `/session effort` 不中断当前任务，也不丢弃排队；对活跃会话尽量立即
+  应用，否则下次运行生效。OpenCode 的有效值来自当前项目的 ACP `configOptions`，缓存后
+  会拒绝无效值并提示回退值。
+- 修改类子命令需要管理员；`/session show` 开放。
+- 会话设置保存在 `scope-settings.json`，与旧 `workspaces.json` 和 `projects.json` 兼容。
+
+## 工作目录与项目别名
+
+```text
+/cd /absolute/path
+/cd ~/projects/app
+/pwd
+/ws list
+/ws save app /absolute/path/to/app
+/ws use app
+/ws remove app
+/work list
+```
+
+- `/cd` 需要管理员；路径必须存在，`~` 会展开，最终路径会被 canonicalize。
+- `/cd` 和 `/session project` 会中断当前任务、清空排队并重置会话，但保留 agent、模型、
+  思考强度和 timeout 设置。
+- `/ws`（别名 `/work`）管理命名项目别名，保存在 `projects.json`。
+
+## 恢复历史会话
+
+```text
+/resume
+/resume 10
+/resume page 2
+/resume use <session-id>
+/resume <session-id>
+```
+
+- `/resume` 展示本地保存的会话目录（按 scope 记录 agent、session id 和 cwd），
+  私聊会以卡片形式展示，支持分页；`/resume page <n>` 按每页 5 条翻页，`/resume <1-20>`
+  指定每页数量。
+- 群聊中不展示历史会话详情，只允许 `/resume use <session-id>`。
+- OpenCode 额外通过 ACP `session/list` 列出当前工作目录下的历史会话（按 cursor 分页，
+  上限 100 条，过滤 OpenCode 子会话）；只有显式调用 `/resume` 时才懒启动 runtime。
+- 当前构建不支持 Codex thread 历史列表与恢复；`/resume use` 会给出明确提示，请直接发消息
+  开始新会话。
+- 其他 provider 只展示本地已保存会话目录；绑定指定 id 仍可用。
+- `/resume use` 会中断当前任务并绑定指定 session id，后续消息继续该会话。
+
+## 消息合并与排队
+
+- 600 ms 静默窗口内的连续消息合并为一个批次。
+- 当前 scope 正在运行时，新批次进入按 scope 的持久化队列（每 scope 上限 100 条）。
+- 队列写穿到 `pending.json`，每条消息带 `queuedAtMs` 和 24 小时 TTL；超过 TTL 的旧消息
+  会在重启恢复时丢弃。文件权限为 0600。
+- 重启后 bridge 提示每个 scope 恢复的消息条数，并继续处理。
+- `/stop` 中断当前运行并丢弃当前 scope 的排队批次；大多数命令会清空排队（例外见
+  [命令参考](/larkline/reference/commands/)）。
+- 每条入站消息带幂等键，避免恢复或重试造成重复 turn。
+
+## 并发与空闲控制
+
+`preferences.maxConcurrentRuns` 默认 10，范围 1–50，在 IM、评论和会议运行间共享。
+
+空闲探活：
+
+- `preferences.runIdleTimeoutMinutes`（1–120）或 scope 级 `/timeout <1-120>` 设置空闲
+  超时；scope 覆盖优先于全局设置，`/timeout off` 关闭该 scope 的探活，
+  `/timeout default` 清除覆盖。
+- `/clear` 清空上下文时会保留当前 scope 的探活覆盖。
+- 没有配置空闲探活时，运行仍受 30 分钟硬上限保护；评论与会议运行始终受该硬上限约束。
+
+## 长任务卡片
+
+飞书会在流式卡片创建约 10 分钟后强制结束更新并丢弃后续更新。larkline 在约 8.5 分钟时：
+
+1. 创建一张新卡片；
+2. 把旧卡片标记为 `⏭ 过程已接续到下一张卡片`；
+3. 在新卡片开头写 `↪ 接续上一张卡片`，继续更新进度；
+4. 最终答案写在这张最新卡片上。
+
+如果新卡片创建失败，bridge 停止更新并在运行结束后单独发送最终答案。这是服务端限制，
+桌面端和移动端都一样。

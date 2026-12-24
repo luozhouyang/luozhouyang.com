@@ -1,0 +1,152 @@
+---
+title: 消息与运行生命周期
+description: 一条消息从准入、排队、agent 事件、流式卡片到最终回复和恢复的完整流程。
+sidebar:
+  order: 0
+---
+
+本页跟随一条消息从到达到最终回复，覆盖准入、排队、agent 驱动、事件管线、卡片渲染、
+交互、终态和失败边界。架构组成见[工作原理](/larkline/how-it-works/)，持久化细节见
+[运行数据与恢复](/larkline/guides/runtime-data/)。
+
+## 一条消息，一轮运行
+
+### 1. 准入
+
+传输层把每个事件规范化为消息和 scope（私聊、群聊、话题线程、评论线程或会议）。在进入
+队列前，bridge 应用用户/群白名单、群 `@` 要求、管理员校验和默认工作目录。
+
+`/status`、`/cd`、`/stop` 等命令走独立路径：绕过防抖队列，并丢弃该 scope 中已经排队的
+消息（少数只读或非破坏性子命令会保留排队，例如 `/session show`、`/session model`、
+`/session effort`、`/diff`、`/project`、`/pr`、`/ci`、`/test`、`/build`、`/lint` 和
+`/task` 的只读子命令）。
+
+### 2. 防抖与排队
+
+短时间到达的消息合并为一批（600 ms 静默窗口）。如果该 scope 已有运行中的任务，新批次进入
+按 scope 隔离的队列。队列以 `pending.json` 写穿磁盘，每条消息带 `queuedAtMs`，超过 24
+小时 TTL 会被丢弃；重启后自动恢复并提示恢复条数。
+
+### 3. 启动或恢复 agent
+
+槽位空闲时，bridge 为该 scope 解析生效设置（项目/cwd、agent、模型、思考强度），然后：
+
+- 调用 `AgentRuntime::driver(agent, cwd)` 取得该 provider/transport 的驱动；
+- 若存储的会话与当前 agent、cwd 匹配则恢复，否则新建会话；
+- 为该轮创建持久化 turn（带幂等键，防止重复执行）。
+
+全局并发上限 `preferences.maxConcurrentRuns` 在 IM、评论和会议运行之间共享。
+
+### 4. 统一事件管线
+
+所有驱动输出统一的 `AgentEventEnvelope`，带单调递增序号。事件依次经过：
+
+```text
+AgentDriver → AgentEventSink → DurableRun / EventIngestor
+  → SQLite（turns / events / interactions / outbox / sessions）
+  → ConversationView 折叠（文本、思考、工具、diff、终态）
+  → 卡片渲染 / 交互卡片 / 最终回复 outbox
+```
+
+Provider 自己的 SDK 类型不会进入 core；ACP 类型封装在 `larkline-agent` 内。
+
+### 5. 流式卡片
+
+普通运行更新已有卡片而不是每个 delta 发一条新消息。卡片展示答案、紧凑的工具摘要，以及
+运行期间的停止按钮。飞书会在流式卡片创建约 10 分钟后强制结束更新，因此 larkline 在约
+8.5 分钟时创建新卡片继续：旧卡片标记为已接续，新卡片链接回旧卡片，最终答案落在最新卡片。
+如果新卡片无法创建，则停止更新并把最终答案作为单独消息发送。
+
+### 6. 收尾与 outbox
+
+终态事件更新卡片、记录原生 session id、从 pending 队列移除已消费批次并唤醒下一批。最终回复
+先写入 outbox，再由 dispatcher 发送和重试；进程崩溃后未发送的回复可以继续投递，而不是
+丢失或重复执行 prompt。
+
+## Turn 状态机
+
+每次运行在 `runtime.sqlite3` 中对应一个 `Turn`，状态转换由
+`crates/larkline-kernel/src/domain/runtime.rs` 的 `TurnStatus::can_transition_to`
+约束：
+
+<pre class="mermaid">{`
+stateDiagram-v2
+  [*] --> Created
+
+  Created --> Queued: 批次入队
+  Created --> Failed: 初始化失败
+  Created --> Cancelled: 入队前取消
+
+  Queued --> Starting: 获得运行槽位
+  Queued --> Failed: 队列或启动失败
+  Queued --> Cancelled: 出队前取消
+
+  Starting --> Running: agent 就绪
+  Starting --> Failed: 启动失败
+  Starting --> Cancelled: 启动前取消
+  Starting --> Unknown: 启动结果无法确认
+
+  Running --> WaitingForPermission: 权限请求
+  Running --> WaitingForUserInput: 提问或表单
+  Running --> Cancelling: 请求停止
+  Running --> Completed: TurnCompleted
+  Running --> Failed: agent 错误或崩溃
+  Running --> Interrupted: 运行时中止
+  Running --> Unknown: 结果无法确认
+
+  WaitingForPermission --> Running: 用户响应或超时拒绝
+  WaitingForPermission --> Cancelling: 请求停止
+  WaitingForPermission --> Failed: 运行时错误
+  WaitingForPermission --> Unknown: 恢复时无法确认
+
+  WaitingForUserInput --> Running: 用户回答或超时取消
+  WaitingForUserInput --> Cancelling: 请求停止
+  WaitingForUserInput --> Failed: 运行时错误
+  WaitingForUserInput --> Unknown: 恢复时无法确认
+
+  Cancelling --> Cancelled: 取消完成
+  Cancelling --> Failed: 取消失败
+  Cancelling --> Interrupted: 运行时中止
+  Cancelling --> Unknown: 取消结果无法确认
+
+  Completed --> [*]
+  Failed --> [*]
+  Cancelled --> [*]
+  Interrupted --> [*]
+  Unknown --> [*]
+`}</pre>
+
+状态分为两组：
+
+- **活动状态**：`Created`、`Queued`、`Starting`、`Running`、
+  `WaitingForPermission`、`WaitingForUserInput`、`Cancelling`。
+- **终态**：`Completed`、`Failed`、`Cancelled`、`Interrupted`、`Unknown`，进入终态后
+  不会回到活动状态。
+
+取消路径有一处差异：`Created`、`Queued`、`Starting` 可以直接进入 `Cancelled`；
+`Running` 以及两种等待状态必须先经过 `Cancelling`，再到达 `Cancelled`。`Unknown`
+表示结果无法确认，启动恢复不会自动重放 prompt，需要显式核对或处理；`Interrupted`
+表示运行环境确认该轮已中断。
+
+## 需要决策时
+
+Agent 权限请求会持久化为 interaction，以普通非流式卡片发送并等待；只有本轮第一条消息的
+发送者可以点击，超时、卡片发送失败、停止运行或进程退出都会 fail-closed 拒绝/取消。提问、
+多选和表单请求走同一套交互通道，答案按各 agent 原生格式回传。
+
+详见[权限与授权](/larkline/guides/permissions/)。
+
+## 失败边界
+
+| 失败 | 行为 |
+| --- | --- |
+| Agent 长时间无输出 | 配置了 idle watchdog 时停止并给出终态提示；否则受 30 分钟硬上限保护 |
+| 卡片创建失败 | 最终答案回退为单独消息 |
+| 卡片更新失败 | 停止更新并单独发送最终答案 |
+| 授权卡片无法发送 | 立即拒绝并继续/结束该轮 |
+| 授权未响应 | 10 分钟后自动拒绝/取消 |
+| 会话无法恢复 | 新建会话（Codex 回退会给出可见提示） |
+| Agent 进程崩溃 | 该轮以错误收尾，下一批队列继续运行 |
+| 进程在收尾前崩溃 | 启动恢复把 turn 标记为 interrupted/unknown，或按策略重建最终回复并重试 outbox |
+
+配置问题从 `larkline doctor` 和[故障排查](/larkline/guides/troubleshooting/)开始。

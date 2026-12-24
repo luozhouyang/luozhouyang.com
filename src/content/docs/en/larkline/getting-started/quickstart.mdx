@@ -1,0 +1,136 @@
+---
+title: Quick start
+description: Create a profile, check it, run the bridge, install the service, and start chatting.
+sidebar:
+  order: 1
+---
+
+This walkthrough takes you from a fresh install to a bot you can message in Feishu / Lark.
+
+## 1. Create a profile
+
+The easiest path creates a PersonalAgent app through the QR device flow:
+
+```bash
+larkline onboard
+```
+
+A QR code appears in the terminal. Scan it with Feishu / Lark and confirm the app; the profile
+is written to `~/.larkline/config.json`. The default profile name is `bot` (then `bot-2`,
+`bot-3`, ...).
+
+Useful flags:
+
+```bash
+larkline onboard --name work --agent codex --tenant lark
+```
+
+- `--agent` accepts `claude`, `codex`, `opencode`, `pi`, or `omp` and sets the default agent.
+  All known agents are enabled by default and can be switched per session.
+- `--tenant` selects `feishu` or the Lark global environment.
+- `--no-use` creates the profile without making it active.
+
+If you already have a PersonalAgent app:
+
+```bash
+larkline profile create claude --app-id cli_xxx
+```
+
+The command prompts for the App Secret without echoing it. Scripts can pass `--app-secret`,
+and you can also set `--agent` and `--tenant lark`.
+
+You do not need to choose a project directory up front. The profile gets a managed default
+workspace; switch to a real project later with `/cd` or `/session project`.
+
+## 2. Check the setup
+
+```bash
+larkline doctor
+```
+
+`doctor` checks the state directory, config, profiles, active profile, app id, keystore
+decryption, every enabled agent binary and protocol support (OpenCode checks
+`opencode acp --help`; ACP providers are probed over ACP), the SQLite runtime store, process
+registry, and (as a warning) `lark-cli`. It exits non-zero when a required check fails.
+
+All agent checks honor `agents.binaries` overrides and print the resolved path, version, and
+transport. `doctor` does not check provider login state; for OpenCode run
+`opencode auth login` in a terminal.
+
+## 3. Run in the foreground
+
+```bash
+larkline run
+```
+
+`run` prints the profile, app, tenant, agent, workspace, reply mode, and concurrency cap, then
+connects to the Feishu / Lark long connection. Send a DM or `@`-mention the bot in a group.
+
+Press Ctrl-C to stop. Validate config, credentials, and agent binary without connecting or
+starting an agent process:
+
+```bash
+larkline run --dry-run
+```
+
+Override the default agent or working directory for one run:
+
+```bash
+larkline run --agent opencode --cwd /path/to/project
+```
+
+## 4. Install the service
+
+Stop the foreground process first, then install and start the per-profile daemon:
+
+```bash
+larkline start
+larkline status
+```
+
+`start` installs or updates the OS service definition if needed, stops a live instance, and
+starts the new one. The service records the binary path, profile, and invoking shell's
+`PATH`, so `claude`, `codex`, and other agents remain discoverable after logout.
+
+Do not run `larkline run` and the daemon against the same app and profile at the same time.
+
+```bash
+larkline start [--profile <name>]
+larkline stop [--profile <name>]        # stop and disable autostart
+larkline restart [--profile <name>]
+larkline status [--profile <name>]
+larkline unregister [--profile <name>]  # remove the OS registration
+```
+
+Platform mapping:
+
+| Platform | Service |
+| --- | --- |
+| macOS | launchd user agent `ai.larkline.bot.<profile>` |
+| Linux | systemd user unit `larkline.bot.<profile>.service` |
+| Windows | Task Scheduler task `Larkline.Bot.<profile>`, launched through a generated `.cmd` wrapper |
+
+Daemon stdout/stderr logs live under
+`~/.larkline/profiles/<profile>/logs/daemon/`.
+
+## 5. Talk to it
+
+Send a message in a DM. In a group, `@`-mention the bot. Start with:
+
+```text
+/status
+```
+
+`/status` shows the profile, app id, tenant, effective project/agent/model/effort, cwd, reply
+mode, runtime state, whether the session is resumable, and live run scopes. Use `/help` for
+the full command list.
+
+<Aside type="tip" title="Switch projects">
+  Use `/cd /absolute/path/to/project` or `/session project <name|path>` to point the current
+  session at a real repository. `/pwd` prints the effective directory.
+</Aside>
+
+<Aside type="note" title="Sessions as group chats">
+  `/new` creates a new Feishu group chat as a session and saves that session's project, agent,
+  model, and effort. Creating the group requires the app to have the `im:chat` permission.
+</Aside>

@@ -1,0 +1,120 @@
+---
+title: Tasks and workflows
+description: Subtask orchestration, worktree isolation, and in-chat diff/test/build/lint/PR/CI commands.
+sidebar:
+  order: 3
+---
+
+The commands below are bridge control-plane commands: they are intercepted before the
+message queue, so neither the command text nor local command output is added to the agent
+conversation. Only `/task <goal>` starts agent work, through the explicit subtask API.
+
+## Subtask orchestration
+
+### CLI
+
+```bash
+larkline task --prompt "Fix the login redirect and add tests" --agent codex --cwd /path/to/repo
+```
+
+```text
+--prompt <goal>      Goal or bullet-list plan (required)
+--agent <provider>   Override the default provider
+--cwd <path>         Working directory; defaults to the profile workspace
+--worktree           Give each subtask a dedicated Git worktree
+--max-tasks <n>      Maximum planned tasks (default 8)
+```
+
+The executor runs the plan through the same `AgentRuntime`/`AgentDriver` and prints each
+task's status, provider, working directory, result summary, and error. It exits non-zero if
+any task failed or was cancelled.
+
+### In chat
+
+```text
+/task <goal>
+/task <goal> --worktree --max-tasks 3 --agent codex --cwd /path/to/repo
+/task list
+/task show <task-group-id>
+/task cancel <task-group-id>
+/task retry <task-group-id>
+```
+
+- The planner is deterministic: a goal with multiple `- `, `* `, or `1. ` list lines is split
+  into subtasks; otherwise it stays one task. The count is bounded by `--max-tasks` (1–32 in
+  chat, default 8).
+- Creating a task group posts a progress card updated about every 700 ms, showing the group
+  id, agent, goal, cwd, worktree flag, and each subtask's status, provider, workspace, and
+  result summary.
+- Card buttons: cancel group, retry; completed tasks also get apply and revert buttons.
+- Callback buttons carry signed tokens and only accept local bridge card actions.
+- `/task show` and `/task list` return text plus a panel card; `/task cancel` requests
+  cancellation of the group; `/task retry` cancels the old tasks and replans/re-submits the
+  same goal.
+
+### Worktree isolation
+
+- `--worktree` runs each subtask in a dedicated Git worktree on branch
+  `larkline/<task-id>`.
+- Apply (the card's `应用 <id>` button) runs
+  `git merge --no-edit larkline/<task-id>` in the task group's cwd to merge the result into
+  the current workspace.
+- Revert (the card's `丢弃 <id>` button) removes the worktree and deletes the
+  `larkline/<task-id>` branch.
+- Without worktree isolation, tasks run directly in the session workspace and apply/revert do
+  not delete anything automatically.
+
+## Git and project views
+
+### `/diff`
+
+Shows the current branch, `git status --short`, unstaged and staged `--stat`, and the unstaged
+diff (up to about 5000 characters, with a hint to run `git diff` on the host when truncated).
+When there is a diff, it also sends a `larkline.diff` file attachment. The reply includes a
+panel card.
+
+### `/project`
+
+Shows the current project context: git branch, repository root, changed file count, detected
+project markers (`AGENTS.md`, `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`), and
+the detected test command.
+
+## Local tool commands
+
+`/test`, `/build`, and `/lint` detect the project type in the scope's cwd and run in the
+background, streaming output to a live panel card:
+
+| Marker | `/test` | `/build` | `/lint` |
+| --- | --- | --- | --- |
+| `Cargo.toml` | `cargo test` | `cargo build` | `cargo clippy --all-targets` |
+| `package.json` | `npm run test` (or `npm test`) | `npm run build` | `npm run lint` |
+| `pyproject.toml` | `pytest` | `python3 -m build` | `ruff check` |
+| `go.mod` | `go test ./...` | `go build ./...` | `go vet ./...` |
+
+Notes:
+
+- When no command is detected, larkline says so instead of guessing.
+- One local tool command can run per scope at a time; a duplicate submission is rejected.
+- Running cards have a stop button; `/stop` also cancels the current scope's local command.
+- Each command times out after 10 minutes; timeout, failure, and success have distinct status
+  labels.
+- Cards show up to about 6000 characters of output; the full output is sent as a
+  `larkline-<kind>.log` attachment.
+- Command output never enters the agent context.
+
+## GitHub PR and CI
+
+```text
+/pr
+/pr create [title]
+/pr view
+/ci
+```
+
+- Requires a Git repository with a configured remote to identify the branch and remote.
+- `/pr create [title]` calls `gh pr create --fill` (or with `--title` / `--body`);
+  `/pr view` calls `gh pr view --json number,title,state,url`.
+- `/ci` calls `gh pr checks` to show the current PR's check status.
+- Requires the GitHub CLI installed and logged in (`gh auth login`); otherwise guidance is
+  returned.
+- GH commands time out after 60 seconds and output is truncated to about 6000 characters.

@@ -78,6 +78,14 @@ Docs are built with Cloudflare Nimbus and live in this repository:
 - `src/content/docs/anyapi-go/` — `anyapi-go` docs, served at `/anyapi-go/`
 - `src/content/docs/amazon-sp-go/` — `amazon-sp-go` docs, served at
   `/amazon-sp-go/`
+- `src/content/docs/fastcart/` — `fastcart` docs, served at `/fastcart/`
+- `src/content/docs/fleet/` — `fleet` docs, served at `/fleet/`
+- `src/content/docs/larkline/` — `larkline` docs, served at `/larkline/`
+- `src/content/docs/logs/` — logs archive, served at `/logs/`
+- `src/content/docs/minigateway/` — `minigateway` docs, served at `/minigateway/`
+- `src/content/docs/openscout/` — `openscout` docs, served at `/openscout/`
+- `src/content/docs/python-string-similarity/` — `python-string-similarity` docs,
+  served at `/python-string-similarity/`
 
 The docs sidebar is configured in `astro.config.ts` (`sidebar.items`). Each
 project folder's `index.mdx` is its landing page. Agent endpoints such as

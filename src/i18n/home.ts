@@ -292,6 +292,10 @@ export const projectCopy: Record<
       tagline: '自己掌控编码代理的控制平面。',
       summary: '自托管的编码代理控制平面，让你在自有机器上启动会话、浏览代码、审查 Git 变更并审批工具权限。',
     },
+    larkline: {
+      tagline: '把飞书里的消息接到本机编程 Agent。',
+      summary: '单个静态 Rust 二进制，把飞书 / Lark 与 Claude Code、Codex、OpenCode、Pi 和 OMP 接入本地工作目录，并持久化运行与任务。',
+    },
     logs: {
       tagline: '关于 Cloudflare、Kong Gateway 与自托管的笔记。',
       summary: 'Cloudflare、Kong Gateway、Docker、电商与自托管实践的技术笔记，包含中英文内容。',
@@ -329,6 +333,10 @@ export const projectCopy: Record<
     fleet: {
       tagline: 'A control plane for coding agents on your machines.',
       summary: 'A self-hosted control plane for coding agents running on machines you own.',
+    },
+    larkline: {
+      tagline: 'Bridge Feishu messages to local coding agents.',
+      summary: 'One static Rust binary connecting Feishu / Lark to Claude Code, Codex, OpenCode, Pi, and OMP on local working directories with durable runs and task orchestration.',
     },
     logs: {
       tagline: 'Notes on Cloudflare, Kong Gateway, and self-hosting.',

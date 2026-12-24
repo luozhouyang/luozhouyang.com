@@ -1,0 +1,147 @@
+---
+title: Permissions
+description: Run access modes, approval cards, question/form cards, timeouts, and access control.
+sidebar:
+  order: 2
+---
+
+## Run permission modes
+
+The profile's `permissions` block selects the agent's access level and whether tool prompts
+become approval cards:
+
+```json
+{
+  "permissions": {
+    "defaultAccess": "workspace",
+    "maxAccess": "workspace",
+    "claude": { "permissionMode": "default" }
+  }
+}
+```
+
+<Aside type="warning" title="The default is full">
+  Without a `permissions` block (and without a legacy `sandbox` block), both
+  `defaultAccess` and `maxAccess` default to `full`: Claude uses `bypassPermissions` and
+  Codex uses `danger-full-access`, and no approval cards appear. Set `workspace` or
+  `read-only` explicitly when you want human approval.
+</Aside>
+
+Access mapping:
+
+| Access | Claude `--permission-mode` | Codex `--sandbox` |
+| --- | --- | --- |
+| `read-only` | `plan` | `read-only` |
+| `workspace` | `acceptEdits` | `workspace-write` |
+| `full` | `bypassPermissions` | `danger-full-access` |
+
+- `defaultAccess` is clamped to `maxAccess`; `maxAccess` is the hard ceiling.
+- `permissions.claude.permissionMode` can override `default` / `acceptEdits` / `plan` /
+  `bypassPermissions`, but only when its rank does not exceed `maxAccess`.
+- The legacy `sandbox` block (`default`/`max` or `defaultMode`/`maxMode`) is still read when
+  the new block is absent.
+
+## Provider approval behavior
+
+### Claude Code
+
+- With `default` or `acceptEdits`, the stdio permission/control protocol is used; tool calls
+  that need approval become cards.
+- `plan` and `bypassPermissions` never ask and keep the plain one-shot stdin path.
+- The card shows the agent, working directory, command/path, and parameters; parameters are
+  shown in full within about a 12KB card budget, truncated with a visible notice when larger.
+- "Allow this time" returns the original input; "Allow for this session" sends the CLI's
+  session suggestion when available; "Deny" tells the model the user refused.
+
+### Codex
+
+- With `read-only` or `workspace` (workspace-write), larkline automatically uses
+  `codex app-server` JSON-RPC; command, file-change, and additional-permission requests use
+  the same approval card.
+- `full` (danger-full-access) keeps `codex exec --json` and never prompts.
+- `agents.providers.codex.approvals = false` or `mode = "exec"` can explicitly force the
+  non-interactive path.
+
+### OpenCode
+
+Handles ACP `session/request_permission`:
+
+- `full`: auto-allow.
+- `read-only`: auto-allow read/search tools; reject edits, execution, deletes, and moves.
+- `workspace`: auto-allow reads and edits inside the cwd; execution, delete, move, edits
+  outside the cwd, and unknown tools become cards.
+- Buttons come from the permission options OpenCode offers (allow once/always, reject
+  once/always).
+- Headless comment/meeting runs never send cards and auto-reject anything requiring approval.
+- OpenCode form elicitations support string/enum, boolean, integer/number, required fields,
+  and custom "other" inputs; submissions are validated against the schema before returning.
+  Unsupported schemas (multi-select, nested arrays) are cancelled without sending a card.
+
+### Pi Coding Agent
+
+- Loads the built-in permission-gate extension by default; non-read tool calls turn into
+  permission UI requests rendered as Feishu approval cards.
+- Allow once, allow always, or deny; in headless runs without UI the tool is blocked.
+- The extension waits about 5 minutes before cancelling; the bridge interaction card also
+  follows the unified timeout.
+
+### Oh My Pi (OMP)
+
+- In ACP mode, permission requests become cards through ACP.
+- Native JSONL mode follows the corresponding driver's capabilities.
+- Headless runs never send cards.
+
+## Questions and forms
+
+Claude `AskUserQuestion`, Codex `request_user_input`, Pi extension UI requests, and OpenCode
+elicitations share the same interaction channel:
+
+- Options become buttons; multi-select gets a submit button.
+- Multiple questions are answered one by one; mixed option/free-text (including `isOther`)
+  uses a hybrid button + input card.
+- Free text renders as a Feishu form.
+- Answers go back in each agent's native shape (e.g. Claude `updatedInput.answers`, Codex
+  `answers[questionId].answers[]`).
+
+## Interaction rules
+
+- Only the **first sender of the run** can click; clicks from anyone else are rejected.
+- Approval/question cards are normal non-streaming messages, unaffected by the 8.5-minute
+  streaming-card rollover.
+- Ten minutes without a response denies/cancels the interaction; a card that cannot be sent
+  is denied immediately so the agent cannot hang.
+- Stopping the run, an agent crash, runtime shutdown, or a replaced session cancels pending
+  interactions fail-closed.
+- Cards are posted in the chat, so other members can see the command and parameters (only
+  the initiator can click). Do not use a group chat for approvals when tool input is
+  sensitive.
+- Comment, meeting, and `larkline task` runs are headless and have no approval cards; use
+  full access for those scopes when the agent must execute tools.
+
+## Access control
+
+- `access.allowedUsers` restricts who can trigger the bot in DMs, groups, and comment
+  threads; **an empty list applies no user allowlist**.
+- Group/topic messages require `@bot` by default; `access.requireMentionInGroup` relaxes it,
+  and the legacy location under `preferences` applies only when `access` does not set it.
+- `access.admins` gates admin commands; when empty, `access.allowedUsers` acts as the admin
+  set; the runtime app owner is always accepted (owner lookup cached for 30 minutes).
+- Card-click authorization checks `admins`, `allowedUsers`, `allowedChats`, and the runtime
+  owner; empty lists fail closed for non-owners. `allowedChats` is not applied to ordinary
+  messages yet.
+- With an empty `allowedUsers`, anyone who can reach the app can DM it; configure it
+  explicitly before sharing the bot.
+
+`/invite` and `/remove` maintain the lists:
+
+```text
+/invite user @someone
+/invite admin @someone
+/invite group
+/remove user @someone
+/remove admin @someone
+/remove group
+```
+
+`/invite group` / `/remove group` must be sent in the target group. `/invite all group` has no
+chat-list API in this build and returns per-group guidance.

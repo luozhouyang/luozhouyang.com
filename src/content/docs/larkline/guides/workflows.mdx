@@ -1,0 +1,107 @@
+---
+title: 任务与开发工作流
+description: 子任务编排、Worktree 隔离、以及聊天内的 diff/test/build/lint/PR/CI 命令。
+sidebar:
+  order: 3
+---
+
+下列命令属于 bridge 控制面：它们在进入消息队列之前被拦截，命令文本和本地命令输出不会
+加入 agent 对话。只有 `/task <目标>` 会通过显式子任务 API 启动 agent 工作。
+
+## 子任务编排
+
+### CLI
+
+```bash
+larkline task --prompt "修复登录重定向并补充测试" --agent codex --cwd /path/to/repo
+```
+
+```text
+--prompt <goal>      目标或带列表的计划（必填）
+--agent <provider>   覆盖默认 provider
+--cwd <path>         工作目录，默认 profile 工作目录
+--worktree           为每个子任务创建独立 Git worktree
+--max-tasks <n>      最多规划的任务数（默认 8）
+```
+
+执行器把计划交给同一个 `AgentRuntime`/`AgentDriver` 运行，并打印每个任务的状态、provider、
+工作目录、结果摘要和错误；只要有任务失败或取消就返回非零退出码。
+
+### 聊天内
+
+```text
+/task <目标>
+/task <目标> --worktree --max-tasks 3 --agent codex --cwd /path/to/repo
+/task list
+/task show <task-group-id>
+/task cancel <task-group-id>
+/task retry <task-group-id>
+```
+
+- 任务规划器是确定性的：目标包含多行 `- `、`* ` 或 `1. ` 列表时按条目拆分为子任务，
+  否则作为单个任务；数量受 `--max-tasks` 限制（聊天内允许 1–32，默认 8）。
+- 创建后发送一张任务进度卡片，约每 700 ms 更新一次，展示任务组 id、agent、目标、cwd、
+  worktree 开关、每个子任务状态、provider、工作区和结果摘要。
+- 卡片按钮：`取消任务`、`重试`；对已完成的子任务提供 `应用 <id>` 和 `丢弃 <id>`。
+- 回调按钮带签名 token，只接受当前 bridge 的本地卡片操作。
+- `/task show`、`/task list` 返回文本和面板卡片；`/task cancel` 请求取消任务组；
+  `/task retry` 取消旧任务并按相同目标重新规划、提交。
+
+### Worktree 隔离
+
+- `--worktree` 会让每个子任务在独立的 Git worktree 中运行，分支名为
+  `larkline/<task-id>`。
+- `应用 <id>`（`/task` 卡片按钮）在任务组 cwd 执行
+  `git merge --no-edit larkline/<task-id>`，把该任务结果合入当前工作区。
+- `丢弃 <id>` 移除对应 worktree 并删除 `larkline/<task-id>` 分支。
+- 未使用 worktree 的任务直接在会话工作区运行，应用/丢弃不会自动删除任何东西。
+
+## Git 与项目视图
+
+### `/diff`
+
+展示当前分支、`git status --short`、未暂存和已暂存的 `--stat`，以及未暂存 diff（最多展示
+约 5000 字符，超出时提示在工作机运行 `git diff`）。存在 diff 时会同时发送一个
+`larkline.diff` 文件附件。回复同时附带面板卡片。
+
+### `/project`
+
+展示当前项目上下文：git 分支、仓库根、变更文件数、识别到的项目标记（`AGENTS.md`、
+`Cargo.toml`、`package.json`、`pyproject.toml`、`go.mod`）以及检测到的测试命令。
+
+## 本地工具命令
+
+`/test`、`/build`、`/lint` 在当前 scope 的 cwd 中检测项目类型并后台执行，实时把输出更新到
+一张面板卡片：
+
+| 项目标记 | `/test` | `/build` | `/lint` |
+| --- | --- | --- | --- |
+| `Cargo.toml` | `cargo test` | `cargo build` | `cargo clippy --all-targets` |
+| `package.json` | `npm run test`（或 `npm test`） | `npm run build` | `npm run lint` |
+| `pyproject.toml` | `pytest` | `python3 -m build` | `ruff check` |
+| `go.mod` | `go test ./...` | `go build ./...` | `go vet ./...` |
+
+说明：
+
+- 识别不到对应命令时会给出明确提示，不会猜测执行。
+- 同一 scope 同时只允许一个本地命令；重复提交会被拒绝。
+- 运行中的卡片带 `停止` 按钮；`/stop` 也会取消当前 scope 的本地命令。
+- 单次执行超时 10 分钟；超时、失败和成功有不同状态标记。
+- 卡片展示输出最多约 6000 字符，完整输出会作为 `larkline-<kind>.log` 附件发送。
+- 命令输出不会进入 agent 上下文。
+
+## GitHub PR 与 CI
+
+```text
+/pr
+/pr create [title]
+/pr view
+/ci
+```
+
+- 需要当前目录是 Git 仓库并配置了 remote，以便判断分支与远端。
+- `/pr create [title]` 调用 `gh pr create --fill`（或带 `--title` / `--body`）；
+  `/pr view` 调用 `gh pr view --json number,title,state,url`。
+- `/ci` 调用 `gh pr checks` 查看当前 PR 检查状态。
+- 需要本机安装并登录 GitHub CLI（`gh auth login`）；缺失时返回安装/登录指引。
+- GH 命令超时 60 秒，输出截断到约 6000 字符。

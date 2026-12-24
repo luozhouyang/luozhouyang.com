@@ -93,6 +93,16 @@ const presentation: Record<string, ProjectPresentation> = {
     year: 2025,
     language: 'Rust',
   },
+  larkline: {
+    kicker: 'MESSENGER // RUST',
+    topics: ['feishu', 'lark', 'coding-agents', 'rust'],
+    accent: '#8FB8FF',
+    glyph: 'L',
+    shape: 'shard',
+    rockScale: 1.02,
+    year: 2026,
+    language: 'Rust',
+  },
   logs: {
     kicker: 'NOTES // DOCS',
     topics: ['notes', 'cloudflare', 'kong', 'self-hosting'],

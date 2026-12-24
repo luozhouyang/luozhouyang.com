@@ -1,0 +1,164 @@
+---
+title: Message lifecycle
+description: The full path from admission, debounce, agent events, and streaming cards to final reply and recovery.
+sidebar:
+  order: 0
+---
+
+This page follows one message from arrival to final reply, covering admission, queueing,
+agent drivers, the event pipeline, card rendering, interactions, finalization, and failure
+boundaries. For the architectural pieces see [How it works](/en/larkline/how-it-works/); for
+persistence details see
+[Runtime data and recovery](/en/larkline/guides/runtime-data/).
+
+## One message, one turn
+
+### 1. Admission
+
+The transport normalizes each event into a message plus a scope (DM, group, topic thread,
+comment thread, or meeting). Before anything is queued, the bridge applies user/chat
+allowlists, the group `@`-mention requirement, admin checks, and the default workspace.
+
+Commands such as `/status`, `/cd`, and `/stop` take a separate path: they bypass the debounce
+queue and drop messages already waiting for that scope. A few read-only or non-destructive
+subcommands preserve the queue, such as `/session show`, `/session model`,
+`/session effort`, `/diff`, `/project`, `/pr`, `/ci`, `/test`, `/build`, `/lint`, and the
+read-only `/task` subcommands.
+
+### 2. Debounce and queue
+
+Messages that arrive within the 600 ms quiet window merge into one batch. If a run is already
+active for the scope, the new batch waits in the per-scope queue. The queue is written through
+to `pending.json`; each message carries `queuedAtMs` and a 24-hour TTL, and is restored after a
+restart with a restored-count notice in the chat.
+
+### 3. Start or resume an agent
+
+When a slot is free, the bridge resolves effective settings (project/cwd, agent, model,
+effort), then:
+
+- asks `AgentRuntime::driver(agent, cwd)` for that provider/transport driver;
+- resumes the stored session only when agent and cwd match, otherwise starts a new one;
+- creates a durable turn with an idempotency key so retries cannot duplicate a run.
+
+`preferences.maxConcurrentRuns` caps live runs across IM, comments, and meetings.
+
+### 4. Unified event pipeline
+
+Every driver emits unified `AgentEventEnvelope`s with monotonic sequences:
+
+```text
+AgentDriver → AgentEventSink → DurableRun / EventIngestor
+  → SQLite (turns / events / interactions / outbox / sessions)
+  → ConversationView folding (text, reasoning, tools, diff, terminal state)
+  → card rendering / interaction cards / final reply outbox
+```
+
+Provider SDK types never enter core; ACP types stay inside `larkline-agent`.
+
+### 5. Stream the card
+
+A normal run updates the existing card instead of posting a new message for every delta. The
+card shows the answer, a compact tool summary, and a stop button while the run is live.
+Feishu force-finalizes a streaming card about ten minutes after creation, so larkline rolls
+over at about 8.5 minutes: the old card is marked as continued, the new card links back, and
+the final answer lands on the latest card. If a new card cannot be created, the bridge stops
+updating and sends the final answer as a separate message.
+
+### 6. Finalize and outbox
+
+The terminal event updates the card, records the native session id, removes the consumed
+batch from the pending queue, and wakes the next batch. The final reply is written to the
+outbox first and then sent/retried by the dispatcher, so a crash can resume delivery instead
+of losing the reply or replaying the prompt.
+
+## Turn state machine
+
+Each run is a durable `Turn` in `runtime.sqlite3`, and its transitions are constrained by
+`TurnStatus::can_transition_to` in `crates/larkline-kernel/src/domain/runtime.rs`:
+
+<pre class="mermaid">{`
+stateDiagram-v2
+  [*] --> Created
+
+  Created --> Queued: batch admitted
+  Created --> Failed: initialization failed
+  Created --> Cancelled: cancelled before queue
+
+  Queued --> Starting: run slot acquired
+  Queued --> Failed: queue or start failed
+  Queued --> Cancelled: cancelled before dequeue
+
+  Starting --> Running: agent ready
+  Starting --> Failed: start failed
+  Starting --> Cancelled: cancelled before start
+  Starting --> Unknown: start outcome unknown
+
+  Running --> WaitingForPermission: permission requested
+  Running --> WaitingForUserInput: question or form
+  Running --> Cancelling: stop requested
+  Running --> Completed: TurnCompleted
+  Running --> Failed: agent error or crash
+  Running --> Interrupted: runtime aborted
+  Running --> Unknown: outcome unknown
+
+  WaitingForPermission --> Running: user response or timeout denial
+  WaitingForPermission --> Cancelling: stop requested
+  WaitingForPermission --> Failed: runtime error
+  WaitingForPermission --> Unknown: unconfirmed on recovery
+
+  WaitingForUserInput --> Running: user answer or timeout cancel
+  WaitingForUserInput --> Cancelling: stop requested
+  WaitingForUserInput --> Failed: runtime error
+  WaitingForUserInput --> Unknown: unconfirmed on recovery
+
+  Cancelling --> Cancelled: cancellation complete
+  Cancelling --> Failed: cancellation failed
+  Cancelling --> Interrupted: runtime aborted
+  Cancelling --> Unknown: cancellation outcome unknown
+
+  Completed --> [*]
+  Failed --> [*]
+  Cancelled --> [*]
+  Interrupted --> [*]
+  Unknown --> [*]
+`}</pre>
+
+The states fall into two groups:
+
+- **Active**: `Created`, `Queued`, `Starting`, `Running`, `WaitingForPermission`,
+  `WaitingForUserInput`, `Cancelling`.
+- **Terminal**: `Completed`, `Failed`, `Cancelled`, `Interrupted`, `Unknown`; a terminal turn
+  never returns to an active state.
+
+Cancellation differs by state: `Created`, `Queued`, and `Starting` can move directly to
+`Cancelled`; `Running` and both waiting states must pass through `Cancelling` before
+`Cancelled`. `Unknown` means the outcome could not be confirmed; startup recovery never
+replays the prompt automatically and requires explicit reconciliation. `Interrupted` means
+the runtime confirmed the turn was interrupted.
+
+## When the run needs a decision
+
+Agent permission requests are persisted as interactions, posted as normal non-streaming cards,
+and awaited. Only the sender of the run's first message can click; timeout, card delivery
+failure, run stop, or process exit denies/cancels fail-closed. Questions, multi-select, and
+form requests use the same interaction channel and answers return in each agent's native
+shape.
+
+See [Permissions](/en/larkline/guides/permissions/).
+
+## Failure boundaries
+
+| Failure | Behavior |
+| --- | --- |
+| Agent emits no output | Idle watchdog stops the run with a terminal notice when configured; otherwise the 30-minute hard cap protects the run |
+| Card create fails | Final answer falls back to a separate message |
+| Card update fails | Bridge stops updating and sends the final answer separately |
+| Approval card cannot be sent | Deny immediately and continue/end the turn |
+| Approval unanswered | Denied/cancelled after ten minutes |
+| Session cannot be resumed | Start a new session (Codex fallback posts a visible notice) |
+| Agent crashes | Turn finalizes with the error; the next queued batch can start |
+| Crash before finalization | Startup recovery marks the turn interrupted/unknown, or reconstructs a deterministic final reply and retries the outbox |
+
+For setup failures, start with `larkline doctor` and
+[Troubleshooting](/en/larkline/guides/troubleshooting/).

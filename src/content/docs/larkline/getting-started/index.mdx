@@ -1,0 +1,29 @@
+---
+title: 快速开始
+description: 安装 larkline，创建 profile，并在飞书 / Lark 中跑通第一个会话。
+sidebar:
+  order: 1
+  group:
+    label: 快速开始
+---
+
+larkline 以单个静态二进制发布，运行时只负责启动和转发本机已有的编程 agent。第一次使用建议
+先完成安装，再通过二维码绑定一个 PersonalAgent 应用，最后选择前台运行或安装为系统服务。
+
+<CardGrid>
+  <Card title="安装" icon="ph:download-simple" href="/larkline/getting-started/installation/">
+    release 产物、校验和、固定版本、升级与卸载。
+  </Card>
+  <Card title="快速开始" icon="ph:rocket-launch" href="/larkline/getting-started/quickstart/">
+    创建 profile、检查配置、前台运行、安装服务，并在聊天里开始对话。
+  </Card>
+</CardGrid>
+
+## 开始前确认
+
+- 本机已安装并登录至少一个编程 agent（`claude`、`codex`、`opencode`、`pi` 或 `omp`）。
+- 准备一个飞书 / Lark 应用；没有现成应用时，`larkline onboard` 可以扫码创建。
+- 运行 bridge 的机器可以访问飞书 / Lark 网络。
+
+如果需要先了解运行模型，请继续阅读[工作原理](/larkline/how-it-works/)；需要查具体命令和
+配置字段时，直接看[参考](/larkline/reference/)。

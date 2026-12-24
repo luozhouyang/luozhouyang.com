@@ -1,0 +1,179 @@
+---
+title: Runtime data and recovery
+description: Durable SQLite runtime, events and outbox, startup recovery, retention, and larkline db commands.
+sidebar:
+  order: 4
+---
+
+Every run is now durably recorded. The SQLite database lives at
+`~/.larkline/profiles/<profile>/runtime.sqlite3` and is opened and validated on
+`larkline run` startup. File-backed stores (config, sessions, queue, keystore) remain in
+place and remain compatible with older releases.
+
+## What is persisted
+
+The database records:
+
+- **turns**: state machine (created, queued, starting, running, waiting, cancelling,
+  completed, failed, cancelled, interrupted, unknown), idempotency key, session/agent
+  session, origin, error, and final reply snapshot;
+- **events**: every `AgentEventEnvelope` with monotonic sequence and ownership; critical
+  lifecycle events are retained long-term while ordinary streaming events follow the
+  retention policy;
+- **interactions**: permission/question/form requests, status, response, initiator, deadline,
+  and operator audit;
+- **outbox**: final replies and external delivery with retries, dead letters, and operator
+  audit;
+- **agent sessions / inbound messages / workspaces / conversations** and related structured
+  records;
+- maintenance leases and maintenance task history.
+
+File state (`sessions.json`, `scope-settings.json`, `projects.json`, `pending.json`,
+`secrets.enc`) stays valid and is never modified by the database. Use
+`larkline db import [--dry-run]` to import legacy file state once into SQLite;
+`larkline db rollback` removes the database and returns to pure file state.
+
+## How a run is persisted
+
+1. After admission, an idempotency key is derived from the message id; duplicate batches are
+   skipped instead of executing twice.
+2. `begin_run` creates or reuses the turn and records origin (profile, scope, chat, source
+   message, reply mode).
+3. Agent events flow through `AgentEventSink` into the event table and fold into
+   `ConversationView` for card rendering.
+4. Permission/question requests are persisted as interactions before the card is sent;
+   responses, timeouts, and cancellation update state and write audit rows.
+5. The terminal event moves the turn to completed/failed/cancelled and creates the final
+   reply outbox entry.
+6. The outbox dispatcher scans due entries every 500 ms and sends/retries them; entries that
+   fail beyond the retry limit move to dead_letter.
+
+## Startup recovery
+
+On restart (`larkline run` / daemon):
+
+1. Open and validate the SQLite schema;
+2. Inspect every active turn against provider state:
+   - unconfirmable state becomes `Unknown` (prompts are never replayed);
+   - confirmed interrupted becomes `Interrupted`;
+   - confirmed still running is left untouched;
+3. Handle the crash window where a terminal event was persisted before finalization:
+   - `recoveryPolicy: mark_unknown`: park everything as `Unknown`;
+   - `recoveryPolicy: reconcile` (default): finalize failed/cancelled turns; reconstruct a
+     completed turn only when a deterministic final reply exists (text/markdown or a saved
+     reply snapshot), otherwise keep it `Unknown`;
+   - card replies without a saved snapshot are never replaced with fabricated text;
+4. Expire due interactions and cancel remaining pending interactions from the previous
+   process;
+5. Count due outbox entries so the dispatcher can drain them;
+6. Prune events per retention and run optional durable cleanup;
+7. Restore the pending queue and continue processing.
+
+An `Unknown` turn means external state could not be confirmed and no answer is replayed
+automatically; resolve it explicitly from the CLI after inspection.
+
+## Retention and cleanup
+
+Configure in profile `preferences`:
+
+```json
+{
+  "preferences": {
+    "eventRetentionDays": 30,
+    "sessionRetentionDays": 14,
+    "outboxAuditRetentionDays": 14,
+    "auditOperationRetentionDays": 14,
+    "inboundDedupRetentionDays": 7,
+    "cleanupMaxBatch": 1000,
+    "cleanupOnStartup": true,
+    "walWarnBytes": 67108864
+  }
+}
+```
+
+- `eventRetentionDays` defaults to 30 days; `0` disables pruning. Only non-critical events are
+  pruned; lifecycle-critical events are retained.
+- Other cleanup windows default to `0` (disabled); `auditOperationRetentionDays` falls back
+  to `outboxAuditRetentionDays` when unset.
+- Automatic cleanup checks the maintenance lease and skips a pass when projected deletions
+  exceed `cleanupMaxBatch`, avoiding huge one-shot deletes.
+- `cleanupOnStartup` controls whether a cleanup pass runs at startup.
+
+## `larkline db` commands
+
+```bash
+larkline db import [--dry-run]
+larkline db rollback
+larkline db verify [--json]
+larkline db repair [--dry-run] [--vacuum] [--recreate-missing] [--json]
+larkline db cleanup [--dry-run] [--delete-audit] [--all-profiles]
+```
+
+| Command | What it does |
+| --- | --- |
+| `import` | Import legacy file state (profile, workspaces, sessions, etc.) into SQLite; `--dry-run` prints the plan and validation issues |
+| `rollback` | Remove the current profile's `runtime.sqlite3`; legacy files are untouched |
+| `verify` | Validate schema version, missing tables/indexes, `PRAGMA quick_check`, and orphan/detached audit rows |
+| `repair` | Remove orphan rows, restore missing indexes, refresh stats; `--recreate-missing` recreates missing tables from current DDL; `--vacuum` VACUUMs after success; requires the maintenance lease |
+| `cleanup` | Apply the profile policy to sessions, outbox audit, operator audit, inbound dedup, and expired turns/events; `--delete-audit` also deletes audit rows for pruned sessions; `--all-profiles` processes each profile |
+
+Outbox operations:
+
+```bash
+larkline db outbox list [--status pending|sending|retry|sent|dead_letter|all] [--limit N]
+larkline db outbox show <id>
+larkline db outbox retry <id> [--operator <name>] [--reason <text>]
+larkline db outbox purge [<id>] [--operator <name>] [--reason <text>]
+larkline db outbox audit <id>
+```
+
+- `list` defaults to dead_letter.
+- `retry` requeues a dead-letter entry;
+- `purge` deletes one or all dead-letter entries;
+- Every operation writes an operator audit row, readable with `audit`.
+
+Interaction operations:
+
+```bash
+larkline db interactions list [--all] [--status <status>] [--since <rfc3339>] [--limit N] [--offset N]
+larkline db interactions show <id>
+larkline db interactions cancel <id> --reason <text> [--operator <name>]
+larkline db interactions audit <id>
+```
+
+- Without filters only pending interactions are listed; `--all` or filters include history.
+- `cancel` marks a pending interaction cancelled, moves its waiting turn back to running, and
+  records an audit row.
+
+Unknown-turn reconciliation:
+
+```bash
+larkline db turns list [--status <status>] [--limit N]
+larkline db turns show <id>
+larkline db turns resolve <id> --outcome failed|abandoned|reconciled --reason <text> [--operator <name>]
+larkline db turns audit <id>
+```
+
+- `failed` marks the unknown turn failed; `abandoned` marks it cancelled; `reconciled` marks
+  it completed but requires an existing deterministic final reply outbox entry
+  (`outbox-final-<turn-id>`), otherwise it refuses.
+- Every manual resolution writes a reconciliation audit row.
+
+## Diagnostics
+
+- `larkline doctor` checks whether the database exists, opens cleanly, diagnostics, retention
+  and cleanup previews, WAL size, schema/integrity, process registry, and every enabled agent.
+- In-chat `/doctor` (admin) returns durable diagnostics: outbox pending/dead_letter, pending
+  interactions, unknown turns and reasons, oldest record ages, maintenance tasks and lease,
+  DB/WAL bytes, page count, freelist, journal mode, and the last retention/cleanup result.
+- Doctor warns when WAL exceeds `walWarnBytes` (default 64 MiB) or the freelist ratio is high
+  (>= 25%); use `db repair --vacuum` or `db verify` to handle them.
+
+## Backup notes
+
+- Stop the service and back up the whole `~/.larkline` (at least `config.json`, profile
+  directories, and `secrets.enc` + `.keystore.salt`).
+- When backing up SQLite while running, include the `-wal` / `-shm` files or use SQLite online
+  backup; do not copy only the main file.
+- `secrets.enc` only decrypts on the original machine/user; moving to another host requires
+  re-entering the App Secret.

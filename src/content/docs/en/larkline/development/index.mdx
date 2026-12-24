@@ -1,0 +1,133 @@
+---
+title: Architecture and development
+description: Rust workspace layers, unified runtime, persistence, CLI composition, and development/release flow.
+sidebar:
+  order: 5
+  group:
+    label: Development
+---
+
+## Workspace layers
+
+larkline is a Rust workspace with eight crates:
+
+| Crate | Responsibility |
+| --- | --- |
+| `larkline-kernel` | Pure domain models: config (`AgentKind`, profile, permissions), IDs, turn/session state, unified events, capabilities, interaction models, and redaction helpers. No Lark SDK, Tokio, or agent SDK dependencies |
+| `larkline-core` | Application/domain layer: unified run loop, commands/settings, debounce queue, run limiter, durable runtime, event aggregation and `ConversationView`, permissions, recovery/outbox, task planner/executor, platform/agent/storage ports |
+| `larkline-persistence` | File stores (profile, session, workspace, project, scope settings, pending, callback nonces, encrypted keystore) plus the SQLite durable schema, migrations, and legacy import |
+| `larkline-lark` | Feishu / Lark adapter: WebSocket, REST, CardKit rendering and streaming cards, callbacks/nonces, reactions, media, COT, comment/meeting gateways, and unified view-model card rendering |
+| `larkline-agent` | Unified driver adapters: `DriverAgentRuntime`, `DriverRegistry`, provider factories, native Claude/Codex/Pi drivers, shared ACP for OpenCode/OMP, process supervision, fake driver, runtime manager |
+| `larkline-meeting` | Optional meeting agent: polling/push, transcripts, triggers, questions, and summaries |
+| `larkline-comments` | Cloud-doc comment parsing, mention fetch, headless runs, and reply lifecycle |
+| `larkline-cli` | Single binary `larkline`: clap commands, context/profile, daemon/service managers, process registry, runtime composition, WebSocket router, task/worktree CLI |
+
+Dependency direction is enforced by `crates/larkline-cli/tests/architecture.rs`:
+
+```text
+larkline-cli
+  → larkline-core
+  → larkline-agent
+  → larkline-persistence
+  → larkline-lark
+  → larkline-comments / larkline-meeting
+larkline-kernel (shared pure models)
+```
+
+`larkline-core` talks to agents only through `AgentRuntime` / `AgentDriver` and to storage only
+through repository ports; `larkline-agent` translates provider protocols into kernel
+`AgentEventEnvelope`s (provider SDK types never enter core); `larkline-persistence` does not
+depend on lark/agent/meeting/comments.
+
+## Unified runtime
+
+`larkline-agent` exposes only the unified driver/runtime surface:
+
+| Module | Responsibility |
+| --- | --- |
+| `runtime.rs` | `DriverAgentRuntime` implements `AgentRuntime`; resolves enabled providers, binaries, transports, and profile config; builds drivers through the registry |
+| `driver.rs` | `AgentDriver`, `DriverRegistry`, `DriverBuildRequest`, transport selection, and launch fingerprints |
+| `provider/{claude,codex,opencode,pi,omp}.rs` | Provider metadata, launch specs, transports, and factories |
+| `native/{claude,codex,pi,omp}.rs` | Native stdio/RPC drivers and event translation |
+| `acp/{driver,runtime,translate,event_mapper}.rs` | Shared ACP driver, runtime connector, and ACP-to-unified event translation |
+| `process/{child,stdio,supervisor}.rs` | Process-group lifecycle, line framing, stderr redaction, timeouts, shutdown |
+| `runtime_manager.rs` | Runtime-key isolation, session/turn limits, provider snapshot cache, exit reconciliation |
+| `fake_driver.rs` | Deterministic in-memory driver for contract and core tests |
+
+`larkline-core` ports and services:
+
+- `ports/agent_driver.rs`: `AgentDriver`, `AgentEventSink`, session/turn handles, config
+  snapshots; `ports/agent.rs`: `AgentRuntime`;
+- `ports/durable.rs`: turn, event, session, interaction, outbox, and inbound repositories,
+  implemented by `SqliteStore`;
+- `application/durable_runtime.rs`: turn/session creation, event recording, interaction
+  persistence, and terminal transitions;
+- `application/events/*`: event ownership/sequence ingest, folding into `ConversationView`,
+  and replay-safe persistence;
+- `application/permissions.rs`: `PermissionManager`, decision validation, timeout denial, and
+  interaction audit;
+- `application/outbox.rs`, `application/recovery.rs`: retryable external delivery and startup
+  recovery;
+- `application/run/unified`: the only IM run loop;
+- `application/task.rs`: `SequentialTaskPlanner`, `DriverTaskExecutor`, `PlanExecutor`, and
+  worktree isolation.
+
+All providers emit `AgentEventEnvelope`s with kernel IDs and sequence context. There is one
+execution path; no legacy adapter fallback or parallel runner remains.
+
+## CLI composition and long connection
+
+`larkline-cli/src/runtime/composition.rs`:
+
+1. Loads and validates profile/credentials, resolves paths, applies CLI overrides;
+2. Builds Lark transport/REST/cards/callbacks/media and file stores;
+3. Opens and validates the profile's `runtime.sqlite3`, builds `DurableRuntime`;
+4. Builds `default_driver_registry()` and `DriverAgentRuntime`, exposed as
+   `Arc<dyn AgentRuntime>`;
+5. Constructs `CoreRuntime` with unified runtime, durable repositories, outbox transport, and
+   interaction/permission services;
+6. Wraps comment/meeting hosts, starts durable recovery, pending recovery, and lazy meeting
+   polling;
+7. The WebSocket router dispatches events to `CoreRuntime::handle_message` or headless hosts;
+8. `larkline run` tracks the WebSocket connection, starts the 15-second keepalive watchdog
+   with an HTTP probe, and restarts the `EventLoop` on watchdog or `/reconnect` requests.
+
+## Tasks and worktrees
+
+`larkline-core::application::task` plans a goal into bounded `AgentTaskSpec`s and executes
+each through `AgentRuntime`/`AgentDriver`. With `worktree_isolated` enabled,
+`DriverTaskExecutor` asks the injected `WorktreeManager` for an isolated Git worktree per
+task, runs there, and leaves cleanup to the caller/lease lifecycle.
+`larkline-cli::runtime::worktree::GitWorktreeManager` implements real `git worktree`
+operations; `larkline task --worktree` and in-chat `/task --worktree` wire planner, executor,
+runtime, and worktree manager end to end.
+
+## Development
+
+```bash
+cargo build --release
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets
+cargo test --workspace
+./target/release/larkline doctor
+```
+
+- `Cargo.toml` declares `rust-version = "1.88"`; if this page and the repository differ, trust
+  `Cargo.toml` and `rust-toolchain.toml`.
+- CI runs tests on macOS, Ubuntu, and Windows; formatting and clippy run on Linux.
+- Releases are tag-driven by `v*`: format, test, build static musl Linux x86_64/aarch64, a
+  macOS universal binary (Developer ID-signed/notarized when Apple secrets are configured;
+  currently pending), and Windows x86_64, then publish assets with `SHA256SUMS`.
+
+Test surface:
+
+- `crates/larkline-agent/tests/driver_contract.rs`: driver construction across all
+  providers, interactions, and session contracts;
+- `crates/larkline-core/src/application/run/unified` tests: unified runs, durable events,
+  permission/question flows, cancellation, and card rendering;
+- `crates/larkline-core/src/application/task.rs`: planner bounds, executor, and worktree
+  handoff;
+- `crates/larkline-persistence/src/sqlite/tests`: durable bridge, event persistence,
+  idempotency, and legacy import;
+- `crates/larkline-cli/tests`: CLI task/worktree/dry-run end-to-end flows and architecture
+  dependency checks.

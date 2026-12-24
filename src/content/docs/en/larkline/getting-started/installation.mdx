@@ -1,0 +1,82 @@
+---
+title: Install
+description: Download a release binary, verify checksums, pin a version, and upgrade larkline.
+sidebar:
+  order: 0
+---
+
+larkline ships as a static binary. The installer downloads the asset for your platform,
+verifies it against the release `SHA256SUMS` when present, writes it beside the target path,
+then renames it into place.
+
+## Install the latest release
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luozhouyang/larkline/main/install.sh -o /tmp/larkline-install.sh
+sh /tmp/larkline-install.sh
+```
+
+The two steps are deliberate: save the script to a file so you can inspect it before running
+it, instead of piping network content straight into a shell.
+
+The default directory is `~/.local/bin`, with no `sudo`. If that directory is not on `PATH`,
+the installer prints the exact `export` line.
+
+## Choose a directory
+
+```bash
+LARKLINE_INSTALL_DIR="$HOME/bin" sh /tmp/larkline-install.sh
+# or
+sh /tmp/larkline-install.sh --dir "$HOME/bin"
+```
+
+## Pin a version
+
+```bash
+sh /tmp/larkline-install.sh --version <version>
+```
+
+A leading `v` is accepted. Useful for reproducible installs and rollbacks.
+
+## Platform assets
+
+| Platform | Asset | Notes |
+|---|---|---|
+| macOS (Apple Silicon + Intel) | `larkline-darwin-universal.zip` | Universal binary; signed and notarized when the release Apple secrets are configured (currently pending) |
+| Linux x86_64 | `larkline-linux-x86_64.tar.gz` | Statically linked (musl), no glibc dependency |
+| Linux aarch64 | `larkline-linux-aarch64.tar.gz` | Statically linked (musl), built on Ubuntu 24.04 ARM |
+| Windows x86_64 | `larkline-windows-x86_64.zip` | Unsigned; SmartScreen may warn on first run |
+
+On Windows, extract `larkline.exe` from the release zip and put it on `PATH`. The installer is
+a POSIX `sh` script, so the zip is the simplest option there.
+
+## Upgrading
+
+```bash
+larkline upgrade --check   # report the latest release
+larkline upgrade           # print the exact installer command
+```
+
+Both forms query the GitHub releases endpoint and need network access to GitHub.
+`--target-version <v>` still performs that lookup before printing the pinned installer
+command; it is not an offline mode.
+
+`larkline upgrade` never replaces the binary underneath a running daemon. It reports the
+available version and the installer command; you decide when to run it and restart the
+service.
+
+<Aside type="caution" title="Stop before replacing">
+  A running daemon keeps its old inode and finishes its current work; the next start picks
+  up the new binary. On Windows, replace `larkline.exe` from the release zip instead.
+</Aside>
+
+## Uninstall
+
+```bash
+larkline stop
+larkline unregister
+rm "$(command -v larkline)"
+```
+
+Remove `~/.larkline` (and the default `~/.larkline-workspaces` directory) only if you also
+want to delete local profiles, sessions, and secrets.

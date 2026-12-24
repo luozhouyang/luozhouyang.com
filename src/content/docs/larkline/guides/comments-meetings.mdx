@@ -1,0 +1,108 @@
+---
+title: 云文档评论与会议
+description: 在云文档评论中触发 bot，以及可选的会议智能体。
+sidebar:
+  order: 5
+---
+
+## 云文档评论
+
+在支持的云文档评论中 `@` 提及 bot，它会在同一个评论线程里回复。支持的目标类型：
+
+- `doc`
+- `docx`
+- `sheet`
+- `file`
+
+应用需要订阅 `drive.notice.comment_add_v1` 事件。`wiki` 评论目标目前只记录日志并跳过。
+
+```text
+@bot 解释这段代码的作用
+```
+
+- 评论 run 使用 headless 运行路径，复用同一套 agent driver、事件管线和 SQLite 持久化。
+- 评论没有审批/提问卡片流程，保持 agent 的非交互行为；如果需要在评论中执行工具，请为
+  profile 配置 full access。
+- 评论 run 有独立 scope `comment:<hash>`，管理员可以中断：
+
+```text
+/status
+/stop comment:<hash>
+```
+
+`/status` 会列出当前活跃的 scope（包括 comment 和 meeting），便于找到 hash 和 id。评论回包
+与任务运行使用幂等键，避免重复执行同一条评论提及。
+
+评论消息进入全局并发上限；槽位不足时最多等待 30 秒，超时后回复并发已满的提示。
+
+## 会议智能体
+
+会议智能体是可选的 beta 能力，默认关闭。在 profile 的 `meeting` 对象中启用并重启：
+
+```json
+{
+  "meeting": {
+    "enabled": true,
+    "trigger": "@bot",
+    "respondIn": "meeting",
+    "pollIntervalMs": 3000,
+    "summaryOnEnd": false,
+    "summaryTarget": "origin"
+  }
+}
+```
+
+配置项与默认值：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 是否启用会议智能体 |
+| `autoJoinOnInvite` | `false` | 收到 `meeting_invited` 推送时是否自动入会 |
+| `transcript.keep` | `200` | 保留的字幕行数（钳制 10–2000） |
+| `transcript.stabilizeMs` | `0` | 字幕稳定前的去抖毫秒数（0–30000） |
+| `respondIn` | `meeting` | 回答位置：`meeting`、`im`、`both` |
+| `trigger` | `@bot` | 触发提问的前缀（也会匹配 `@<botName>`） |
+| `pollIntervalMs` | `3000` | 轮询 `bots/events` 的基础间隔（1000–60000） |
+| `summaryOnEnd` | `false` | 会议结束时是否向 IM 发送纪要 |
+| `summaryTarget` | `origin` | 纪要目标：`origin`（执行 `/meeting join` 的聊天）或 `owner` |
+
+Rust 构建额外支持以下可选字段（用于补充 SDK 未提供的 bot 身份信息）：
+
+- `botOpenId` / `botName`：bot 身份覆盖，用于字幕自回显过滤和 `@<botName>` 触发；
+- `summaryOwnerOpenId`：`summaryTarget: "owner"` 时的 owner 私聊目标；缺省时回退到 origin。
+
+配置在会议服务启动时快照，修改后需要重启服务才能生效。
+
+应用需要 VC bot 相关 scope，租户需要支持 VC bot 能力：
+
+- `vc:meeting.bot.join:write`（入会/离会）
+- `vc:meeting.message:write`（会中发消息）
+- `vc:meeting.meetingevent:read`（读取会议事件）
+- 事件订阅：`vc.bot.meeting_invited_v1`、`vc.bot.meeting_activity_v1`、
+  `vc.bot.meeting_ended_v1`
+
+会议通过轮询 `GET /open-apis/vc/v1/bots/events`（带退避）和上述推送事件获取实时字幕；一旦
+某会议观察到推送事件，就停止该会议的轮询，并用 `event_id` 去重覆盖重叠窗口。
+
+### 命令
+
+```text
+/meeting
+/meeting join <9 位会议号>
+/meeting leave [会议号]
+/meeting notes [会议号]
+/meeting ask <问题>
+/meeting transcript [会议号]
+/meeting stop [会议号]
+```
+
+- 所有 `/meeting` 命令需要 `meeting.enabled` 且执行者为管理员。
+- `/meeting join` 通过 9 位会议号入会，后续回答和纪要关联到该会议。
+- 会中聊天以配置的 `trigger` 前缀提问即可触发会议 agent。
+- `/meeting notes` 基于实时字幕生成纪要；`/meeting transcript` 展示 agent 实际收到的上下文；
+  `/meeting ask` 在私聊/聊天中带字幕上下文提问；`/meeting stop` 中断当前会议运行。
+- 结束时纪要（`summaryOnEnd`）作为顶层消息发送到 origin 聊天或 owner 私聊，不进入原始
+  话题线程。
+- 会议运行没有审批/提问卡片，也不受流式卡片接续逻辑覆盖；需要工具执行时请使用 full
+  access。
+- 管理员也可以用 `/stop meeting:<id>` 从任意聊天中断会议运行。

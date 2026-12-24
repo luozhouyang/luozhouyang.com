@@ -1,0 +1,201 @@
+---
+title: 配置
+description: Profile、配置字段、环境变量、keystore、工作目录和数据目录。
+sidebar:
+  order: 1
+---
+
+## Profile
+
+一个 profile 是一套 bot 身份：飞书 / Lark 应用凭据、agent 选择、偏好、访问名单、会话和
+工作目录。`config.json` 使用 schema v2，包含 `activeProfile` 和 `profiles` 映射；
+`--profile`（或 `LARKLINE_PROFILE`）可为单条命令指定 profile。
+
+下面只是 profile 字段片段，不要整段覆盖 `config.json`；请修改对应的 profile。二进制会保留
+自己不读取的字段，因此往返读写不会丢设置。
+
+```json
+{
+  "agentKind": "claude",
+  "accounts": {
+    "app": {
+      "id": "cli_xxx",
+      "tenant": "feishu",
+      "secret": {
+        "source": "exec",
+        "provider": "bridge",
+        "id": "app-cli_xxx"
+      }
+    }
+  },
+  "agents": {
+    "enabled": ["claude", "codex", "opencode", "pi", "omp"],
+    "default": "claude",
+    "binaries": {
+      "claude": "/Users/me/.local/bin/claude",
+      "opencode": "/Users/me/.opencode/bin/opencode"
+    },
+    "providers": {
+      "codex": { "transport": "native_json_rpc" },
+      "omp": { "transport": "acp_stdio", "args": ["--mode", "acp"] }
+    }
+  },
+  "defaults": {
+    "agent": "claude",
+    "project": "app",
+    "model": "claude-opus-4-8",
+    "effort": "high"
+  },
+  "preferences": {
+    "messageReply": "markdown",
+    "showToolCalls": true,
+    "maxConcurrentRuns": 10,
+    "runIdleTimeoutMinutes": 15,
+    "eventRetentionDays": 30
+  },
+  "access": {
+    "allowedUsers": ["ou_xxx"],
+    "allowedChats": ["oc_xxx"],
+    "admins": ["ou_xxx"],
+    "requireMentionInGroup": true
+  },
+  "permissions": {
+    "defaultAccess": "workspace",
+    "maxAccess": "workspace",
+    "claude": { "permissionMode": "default" }
+  },
+  "workspaces": {
+    "default": "/Users/me/projects/app"
+  },
+  "meeting": {
+    "enabled": false
+  }
+}
+```
+
+## 字段说明
+
+### `accounts`
+
+`accounts.app` 保存 app id、`tenant`（`feishu` / `lark`）和 secret 引用。`profile create`
+和 `onboard` 写入的是 `source: "exec"` 引用，明文保存在加密 keystore 中。
+
+### `agents` 与 `defaults`
+
+- `agents.enabled`：允许使用的 provider；缺省为全部五种。provider 级 `enabled: false`
+  也会排除它。
+- `agents.default`：优先的默认 provider；随后依次回退到 `defaults.agent`、旧字段
+  `agentKind`、`agents.enabled` 的第一个。
+- `agents.binaries`：provider 到可执行文件路径的映射，优先级高于 `<PROVIDER>_BIN` 环境
+  变量和 `PATH`。
+- `agents.providers.<id>`：`enabled`、`transport`（`native_stdio`、`native_json_rpc`、
+  `acp_stdio`）、`mode`、`args`，以及 Claude/Codex 的 `approvals`。
+- `defaults.agent`、`defaults.project`、`defaults.model`、`defaults.effort`：新 scope 的
+  默认值；`defaults.model` 回退到旧字段 `preferences.model`。
+
+详细 provider 行为见 [Agent 与 Provider](/larkline/guides/agents/)。
+
+### `preferences`
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `messageReply` | `markdown` | 最终回复模式：`card`、`markdown`、`text` |
+| `showToolCalls` | `true` | 是否在最终卡片/文本中展示工具摘要 |
+| `maxConcurrentRuns` | `10` | 全局并发上限，钳制到 1–50 |
+| `agentStopGraceMs` | `5000` | 取消运行后等待 agent 退出的宽限，钳制到 100–30000 ms |
+| `runIdleTimeoutMinutes` | 未设置 | 全局空闲探活，钳制到 1–120 分钟；`0` 关闭 |
+| `requireMentionInGroup` | 继承 `access` | 旧位置；`access.requireMentionInGroup` 优先 |
+| `cotMessages` | `off` | 过程消息：`off`、`brief`、`detailed`（兼容旧值 `simple`/`on`） |
+| `reasoningDisplay` | `auto` | 思考展示：`auto`、`off`、`inline`、`bubble` |
+| `eventRetentionDays` | `30` | 非关键持久化事件保留天数；`0` 关闭裁剪 |
+| `sessionRetentionDays` | `0` | 终态会话保留天数；`0` 不清理 |
+| `outboxAuditRetentionDays` | `0` | 已结算 outbox 审计行保留天数 |
+| `auditOperationRetentionDays` | 回退上一项 | 操作员审计行保留天数 |
+| `inboundDedupRetentionDays` | `0` | 入站去重键保留天数 |
+| `recoveryPolicy` | `reconcile` | 启动恢复策略：`reconcile` 或 `mark_unknown` |
+| `cleanupMaxBatch` | `1000` | 单次自动清理最多删除的行数；`0` 关闭保护 |
+| `cleanupOnStartup` | `true` | 启动时是否执行一次持久化清理 |
+| `walWarnBytes` | 64 MiB | WAL 超过该大小时 `doctor` 警告 |
+
+### `access`
+
+- `allowedUsers`：允许触发 bot 的用户；**为空时不做用户白名单限制**，任何能触达应用的
+  人都能私聊 bot，对外分享前请显式配置。
+- `allowedChats`：目前只用于校验 agent 渲染卡片的点击权限，不作用于普通消息。
+- `admins`：管理员列表；为空时由 `allowedUsers` 充当管理员集合；运行时应用 owner 始终
+  可作为管理员。
+- `requireMentionInGroup`：群/话题是否必须 `@bot`，默认 `true`。
+
+访问模型和授权细节见[权限与授权](/larkline/guides/permissions/)。
+
+### `permissions`
+
+见[权限与授权](/larkline/guides/permissions/)。**注意：未配置 `permissions` 块时默认
+`defaultAccess: full`、`maxAccess: full`**，即 Claude 的 `bypassPermissions` 和 Codex 的
+`danger-full-access`。需要审批卡片时请显式设为 `workspace` 或 `read-only`。
+
+### `workspaces` 与 `meeting`
+
+- `workspaces.default`：profile 默认工作目录。未设置时使用托管目录
+  `<state-root>-workspaces/<profile>/default`（默认 `~/.larkline-workspaces/<profile>/default`）。
+- `meeting`：会议智能体配置（`enabled`、`trigger`、`respondIn`、`pollIntervalMs`、
+  `summaryTarget` 等），见[云文档评论与会议](/larkline/guides/comments-meetings/)。
+
+## 环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `LARKLINE_HOME` | 状态根目录，默认 `~/.larkline`；`--home` 优先 |
+| `LARKLINE_PROFILE` | 当前进程的 profile；`--profile` 优先 |
+| `LARKLINE_CALLBACK_SECRET` | 可选覆盖卡片按钮 HMAC key；缺省使用 profile App Secret |
+| `CLAUDE_BIN`、`CODEX_BIN`、`OPENCODE_BIN`、`PI_BIN`、`OMP_BIN` | 当 `agents.binaries` 未配置时覆盖对应二进制 |
+
+二进制优先级：`agents.binaries.<id>` → 对应 `*_BIN` → `PATH`。
+
+旧名 `LARK_CHANNEL_HOME`、`LARK_CHANNEL_PROFILE`、`LARK_CHANNEL_CALLBACK_SECRET` 在新名
+缺失时仍会读取。
+
+卡片回调 key 默认使用 profile App Secret；显式 `callback.secret`（轮换时用
+`callback.keys`）或 `LARKLINE_CALLBACK_SECRET` 仍优先。bridge 与签名客户端必须使用相同值。
+
+## Keystore
+
+`profile create` 和 `onboard` 使用 AES-256-GCM 把 App Secret 加密到 profile 的
+`secrets.enc`。配置里只保存引用。密钥由机器 hostname、用户名和每 profile 的 salt
+（`.keystore.salt`）派生；只拷贝 `secrets.enc` 到另一台机器或另一个用户通常无法解密，
+需要在目标机器重新录入。
+
+```bash
+larkline secrets list                 # 只列 id
+larkline secrets set app-cli_xxx      # 无回显提示输入
+larkline secrets remove app-cli_xxx
+```
+
+## 数据目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `~/.larkline/config.json` | 根配置：`activeProfile` 和 `profiles` |
+| `~/.larkline/profiles/<p>/runtime.sqlite3` | 持久化运行时：turns、events、interactions、outbox、会话、入站去重 |
+| `~/.larkline/profiles/<p>/sessions.json` | 每个 scope/agent 的可恢复会话与 `/timeout` 覆盖 |
+| `~/.larkline/profiles/<p>/scope-settings.json` | 按 scope 的项目、agent、model、effort |
+| `~/.larkline/profiles/<p>/projects.json` | `/ws` 管理的命名项目别名 |
+| `~/.larkline/profiles/<p>/workspaces.json` | 旧的按 scope 工作目录覆盖 |
+| `~/.larkline/profiles/<p>/pending.json` | 持久化消息队列（逐消息 24h TTL，0600） |
+| `~/.larkline/profiles/<p>/callback-nonces.json` | 已使用/吊销的卡片回调 nonce |
+| `~/.larkline/profiles/<p>/secrets.enc`、`.keystore.salt` | 加密密钥与 salt |
+| `~/.larkline/profiles/<p>/media/`、`logs/daemon/` | 媒体缓存与 daemon 日志 |
+| `~/.larkline/registry/processes.json` | `ps` / `kill` 使用的进程注册表 |
+| `~/.larkline/secrets-getter` | 供 `lark-cli` 使用的 exec-provider 包装脚本 |
+
+## 升级与兼容性
+
+- 状态布局、配置 schema v2 和 keystore 跨版本稳定；旧版本写入的 secret 仍可解密。
+- 使用默认 home 首次启动且 `~/.larkline` 不存在时，会自动把旧的 `~/.lark-channel`
+  rename 为 `~/.larkline`，并尽量迁移 `~/.lark-channel-workspaces`。两者同时存在时保留现有
+  `~/.larkline`。
+- 首次以 SQLite 运行时可以执行 `larkline db import [--dry-run]` 把文件状态导入；旧文件
+  从未被删除，`larkline db rollback` 可移除数据库回到纯文件状态。
+- 升级步骤：`larkline stop` → `larkline unregister` → 安装新二进制 →
+  `larkline doctor` → `larkline start`。不需要重新扫码或重录 App Secret。
+- 不要同时运行两个 larkline 进程连接同一个应用和 profile。

@@ -1,0 +1,133 @@
+---
+title: 命令参考
+description: CLI 命令、聊天内命令、管理权限和回复模式。
+sidebar:
+  order: 0
+---
+
+## CLI 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `larkline run [--cwd <path>] [--agent <provider>] [--dry-run]` | 前台运行 bridge。`--agent` 覆盖本次运行的默认 provider；`--dry-run` 只校验并打印将要运行的内容，不连接、不启动 agent 进程 |
+| `larkline doctor [--strict] [--json]` | 检查配置、凭据、keystore、profile、各 provider 的二进制/协议、SQLite 存储和进程注册表。`--strict` 把警告视为失败；`--json` 输出机器可读结果 |
+| `larkline onboard [--name <name>] [--agent <provider>] [--tenant feishu\|lark] [--no-use]` | 扫码创建并绑定 PersonalAgent 应用 |
+| `larkline profile list\|create\|use\|remove\|show` | 管理 profile。`create` 需要 `--app-id`，接受 `--app-secret`、`--agent`、`--tenant`、`--no-use`；`remove` 支持 `--yes` 和 `--purge-secret`；`show` 输出 JSON |
+| `larkline secrets get\|set\|list\|remove` | 管理加密 keystore。`get` 实现 exec-provider 的 stdin/stdout JSON 协议；`list` 只打印 id |
+| `larkline start\|stop\|restart\|status\|unregister` | 管理按 profile 隔离的系统服务 |
+| `larkline ps` | 列出共享进程注册表中的 bridge 进程，并标记失效条目 |
+| `larkline kill <id\|#>` | 按短 id 或从 1 开始的列表序号停止进程 |
+| `larkline upgrade [--check] [--target-version <v>]` | 查询最新 release 并打印安装命令，不自动替换二进制 |
+| `larkline task --prompt <goal> [--agent <provider>] [--cwd <path>] [--worktree] [--max-tasks <n>]` | 在 CLI 中规划并执行子任务，见[任务与开发工作流](/larkline/guides/workflows/) |
+| `larkline db import\|rollback\|outbox\|interactions\|cleanup\|verify\|repair\|turns` | 维护持久化 SQLite 数据库，见[运行数据与恢复](/larkline/guides/runtime-data/) |
+
+全局选项：
+
+```text
+--home <path>       默认 $LARKLINE_HOME 或 ~/.larkline
+--profile <name>    默认 $LARKLINE_PROFILE 或当前激活 profile
+-v / -vv            提高日志级别
+```
+
+`ps` 和 `kill` 读取 `~/.larkline/registry/processes.json`。`larkline run` 启动时注册，
+正常退出和 Ctrl-C/SIGTERM 时移除。
+
+## 聊天内命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `/new [群名] [--project <名称\|路径>] [--agent <claude\|codex\|opencode\|pi\|omp>] [--model <模型>] [--effort <强度>]` | 新建群聊作为会话并保存设置；不带参数打开两步卡片向导。需要应用有 `im:chat` 权限 |
+| `/new chat [群名]` | `/new` 的兼容别名，仍可用并提示迁移到 `/new` |
+| `/clear`、`/reset` | 中断当前任务并清空上下文，保留会话的项目、agent、模型、effort 和 timeout 设置 |
+| `/session [show\|project <名称\|路径>\|agent <provider>\|model <模型\|default>\|effort <强度\|default>]` | 查看或修改当前会话设置；修改类子命令需要管理员 |
+| `/agent [list\|show\|capabilities\|use <provider>]` | 查看可用 provider/当前绑定；`use` 需要管理员 |
+| `/cd <绝对路径\|~/子路径>` | 切换当前 scope 的工作目录（管理员）；会中断当前任务并重置会话 |
+| `/pwd` | 显示生效的工作目录 |
+| `/ws [list\|save <name>\|use <name>\|remove <name>]` | 管理命名项目/工作目录别名（`/work` 同义，管理员） |
+| `/resume [<数量>\|page <n>\|use <session-id>\|<session-id>]` | 列出本地保存的会话目录或绑定指定会话，详见[会话与队列](/larkline/guides/sessions/) |
+| `/status` | 显示 profile、app id、tenant、生效设置、cwd、回复模式、运行时状态、模型/effort 选项、会话是否可恢复、活跃 scope 和并发占用 |
+| `/doctor` | 管理员在聊天内自检 agent、二进制/缓存、会话、工作区、并发、SQLite 诊断、保留/清理状态、连接状态；`/doctor echo` 是显式 opt-in 的 agent 探测 |
+| `/config` | 查看回复偏好和并发上限 |
+| `/config set messageReply <card\|markdown\|text>` | 设置最终回复模式（管理员） |
+| `/config set showToolCalls <true\|false>` | 显示或隐藏工具摘要（管理员） |
+| `/config set maxConcurrentRuns <1-50>` | 设置全局 agent 并发上限并立即生效（管理员） |
+| `/timeout [<1-120>\|off\|default]` | 查看或设置当前 scope 的空闲探活分钟数；`off` 关闭，`default` 清除覆盖；`/timeout comment:<hash> <分钟>` 需要管理员 |
+| `/task [<目标>\|list\|show <id>\|cancel <id>\|retry <id>]` | 创建/管理后台子任务；可选 `--worktree`、`--max-tasks N`、`--agent`、`--cwd` |
+| `/diff` | 查看当前 Git 状态、暂存/未暂存统计和 diff（截断展示，并附带 `larkline.diff` 文件） |
+| `/project` | 查看当前项目上下文：分支、仓库根、变更数、项目标记、检测到的测试命令 |
+| `/test`、`/build`、`/lint` | 后台运行项目测试/构建/检查，实时输出到卡片，支持停止和日志附件 |
+| `/pr [create [title]\|view]` | 使用 `gh` 创建或查看 PR；未安装 `gh` 时给出指引 |
+| `/ci` | 使用 `gh pr checks` 查看当前 PR 的 CI 状态 |
+| `/account [change]` | 查看当前应用/profile；更换凭据会给出命令行指引（管理员） |
+| `/ps` | 列出当前活跃 scope 与排队批次（管理员） |
+| `/invite user\|admin\|group` | 维护用户/管理员/群白名单（管理员） |
+| `/remove user\|admin\|group` | 移除用户/管理员/群白名单（管理员） |
+| `/exit <id\|#>` | 给出在工作机上停止进程的 CLI 指引（管理员） |
+| `/reconnect [--wait]` | 在 `larkline run` 长连接进程中触发重连；不阻塞本轮命令（管理员） |
+| `/doc` | 云文档评论使用说明 |
+| `/stop` | 中断当前聊天/话题中的任务，效果等同卡片停止按钮 |
+| `/stop <scope>` | 中断指定 scope 的运行，如 `comment:<hash>`、`meeting:<id>`（管理员） |
+| `/meeting ...` | 会议智能体命令，见[云文档评论与会议](/larkline/guides/comments-meetings/) |
+| `/help` | 显示完整命令列表 |
+
+## 管理权限
+
+以下命令或子命令需要管理员：
+
+- `/config set`
+- `/meeting`
+- `/stop <scope>`
+- `/cd`、`/ws`
+- `/doctor`
+- `/account`、`/ps`、`/exit`、`/reconnect`
+- `/invite`、`/remove`
+- `/session` 的修改类子命令（`project`、`agent`、`model`、`effort`）
+- `/agent use`
+- `/timeout` 指定 `comment:<scope>` 时
+
+管理员判定顺序：
+
+1. 发送者在 `access.admins` 中；
+2. 当 `admins` 为空时，发送者在 `access.allowedUsers` 中；
+3. 发送者是运行时应用 owner（从 Applications API 解析并缓存 30 分钟）。
+
+owner 查询失败时，非管理员一律拒绝。
+
+`/config`、`/status`、`/pwd`、`/resume`、`/session show`、`/agent list|show|capabilities`、
+`/diff`、`/project`、`/pr`、`/ci` 和 `/task` 的查询类子命令对通过消息策略的用户开放。
+
+## 命令与队列
+
+大多数聊天命令绕过防抖队列，并丢弃该 scope 已经排队的消息。以下命令会保留当前运行和
+排队工作：
+
+- `/session show`、`/session model`、`/session effort`
+- `/agent list`、`/agent show`、`/agent capabilities`
+- `/diff`、`/project`、`/pr`、`/ci`
+- `/test`、`/build`、`/lint`
+- `/task`、`/task list`、`/task show ...`、`/task cancel ...`、`/task retry ...`
+
+其他命令（`/new`、`/clear`、`/cd`、`/session project`、`/session agent`、`/ws use` 等）
+会中断当前任务并清空该 scope 的排队批次。
+
+## 回复模式
+
+`/config set messageReply` 控制最终回答的投递方式：
+
+- **`card`**：运行期间创建并更新 CardKit 流式卡片，展示答案、紧凑工具摘要和停止按钮；
+  超过约 8.5 分钟自动接到新卡片。
+- **`markdown`**（默认）：当前 Rust 构建同样使用卡片渲染器，卡片无法继续更新时回退为
+  普通消息。
+- **`text`**：不创建卡片，运行结束时发送一条纯文本消息。
+
+`showToolCalls` 只影响最终卡片或文本中的工具摘要，不改变 agent 行为。
+
+飞书会在流式卡片创建约 10 分钟后停止接受更新。larkline 在约 8.5 分钟时创建新卡片并
+继续展示；如果新卡片无法创建，则停止更新并单独发送最终答案。
+
+## 并发
+
+`preferences.maxConcurrentRuns`（默认 10，范围 1–50）限制 IM、评论和会议运行的总并发。
+达到上限时 IM 批次继续排队；评论和会议运行最多等待 30 秒获取槽位，超时回复提示。
+`/config set maxConcurrentRuns <1-50>` 会写入当前 profile 并立即生效；降低上限不会中断
+正在运行的批次。

@@ -1,0 +1,28 @@
+---
+title: Guides
+description: Task-oriented guides covering agents, sessions, permissions, workflows, runtime data, and troubleshooting.
+sidebar:
+  order: 3
+  group:
+    label: Guides
+---
+
+These pages follow the day-to-day path: choose the local agent to drive, manage
+sessions and approvals, use task orchestration and local tool commands, then work
+with the durable runtime and recovery. Every page describes behavior that exists
+in the current code.
+
+## Guide index
+
+| Page | What you will learn |
+| --- | --- |
+| [Agents and providers](/en/larkline/guides/agents/) | Protocols, binary resolution, default selection, and provider config for all five agents |
+| [Sessions and queues](/en/larkline/guides/sessions/) | Sessions as group chats, scope settings, `/resume`, batching, durable queues, and idle control |
+| [Permissions](/en/larkline/guides/permissions/) | Access modes, per-provider approval cards, question/form cards, and access control |
+| [Tasks and workflows](/en/larkline/guides/workflows/) | `/task` subtasks, Git worktree isolation, plus `/diff`, `/test`, `/build`, `/lint`, `/pr`, and `/ci` |
+| [Runtime data and recovery](/en/larkline/guides/runtime-data/) | SQLite persistence, outbox, startup recovery, retention, and `larkline db` operations |
+| [Comments and meetings](/en/larkline/guides/comments-meetings/) | Trigger the bot from cloud-doc comments and optionally use the meeting agent |
+| [Troubleshooting](/en/larkline/guides/troubleshooting/) | Doctor, silent bots, cards, approval timeouts, stale processes, and database issues |
+
+For internals see [How it works](/en/larkline/how-it-works/); for exact commands and
+fields see [Reference](/en/larkline/reference/).

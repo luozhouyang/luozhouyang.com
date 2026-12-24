@@ -1,0 +1,119 @@
+---
+title: Comments and meetings
+description: Trigger the bot from cloud-doc comments and optionally use the in-meeting agent.
+sidebar:
+  order: 5
+---
+
+## Cloud-doc comments
+
+`@`-mention the bot in a supported cloud-doc comment and it replies in the same comment
+thread. Supported target types:
+
+- `doc`
+- `docx`
+- `sheet`
+- `file`
+
+The app must subscribe to `drive.notice.comment_add_v1`. `wiki` comment targets are logged
+and skipped for now.
+
+```text
+@bot explain what this code does
+```
+
+- Comment runs use the headless path with the same agent drivers, event pipeline, and SQLite
+  persistence.
+- Comments have no approval/question cards and keep the agent's non-interactive behavior; use
+  full access for the profile when tools must run in comments.
+- Comment runs have their own scope `comment:<hash>`; an admin can abort one:
+
+```text
+/status
+/stop comment:<hash>
+```
+
+`/status` lists active scopes (including comment and meeting), so you can find the hash and
+id. Comment runs use an idempotency key per mention so the same mention is not executed
+twice.
+
+Comment runs count against the global concurrency cap; when no slot is available they wait up
+to 30 seconds and then reply with a concurrency notice.
+
+## In-meeting agent
+
+The in-meeting agent is an optional beta capability, disabled by default. Enable it in the
+profile's `meeting` object and restart:
+
+```json
+{
+  "meeting": {
+    "enabled": true,
+    "trigger": "@bot",
+    "respondIn": "meeting",
+    "pollIntervalMs": 3000,
+    "summaryOnEnd": false,
+    "summaryTarget": "origin"
+  }
+}
+```
+
+Configuration and defaults:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Enable the in-meeting agent |
+| `autoJoinOnInvite` | `false` | Join when a `meeting_invited` push arrives |
+| `transcript.keep` | `200` | Rolling transcript lines kept as context (clamped 10–2000) |
+| `transcript.stabilizeMs` | `0` | Debounce before a transcript line is final (0–30000) |
+| `respondIn` | `meeting` | Where answers go: `meeting`, `im`, `both` |
+| `trigger` | `@bot` | Trigger prefix for questions (plus `@<botName>`) |
+| `pollIntervalMs` | `3000` | Base `bots/events` poll interval (1000–60000) |
+| `summaryOnEnd` | `false` | Send a summary to IM when the meeting ends |
+| `summaryTarget` | `origin` | Summary target: `origin` (chat that ran `/meeting join`) or `owner` |
+
+The Rust build also supports optional fields for bot identity that the SDK does not expose:
+
+- `botOpenId` / `botName`: overrides for self-echo filtering and the `@<botName>` trigger;
+- `summaryOwnerOpenId`: owner DM target for `summaryTarget: "owner"`; falls back to origin
+  when absent.
+
+The config is snapshotted when the meeting service starts; changes take effect after a
+restart.
+
+The app needs VC bot scopes, and the tenant must support the VC bot capability:
+
+- `vc:meeting.bot.join:write` (join/leave)
+- `vc:meeting.message:write` (send messages in a meeting)
+- `vc:meeting.meetingevent:read` (read meeting events)
+- Event subscriptions: `vc.bot.meeting_invited_v1`, `vc.bot.meeting_activity_v1`,
+  `vc.bot.meeting_ended_v1`
+
+Meetings read live transcripts through polling `GET /open-apis/vc/v1/bots/events` (with
+backoff) and the push events above. Once a push event is observed for a meeting, polling for
+that meeting stops; `event_id` deduplication covers the overlap window.
+
+### Commands
+
+```text
+/meeting
+/meeting join <9-digit number>
+/meeting leave [meeting number]
+/meeting notes [meeting number]
+/meeting ask <question>
+/meeting transcript [meeting number]
+/meeting stop [meeting number]
+```
+
+- All `/meeting` commands require `meeting.enabled` and an admin sender.
+- `/meeting join` joins by 9-digit meeting number and associates subsequent answers and
+  summaries with that meeting.
+- In-meeting chat with the configured `trigger` prefix asks the meeting agent.
+- `/meeting notes` summarizes the live transcript; `/meeting transcript` shows the context
+  the agent actually receives; `/meeting ask` asks with transcript context from IM;
+  `/meeting stop` interrupts the meeting's current run.
+- End-of-meeting summaries (`summaryOnEnd`) go to the origin chat or owner DM as top-level
+  messages, not into the originating topic.
+- Meeting runs have no approval/question cards and do not use the streaming-card rollover;
+  use full access when the agent must execute tools.
+- An admin can also abort a meeting run from any chat with `/stop meeting:<id>`.

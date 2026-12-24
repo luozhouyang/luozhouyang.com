@@ -1,0 +1,79 @@
+---
+title: 安装
+description: 下载 release 二进制、校验、固定版本并升级 larkline。
+sidebar:
+  order: 0
+---
+
+larkline 以静态二进制发布。安装脚本会下载对应平台的产物，在 release 提供
+`SHA256SUMS` 时校验，然后先写到目标路径旁边再重命名到最终位置。
+
+## 安装最新版本
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luozhouyang/larkline/main/install.sh -o /tmp/larkline-install.sh
+sh /tmp/larkline-install.sh
+```
+
+分成两步是有意的：先把脚本下载到文件，检查后再执行，而不是把网络内容直接管道给
+shell。
+
+默认安装目录是 `~/.local/bin`，不需要 `sudo`。如果该目录不在 `PATH` 中，安装脚本会
+打印对应的 `export` 行。
+
+## 指定安装目录
+
+```bash
+LARKLINE_INSTALL_DIR="$HOME/bin" sh /tmp/larkline-install.sh
+# 或
+sh /tmp/larkline-install.sh --dir "$HOME/bin"
+```
+
+## 固定版本
+
+```bash
+sh /tmp/larkline-install.sh --version <version>
+```
+
+版本号前带不带 `v` 都可以。适合需要可复现安装或回滚的场景。
+
+## 平台产物
+
+| 平台 | 产物 | 说明 |
+| --- | --- | --- |
+| macOS（Apple Silicon + Intel） | `larkline-darwin-universal.zip` | 通用二进制；配置了 Apple secrets 时签名并公证（目前仍待配置） |
+| Linux x86_64 | `larkline-linux-x86_64.tar.gz` | 静态链接（musl），不依赖 glibc |
+| Linux aarch64 | `larkline-linux-aarch64.tar.gz` | 静态链接（musl），在 Ubuntu 24.04 ARM 上构建 |
+| Windows x86_64 | `larkline-windows-x86_64.zip` | 未签名，首次运行可能触发 SmartScreen 警告 |
+
+Windows 上解压 release zip 里的 `larkline.exe` 并放到 `PATH` 中。安装脚本是 POSIX
+`sh` 脚本，因此 zip 是最省事的方式。
+
+## 升级
+
+```bash
+larkline upgrade --check   # 报告最新 release
+larkline upgrade           # 打印对应的安装命令
+```
+
+两种形式都会访问 GitHub releases 接口，需要能访问 GitHub。`--target-version <v>`
+仍会先做一次查询再打印固定版本的安装命令，不是离线模式。
+
+`larkline upgrade` 不会在运行中的 daemon 底下替换二进制。它只报告可用版本和安装命令，
+由你决定何时运行安装脚本并重启服务。
+
+<Aside type="caution" title="替换前先停止">
+  运行中的 daemon 会继续使用旧 inode 完成当前工作，下次启动时加载新二进制。
+  Windows 上请用 release zip 中的 `larkline.exe` 手动替换。
+</Aside>
+
+## 卸载
+
+```bash
+larkline stop
+larkline unregister
+rm "$(command -v larkline)"
+```
+
+如果还想删除本地 profile、会话和密钥，再删除 `~/.larkline`（以及默认工作目录
+`~/.larkline-workspaces`）。

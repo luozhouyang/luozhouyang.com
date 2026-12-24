@@ -1,0 +1,140 @@
+---
+title: 故障排查
+description: 诊断静默 bot、agent 失败、卡片问题、授权超时、陈旧进程和数据库异常。
+sidebar:
+  order: 6
+---
+
+## 先运行 doctor
+
+```bash
+larkline doctor
+```
+
+它检查状态目录、配置、profile、激活 profile、app id、keystore 解密、每个已启用 agent 的
+二进制/版本/transport/协议支持（OpenCode 检查 `acp --help`，ACP provider 探测 ACP）、
+SQLite 存储、进程注册表和（警告级）`lark-cli`。必要检查失败时退出码非零。
+`larkline doctor --json` 输出机器可读结果，`--strict` 把警告视为失败。
+
+## Bot 没反应
+
+1. 运行 `larkline doctor`。
+2. 确认目标 agent 已安装并登录：
+
+   ```bash
+   claude --version
+   codex --version
+   opencode --version && opencode acp --help
+   pi --version
+   omp --version
+   ```
+
+   OpenCode 的 provider 登录需要在终端执行 `opencode auth login`；larkline 不代理登录。
+3. 在聊天里发 `/status`，检查生效 agent、cwd、运行时状态、模型/effort 选项以及会话是否
+   可恢复。
+4. 用 `/agent show` 和 `/agent capabilities` 确认 provider 绑定与能力。
+5. 用 `/clear` 清掉过期上下文但保留设置；或用 `/new` 在新群聊中开始全新会话。
+6. 群聊中确认 `@` 了 bot（除非关闭了 `access.requireMentionInGroup`）。
+
+前台运行时看终端输出；服务运行时看 daemon 日志：
+
+```text
+~/.larkline/profiles/<profile>/logs/daemon/
+```
+
+## Agent 找不到或不可用
+
+- 检查 `which <agent>`、`agents.binaries.<id>` 和 `<PROVIDER>_BIN` 环境变量的优先级。
+- 系统服务只记录启动时的 `PATH`。如果 agent 位于交互式 shell 才加载的目录，请在能找到
+  它的 shell 中重新安装服务：
+
+  ```bash
+  larkline stop
+  larkline unregister
+  larkline start
+  ```
+
+- 用 `larkline run --dry-run` 验证配置、凭据和默认 agent 二进制，不建立连接。
+- OpenCode 必须支持 `opencode acp --help`；不满足时 `doctor` 会直接失败。
+
+## 卡片停止更新
+
+如果运行超过约 8.5 分钟，在同聊天里找更新的卡片：bridge 会在 8.5 分钟时创建新卡片并把
+进度接续过去，最终答案写在新卡片上。只有新卡片创建失败时，才会停止更新并在结束后单独
+发送最终答案。
+
+如果任务本身已经结束但卡片没有终态，检查 daemon 日志中的卡片更新/outbox 错误。
+
+## 授权或提问卡片没有出现
+
+- 确认 profile 的 `permissions` 块不是默认的 `full`（未配置时默认 full，不会询问）。
+- 检查 agent 的权限模式：Claude 的 `plan`、`bypassPermissions` 和 Codex 的 `full` 不会
+  发卡；Codex 的 `read-only`/`workspace` 应使用 app-server 模式。
+- 确认当前是 IM 运行；评论、会议、`larkline task` 等 headless 运行没有授权卡片。
+- 只有本轮第一条消息的发送者能点击；其他人的点击会被拒绝。
+- 授权/问题卡片 10 分钟未响应会自动拒绝/取消；Pi 内置门禁约 5 分钟超时。
+- `larkline doctor` 不探测审批协议；如果本地 CLI 版本过旧，运行会直接报出 CLI 的错误，
+  不会静默自动放行。
+
+## `larkline ps` 显示陈旧条目
+
+被 SIGKILL 或崩溃杀死的进程无法自行注销。下一次 `larkline run` 会清理失效 pid；在此之前
+`ps` 会把条目标为 `(stale)`，`kill` 拒绝向它发信号。
+
+## `/reconnect` 与连接问题
+
+`larkline run` 会启动 15 秒 keepalive watchdog，使用 HTTP 可达性探针并在连接异常时重启
+事件循环；`/reconnect`（管理员）可请求进程内强制重连。Daemon 或非长连接上下文中
+`/reconnect` 返回指引，请改用 `larkline restart` 或重启前台进程。
+
+## 数据库或恢复问题
+
+```bash
+larkline db verify
+larkline db repair
+larkline db turns list --status unknown
+larkline db outbox list
+```
+
+- `verify` 失败时先看缺失表/索引、`quick_check` 结果和孤儿/游离行数量。
+- `repair --recreate-missing` 重建缺失 schema 对象，`repair --vacuum` 回收空间；操作会
+  记录维护任务和租约。
+- 存在 `Unknown` turn 时不会自动重放 prompt。查看详情后明确对账：
+
+  ```bash
+  larkline db turns show <id>
+  larkline db turns resolve <id> --outcome failed --reason "operator confirmed"
+  ```
+
+- 死信 outbox 可在修复原因后重试或清理：
+
+  ```bash
+  larkline db outbox list
+  larkline db outbox retry <id>
+  larkline db outbox purge <id>
+  ```
+
+- 聊天内 `/doctor`（管理员）会展示数据库、WAL、维护任务、保留/清理、outbox 和交互摘要。
+- 数据库损坏或需要回退时，可在确认无需新数据后使用 `larkline db rollback` 删除
+  `runtime.sqlite3`；旧文件状态仍然有效，但会丢失持久化运行时历史。
+
+## 修改 App Secret
+
+```bash
+larkline secrets set app-<app_id>
+larkline restart
+```
+
+配置中的引用保持不变。
+
+## Windows SmartScreen 警告
+
+Windows 二进制目前未代码签名，首次运行可能触发 SmartScreen 警告。macOS release 产物在
+配置 Apple secrets 后签名并公证（目前仍待配置）。
+
+## 仍然无法解决
+
+提 issue 时附上（脱敏后的）`larkline doctor` 输出、平台、agent 版本、相关 daemon 日志，以及
+如涉及的 `larkline db verify` 摘要：
+
+[github.com/luozhouyang/larkline/issues](https://github.com/luozhouyang/larkline/issues)

@@ -1,0 +1,114 @@
+---
+title: How it works
+description: larkline's pieces, unified run pipeline, durable state, and recovery boundaries.
+sidebar:
+  order: 2
+  group:
+    label: How it works
+---
+
+larkline is a long-running bridge process. It receives Feishu / Lark events, starts or
+resumes an agent session through the unified `AgentDriver` runtime, folds events into a
+conversation view rendered as a card, and persists each turn, event, interaction, and
+outbound reply to SQLite. All durable state lives under `~/.larkline`.
+
+## Core architecture
+
+<pre class="mermaid">{`
+flowchart TB
+  subgraph Feishu["Feishu / Lark"]
+    SURFACES["Chat · cloud-doc comments · meetings"]
+    API["Open Platform API<br/>WebSocket events · REST · CardKit"]
+  end
+
+  subgraph Process["larkline process (one per profile)"]
+    TRANSPORT["larkline-lark<br/>long connection · REST · CardKit · callbacks"]
+    subgraph CoreLayer["larkline-core"]
+      COMMANDS["Admission · commands · debounce · per-scope queue"]
+      RUNLOOP["Unified run loop<br/>concurrency cap · session resolution"]
+      SERVICES["Permissions/interactions · event folding<br/>task planning · worktrees"]
+    end
+    HOSTS["larkline-comments · larkline-meeting<br/>comment / meeting headless hosts"]
+    AGENT["larkline-agent<br/>DriverAgentRuntime · driver registry"]
+    PERSIST["larkline-persistence<br/>runtime.sqlite3 · file state · keystore"]
+    KERNEL["larkline-kernel<br/>shared pure domain models"]
+  end
+
+  subgraph Host["Local host"]
+    AGENTS["Agent CLI child processes<br/>claude · codex · opencode · pi · omp"]
+    WORKSPACE[("Working directory / Git repo")]
+  end
+
+  SURFACES --> API
+  API -->|"WebSocket events / callbacks"| TRANSPORT
+  TRANSPORT -->|"REST / CardKit sends"| API
+  TRANSPORT --> COMMANDS
+  TRANSPORT --> HOSTS
+  COMMANDS --> RUNLOOP
+  HOSTS --> RUNLOOP
+  RUNLOOP --> SERVICES
+  RUNLOOP --> AGENT
+  SERVICES --> AGENT
+  AGENT -->|"stdio / JSONL / ACP"| AGENTS
+  AGENTS --> WORKSPACE
+  RUNLOOP --> PERSIST
+  SERVICES --> PERSIST
+  PERSIST --> TRANSPORT
+  TRANSPORT -->|"streaming cards / replies / interaction cards"| API
+  KERNEL -.-> RUNLOOP
+`}</pre>
+
+Four boundaries are worth knowing:
+
+- **Feishu / Lark** is the only remote service. larkline holds a WebSocket for events and
+  calls REST for messages, cards, files, comments, and meetings.
+- **The bridge** owns policy, queueing, concurrency, sessions, the agent process, and the
+  card renderer. It is the only piece that knows about both Feishu and the agent.
+- **The agent process** is a local CLI child process: Claude and Codex use native stdio
+  protocols, Pi uses native JSONL RPC, OpenCode and OMP use ACP over stdio. larkline does not
+  embed a model or tool runtime.
+- **The working directory** is the agent's cwd, not a filesystem sandbox; the agent's own
+  permission mode and OS permissions decide what it can touch.
+
+<Aside type="caution" title="No extra sandbox">
+  larkline does not add a filesystem sandbox around the agent. Use the agent's permission
+  mode, a container, or a dedicated user account when you need a hard boundary.
+</Aside>
+
+## The run pipeline
+
+A turn follows one path: admission and queueing → resolve scope settings → create a durable
+turn → resolve or resume the agent session → consume the unified event stream into SQLite →
+fold into `ConversationView` → render the streaming card → finalize and deliver the final
+reply through the outbox.
+
+Permission requests, user questions, and ACP forms pause the run as persisted interactions;
+only the run's initiator can respond, and timeout or process exit cancels them fail-closed.
+See [Message lifecycle](/en/larkline/how-it-works/lifecycle/) for the step-by-step flow and
+[Permissions](/en/larkline/guides/permissions/) for interaction behavior.
+
+## State and recovery
+
+| Path | Content |
+| --- | --- |
+| `config.json` | `activeProfile` and `profiles` map |
+| `profiles/<p>/runtime.sqlite3` | Turns, events, interactions, outbox, sessions, inbound dedup |
+| `profiles/<p>/sessions.json` | Resumable session per scope/agent and `/timeout` overrides |
+| `profiles/<p>/scope-settings.json` | Per-scope project/agent/model/effort |
+| `profiles/<p>/pending.json` | Durable message queue (24-hour per-message TTL) |
+| `profiles/<p>/secrets.enc`, `.keystore.salt` | Encrypted App Secret and salt |
+| `registry/processes.json` | `larkline ps` / `kill` process registry |
+
+On startup `larkline run` opens and validates SQLite, runs startup recovery, retention
+cleanup, outbox retries, and pending-queue restoration, then connects the long connection and
+starts the keepalive watchdog and `/reconnect` control. For recovery policies, outbox
+operations, and `larkline db` commands see
+[Runtime data and recovery](/en/larkline/guides/runtime-data/); for code layering and
+development see [Architecture and development](/en/larkline/development/).
+
+## Read next
+
+- [Message lifecycle](/en/larkline/how-it-works/lifecycle/): the full path from arrival to final reply.
+- [Runtime data and recovery](/en/larkline/guides/runtime-data/): persistence, recovery policies, retention, and operations.
+- [Permissions](/en/larkline/guides/permissions/): approvals, questions, forms, timeouts, and access control.
+- [Architecture and development](/en/larkline/development/): workspace layers, unified runtime, CLI composition, and releases.

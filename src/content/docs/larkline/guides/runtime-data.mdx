@@ -1,0 +1,160 @@
+---
+title: 运行数据与恢复
+description: SQLite 持久化运行时、事件与 outbox、启动恢复、保留策略和 larkline db 命令。
+sidebar:
+  order: 4
+---
+
+从当前版本开始，每一轮运行都有持久化记录。SQLite 数据库位于
+`~/.larkline/profiles/<profile>/runtime.sqlite3`，在 `larkline run` 启动时打开并校验；
+文件存储（配置、会话、队列、keystore）继续保留并与旧版本兼容。
+
+## 持久化内容
+
+数据库记录：
+
+- **turn**：状态机（created、queued、starting、running、waiting、cancelling、completed、
+  failed、cancelled、interrupted、unknown）、幂等键、session/agent session、origin、
+  错误和最终回复快照；
+- **event**：每条带单调序号和归属的 `AgentEventEnvelope`；关键生命周期事件长期保留，
+  普通流式事件按保留策略裁剪；
+- **interaction**：权限/提问/表单请求、状态、响应、发起人、超时和操作员审计；
+- **outbox**：最终回复与外部投递，支持重试、死信和操作员审计；
+- **agent session / inbound message / workspace / conversation** 等结构化记录；
+- 维护租约与维护任务记录。
+
+文件状态（`sessions.json`、`scope-settings.json`、`projects.json`、`pending.json`、
+`secrets.enc`）仍然有效，且从未被数据库修改。`larkline db import [--dry-run]` 可把遗留文件
+状态一次性导入 SQLite；`larkline db rollback` 移除数据库并回到纯文件状态。
+
+## 一轮运行如何持久化
+
+1. 消息准入后，以消息 id 构造幂等键；重复的批次会跳过而不是重复执行。
+2. `begin_run` 创建或复用 turn，记录 origin（profile、scope、chat、源消息、回复模式）。
+3. Agent 事件通过 `AgentEventSink` 写入事件表并折叠到 `ConversationView`，用于卡片渲染。
+4. 权限/提问请求先持久化为 interaction，再发卡片；响应、超时和取消都会更新状态并记录审计。
+5. 终态事件把 turn 转入 completed/failed/cancelled，并生成最终回复 outbox。
+6. Outbox dispatcher 每 500 ms 扫描到期项发送并重试；失败超过上限进入 dead_letter。
+
+## 启动恢复
+
+重启时（`larkline run` / daemon）执行：
+
+1. 打开并校验 SQLite schema；
+2. 对每个活跃 turn 判断 provider 状态：
+   - 无法确认则标记为 `Unknown`（绝不重放 prompt）；
+   - 确认已中断则标记为 `Interrupted`；
+   - 确认仍在运行则保持不动；
+3. 处理“终态事件已持久化但收尾未完成”的崩溃窗口：
+   - `recoveryPolicy: mark_unknown`：一律停为 `Unknown`；
+   - `recoveryPolicy: reconcile`（默认）：failed/cancelled 直接收尾；completed 只有在能重建
+     确定性最终回复（text/markdown 或已保存的回复快照）时才生成 outbox，否则仍为 `Unknown`；
+   - 卡片回复没有可重建的快照时不会被伪造文本替代；
+4. 过期到期的交互，并取消其余上一进程遗留的 pending 交互；
+5. 统计待投递 outbox，随后由 dispatcher 继续发送；
+6. 按保留策略裁剪事件，并执行可选的持久化清理；
+7. 恢复 pending 队列并继续处理。
+
+`Unknown` turn 代表“外部状态无法确认”，不会自动补发回答；由运维检查后用 CLI 明确解决。
+
+## 保留与清理策略
+
+在 profile 的 `preferences` 中配置：
+
+```json
+{
+  "preferences": {
+    "eventRetentionDays": 30,
+    "sessionRetentionDays": 14,
+    "outboxAuditRetentionDays": 14,
+    "auditOperationRetentionDays": 14,
+    "inboundDedupRetentionDays": 7,
+    "cleanupMaxBatch": 1000,
+    "cleanupOnStartup": true,
+    "walWarnBytes": 67108864
+  }
+}
+```
+
+- `eventRetentionDays` 默认 30 天，`0` 关闭裁剪；只裁剪非关键事件，生命周期关键事件保留。
+- 其余清理项默认 `0`（不清理）；`auditOperationRetentionDays` 缺省回退到
+  `outboxAuditRetentionDays`。
+- 每次自动清理前会检查维护租约；预计删除行数超过 `cleanupMaxBatch` 时跳过本轮，避免
+  一次删除过多数据。
+- `cleanupOnStartup` 控制启动时是否执行一次清理。
+
+## `larkline db` 命令
+
+```bash
+larkline db import [--dry-run]
+larkline db rollback
+larkline db verify [--json]
+larkline db repair [--dry-run] [--vacuum] [--recreate-missing] [--json]
+larkline db cleanup [--dry-run] [--delete-audit] [--all-profiles]
+```
+
+| 命令 | 作用 |
+| --- | --- |
+| `import` | 将旧文件状态（profile、workspace、会话等）导入 SQLite；`--dry-run` 只打印计划和校验问题 |
+| `rollback` | 删除当前 profile 的 `runtime.sqlite3`；不触碰旧文件 |
+| `verify` | 校验 schema 版本、缺失表/索引、`PRAGMA quick_check` 以及孤儿/游离审计行 |
+| `repair` | 清理孤儿行、恢复缺失索引、刷新统计信息；`--recreate-missing` 按当前 DDL 重建缺失表，`--vacuum` 成功后 VACUUM；需要维护租约 |
+| `cleanup` | 按 profile 策略清理会话、outbox 审计、操作审计、入站去重和过期 turn/事件；`--delete-audit` 同时删除被清理会话的审计行，`--all-profiles` 逐 profile 处理 |
+
+Outbox 运维：
+
+```bash
+larkline db outbox list [--status pending|sending|retry|sent|dead_letter|all] [--limit N]
+larkline db outbox show <id>
+larkline db outbox retry <id> [--operator <name>] [--reason <text>]
+larkline db outbox purge [<id>] [--operator <name>] [--reason <text>]
+larkline db outbox audit <id>
+```
+
+- `list` 缺省列出 dead_letter。
+- `retry` 把一条死信重新排队；
+- `purge` 删除指定或全部死信；
+- 所有操作写入操作员审计行，`audit` 可查看。
+
+交互运维：
+
+```bash
+larkline db interactions list [--all] [--status <status>] [--since <rfc3339>] [--limit N] [--offset N]
+larkline db interactions show <id>
+larkline db interactions cancel <id> --reason <text> [--operator <name>]
+larkline db interactions audit <id>
+```
+
+- 缺省只列 pending；`--all` 或筛选条件可查看历史。
+- `cancel` 把 pending 交互标记为 cancelled，并把等待中的 turn 恢复为 running，同时记录审计。
+
+未知 turn 对账：
+
+```bash
+larkline db turns list [--status <status>] [--limit N]
+larkline db turns show <id>
+larkline db turns resolve <id> --outcome failed|abandoned|reconciled --reason <text> [--operator <name>]
+larkline db turns audit <id>
+```
+
+- `failed` 把未知 turn 标为 failed；`abandoned` 标为 cancelled；`reconciled` 标为 completed，
+  但要求已存在确定性的最终回复 outbox 项（`outbox-final-<turn-id>`），否则命令拒绝执行。
+- 每次人工解决都会写入对账审计行。
+
+## 诊断
+
+- `larkline doctor` 检查数据库是否存在、可否打开、诊断信息、保留/清理预览、WAL 大小、
+  schema/完整性、进程注册表和每个已启用 agent。
+- 聊天内 `/doctor`（管理员）返回持久化诊断摘要：outbox pending/dead_letter、pending
+  interaction、unknown turn 及原因、最旧记录年龄、维护任务与租约、数据库/WAL 字节数、页数、
+  freelist、journal mode，以及保留/清理最后运行结果。
+- WAL 超过 `walWarnBytes`（默认 64 MiB）或 freelist 占比过高（≥ 25%）时 doctor 会给出警告；
+  可用 `db repair --vacuum` 或 `db verify` 处理。
+
+## 备份建议
+
+- 停掉服务后备份整个 `~/.larkline`（至少包含 `config.json`、profile 目录和
+  `secrets.enc` + `.keystore.salt`）。
+- 运行中备份 SQLite 时同时处理 `-wal` / `-shm` 文件，或使用 SQLite 在线备份，不要只拷贝
+  主文件。
+- `secrets.enc` 只能在原机器/用户环境下解密；跨机器迁移需要重新录入 App Secret。
