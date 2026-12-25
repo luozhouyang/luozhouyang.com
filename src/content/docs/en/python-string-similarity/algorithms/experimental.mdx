@@ -38,7 +38,7 @@ will produce:
 
 | Key | Value | Named presets |
 | --- | --- | --- |
-| `maxdistance` | `int`; `0` (default) disables the cutoff | none |
+| `maxdistance` | non-negative `int`; `0` (default) disables the cutoff | none |
 | `tokenizer` | callable taking a string and returning an iterable of tokens | `"ngram"`, `"wordsplit"`, `"characterfrequency"` |
 | `tokenmatcher` | callable `(token1, token2) -> bool` | `"sift4tokenmatcher"` |
 | `matchingevaluator` | callable `(token1, token2) -> float` | `"sift4matchingevaluator"` |
@@ -46,21 +46,23 @@ will produce:
 | `transpositioncostevaluator` | callable `(c1, c2) -> float` | `"longertranspositionsaremorecostly"` |
 | `transpositionsevaluator` | callable `(lcss, transpositions) -> float` | none; callable only |
 
-A nonzero `maxdistance` makes the algorithm stop the scan once its running distance reaches that value. For example:
+A positive `maxdistance` is an early-exit hint: the algorithm stops at a mismatch once its running distance reaches that value. It is not a hard upper bound on the returned distance. Close or equal strings are scanned to the end and keep their normal distance; if the scan ends before a qualifying mismatch (for example, when one string is a prefix of the other), the full distance can exceed `maxdistance`. Negative values raise `ValueError`. For example:
 
 ```python
 from strsimpy import SIFT4
 
+print(SIFT4().distance("abcdefghij", "abcdefghij", options={"maxdistance": 5}))
 print(SIFT4().distance("abcdef", "uvwxyz", options={"maxdistance": 2}))
 ```
 
 will produce:
 
 ```
+0
 2
 ```
 
-Unknown keys, a non-integer `maxdistance`, a non-dictionary `options` value, and unknown preset names raise `ValueError`.
+Unknown keys, a negative or non-integer `maxdistance`, a non-dictionary `options` value, and unknown preset names raise `ValueError`.
 
 ### Named tokenizers
 

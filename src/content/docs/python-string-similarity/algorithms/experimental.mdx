@@ -38,7 +38,7 @@ print(s.distance(a, b, maxoffset=10))
 
 | 键 | 值 | 命名预设 |
 | --- | --- | --- |
-| `maxdistance` | `int`；`0`（默认）禁用截断 | 无 |
+| `maxdistance` | 非负 `int`；`0`（默认）禁用截断 | 无 |
 | `tokenizer` | 接受字符串并返回 token 可迭代对象的可调用对象 | `"ngram"`、`"wordsplit"`、`"characterfrequency"` |
 | `tokenmatcher` | 可调用对象 `(token1, token2) -> bool` | `"sift4tokenmatcher"` |
 | `matchingevaluator` | 可调用对象 `(token1, token2) -> float` | `"sift4matchingevaluator"` |
@@ -46,21 +46,23 @@ print(s.distance(a, b, maxoffset=10))
 | `transpositioncostevaluator` | 可调用对象 `(c1, c2) -> float` | `"longertranspositionsaremorecostly"` |
 | `transpositionsevaluator` | 可调用对象 `(lcss, transpositions) -> float` | 无；仅支持可调用对象 |
 
-非零的 `maxdistance` 会让算法在运行距离达到该值时停止扫描。例如：
+正的 `maxdistance` 是提前退出提示：算法在不匹配处、且运行距离达到该值时停止扫描。它不是返回距离的硬性上限。相近或相同的字符串会扫描到末尾并返回正常距离；如果扫描结束前没有触发该检查（例如一个字符串是另一个的前缀），完整距离可能超过 `maxdistance`。负值会引发 `ValueError`。例如：
 
 ```python
 from strsimpy import SIFT4
 
+print(SIFT4().distance("abcdefghij", "abcdefghij", options={"maxdistance": 5}))
 print(SIFT4().distance("abcdef", "uvwxyz", options={"maxdistance": 2}))
 ```
 
 将输出：
 
 ```
+0
 2
 ```
 
-未知键、非整数 `maxdistance`、非字典的 `options` 值以及未知的预设名称都会引发 `ValueError`。
+未知键、负数或非整数 `maxdistance`、非字典的 `options` 值以及未知的预设名称都会引发 `ValueError`。
 
 ### 命名分词器
 

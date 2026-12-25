@@ -192,7 +192,7 @@ print(distance("abc", "adc"))
 | `NeedlemanWunsch`、`SmithWaterman`、`Gotoh` | 分数必须有限；空位参数必须有限且非负。 |
 | `MongeElkan(symmetric=False, inner="jaro_winkler")` | `inner` 必须为 `"jaro_winkler"` 或 `"normalized_levenshtein"`。 |
 | `NormalizedCompressionDistance(compressor="rle")` | 仅接受 `"rle"`。 |
-| `SIFT4Options(options=None)` | `options` 必须是字典；未知键、预设名称以及非整数 `maxdistance` 会抛出 `ValueError`。 |
+| `SIFT4Options(options=None)` | `options` 必须是字典；未知键、预设名称以及负数或非整数 `maxdistance` 会抛出 `ValueError`。 |
 | `Cosine(k)`、`Jaccard(k)` | `k` 必填；0.5.0 中没有默认值。其他 shingle 类默认为 `k=3`。 |
 
 ## 版本与支持

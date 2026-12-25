@@ -233,7 +233,7 @@ and match the historical pure-Python API:
 | `NeedlemanWunsch`, `SmithWaterman`, `Gotoh` | Scores must be finite; gap parameters must be finite and non-negative. |
 | `MongeElkan(symmetric=False, inner="jaro_winkler")` | `inner` must be `"jaro_winkler"` or `"normalized_levenshtein"`. |
 | `NormalizedCompressionDistance(compressor="rle")` | Only `"rle"` is accepted. |
-| `SIFT4Options(options=None)` | `options` must be a dictionary; unknown keys, preset names and a non-integer `maxdistance` raise `ValueError`. |
+| `SIFT4Options(options=None)` | `options` must be a dictionary; unknown keys, preset names, and a negative or non-integer `maxdistance` raise `ValueError`. |
 | `Cosine(k)`, `Jaccard(k)` | `k` is required; there is no default in 0.5.0. Other shingle classes default to `k=3`. |
 
 ## Version and support
