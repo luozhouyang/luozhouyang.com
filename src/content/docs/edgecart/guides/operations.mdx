@@ -1,0 +1,82 @@
+---
+title: 运维任务
+description: 迁移、索引重建、上传清理、插件与主题运维以及常见故障处理。
+sidebar:
+  order: 5
+---
+
+## 数据库与迁移
+
+```bash
+pnpm db:generate          # 根据 schema 生成 Drizzle 迁移
+pnpm db:migrate:local     # 应用到本地 D1
+pnpm db:migrate:remote    # 应用到远端 D1
+pnpm ba:generate          # 由 Better Auth CLI 重新生成认证 schema
+```
+
+- 修改 `packages/commerce-core/src/schemas` 后运行 `pnpm db:generate`；CI 会检查生成迁移与实际迁移是否漂移。
+- Better Auth schema 生成文件位于 `packages/commerce-core/src/schemas/betterauth.ts`。
+- 迁移在 `apps/edgecart/drizzle/migrations`。D1 不支持交互事务，迁移脚本与运行时写入都按 batch/幂等设计。
+- 部署新代码前先应用远端迁移。
+
+## 搜索索引
+
+- 正常写入/恢复商品、增删翻译会维护基础与本地化搜索文档。
+- 绕过应用层直接改库可能造成文档漂移；用管理员接口修复：
+
+```bash
+# 全量重建（基础 + 所有活跃商品的 locale 文档）
+curl -X POST https://your-app/api/admin/search/rebuild \
+  -H 'cookie: ...' -H 'x-store-id: str_...'
+
+# 只重建某个 locale
+curl -X POST https://your-app/api/admin/search/rebuild \
+  -H 'cookie: ...' -H 'x-store-id: str_...' \
+  -H 'content-type: application/json' -d '{"locale":"fr"}'
+```
+
+- 重建按批次执行，不是跨店原子事务；失败后重跑即可收敛（幂等）。
+- 成功后会写一条 `search` 资源的审计日志。
+
+## Outbox 与 Webhook
+
+- 手动排空：`POST /api/outbox-events/drain`（仅当配置了队列生产者时会真正入队，否则标记 processed）。
+- 查看事件：`GET /api/outbox-events`；查看审计：`GET /api/audit-logs`。
+- 查看 Webhook 投递与重试：`GET /api/webhook-deliveries`；轮换端点签名密钥：`POST /api/webhook-endpoints/:id/rotate-secret`。
+- 接收端必须按事件 `id` 幂等；投递至少一次，网络错误与 5xx 指数退避最多 5 次，410 会停用端点。
+- Outbox Worker 每分钟运行；可在本地 Explorer 触发 cron 来处理积压。
+
+## 上传与清理
+
+- 查看上传对象：后台 `/admin/settings/storage`。
+- 默认清理为 dry-run（只统计）；确认后设置 `UPLOAD_CLEANUP_DRY_RUN=false`，清理由 outbox cron 与后台“立即清理”执行。
+- 保留规则：仍被商品图片、商品/变体/库存条目缩略图或店铺 logo 引用的对象不删除；其余在上传 24 小时后进入清理候选。
+
+## 客户统计与分段
+
+- 客户消费统计可通过 `POST /api/customer-stats/rebuild` 重建（后台接口需会话与 `x-store-id`）；清理/退款后也建议重建以修正净消费。
+- 分段是实时计算，没有物化成员表；针对单店约 10 万客户、50 万订单的量级设计。
+
+## 插件运维
+
+- 在 `/admin/plugin-registry` 审核发布、创建/撤销发布者密钥、查看用量。
+- 升级/回滚是带同意的整版本切换；被 yank 的版本仍受读取栅栏保护。
+- 密钥轮换：设置 `PLUGIN_ENCRYPTION_KEY_PREVIOUS` 为旧密钥，更新 `PLUGIN_ENCRYPTION_KEY`，触发设置写入或目录读取重新加密，最后移除 previous。
+- 部署顺序与 Marketplace origin 限制见[部署到 Cloudflare](/edgecart/guides/deploy-to-cloudflare/)。
+
+## 主题运维
+
+- 主题 release 按 `themeId@version` 唯一；发新版本而不是覆盖旧 zip。
+- 上传后先安装、同意、预览，再激活；激活失败或 release 损坏时店面自动回退内置基线。
+- 关闭主题引擎：在主应用 Worker 设置 `THEME_ENGINE=off`，店面退回旧的 `StorefrontShell` SSR 渲染。
+
+## 常见故障定位
+
+| 现象 | 检查 |
+| --- | --- |
+| 店面商品为空 | 商品状态是否 `published`；是否绑定到发布密钥的销售渠道；发布密钥是否存在 |
+| 上传返回 `uploads_unavailable` | 部署是否绑定 `UPLOADS` R2 |
+| 结账被支付门禁拦截 | 是否同时配置 `STRIPE_SECRET_KEY` 与 `STRIPE_PUBLISHABLE_KEY` |
+| 插件 hook 失败导致购物车报错 | `cart:calculate` 与 `checkout:validate` 为 fail closed；查看安装调用记录与 kernel 日志 |
+| 邮件一直 pending | outbox Worker 是否配置邮件传输；队列与 cron 是否运行 |
+| 主题预览失败 | `THEME_PREVIEW_SECRET` 是否一致；令牌是否超过 15 分钟；安装是否属于当前店铺 |

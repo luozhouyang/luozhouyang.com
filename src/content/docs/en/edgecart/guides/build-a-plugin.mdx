@@ -1,0 +1,95 @@
+---
+title: Build a Plugin
+description: Start from an example plugin and validate, sign, publish, approve, and install it into a store.
+sidebar:
+  order: 2
+---
+
+The repository includes a minimal sandbox plugin, [`examples/plugins/loyalty`](https://github.com/luozhouyang/edgecart/tree/main/examples/plugins/loyalty), which proposes an order discount in `cart:calculate` according to a merchant-configured percentage. The full workflow is as follows.
+
+## 1. Understand the manifest and bundle
+
+- `manifest.json`: declares the id, version, capabilities, hooks, settings fields, admin blocks, and resource limits.
+- `backend.js`: exports a default object implementing `async fetch(request)`; the kernel sends a `HookInvocation`, and the plugin returns `{ ok: true, value }` or `{ ok: false, error }`.
+
+The Loyalty example declares the `discounts:propose`, `settings`, and `admin:ui` capabilities and the `cart:calculate` hook. The plugin only proposes a discount; amount validity, cumulative caps, and the final total are recalculated and validated by the host.
+
+## 2. Validate the manifest
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs validate \
+  examples/plugins/loyalty/manifest.json
+```
+
+The output includes `id`, `version`, and `trust_hash`. Any unknown field, invalid capability, or mismatch between a hook and a capability will fail validation.
+
+## 3. Prepare the local kernel and registry
+
+In local development, `pnpm dev` starts the plugin kernel as an auxiliary Worker of the main app, sharing the local D1/R2. Make sure `apps/edgecart/.dev.vars` sets:
+
+```dotenv
+TOKEN_SECRET=<openssl rand -hex 32>
+PLATFORM_ADMIN_EMAILS=you@example.com
+```
+
+Accounts whose email is in `PLATFORM_ADMIN_EMAILS` can access `/admin/plugin-registry` after signing in. To debug the kernel separately:
+
+```bash
+cp apps/edgecart-plugins/.dev.vars.example apps/edgecart-plugins/.dev.vars
+# fill in TOKEN_SECRET
+pnpm plugin:dev
+```
+
+When running the kernel on its own, use the local address it prints as the CLI's `--endpoint`.
+
+## 4. Create a publisher and key
+
+1. Go to `/admin/plugin-registry`, create a publisher, and copy the API key that is shown only once.
+2. Generate an Ed25519 signing key pair locally (the private key stays local, and the CLI writes the file with `0600` permissions):
+
+   ```bash
+   node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs keygen \
+     --out loyalty-key.json
+   ```
+
+3. Fill `publicKey` into the publisher's public key configuration (see the registry page), and save the API key and private key.
+
+## 5. Publish and approve
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs publish \
+  examples/plugins/loyalty/manifest.json \
+  examples/plugins/loyalty/backend.js \
+  --endpoint http://localhost:8787 \
+  --api-key ec_sk_... \
+  --private-key "$(jq -r .private_key loyalty-key.json)"
+```
+
+- The bundle limit is 10 MiB; the CLI signs `id@version`, the trust hash, and the bundle SHA-256 with Ed25519, then sends it to `/v1/releases`.
+- After publishing, the release enters a pending-review state; approve (or reject) the release in `/admin/plugin-registry`.
+- When the kernel accepts a release, it verifies the R2 object size and SHA-256.
+
+<Aside type="note" title="The port is just an example">
+  `--endpoint` must be HTTPS unless the target is localhost / 127.0.0.1. When using `pnpm dev`, use the actual reachable kernel address; use `pnpm plugin:dev` only when you need isolated debugging.
+</Aside>
+
+## 6. Install and verify
+
+1. Go to `/admin/plugins`, select the approved release, review the capabilities, and consent to installation.
+2. Set `percent` and enable the installation.
+3. Add a product to the cart on the storefront and confirm the cart discount appears; the invocation log in the admin installation details should show a successful `cart:calculate`.
+4. To test frontend assets such as iframes and static scripts, start `pnpm plugin-assets:dev` and set `PLUGIN_ASSETS_ORIGIN` in `.dev.vars` to point at it.
+
+## 7. Upgrade and roll back
+
+- After publishing and approving a new version, upgrade the installation with consent; rollback is likewise a full version switch.
+- Yanked or revoked versions are blocked by the history fence.
+- Plugin `secret` settings are stored encrypted and are write-only; inject them into outbound request headers via `secret_headers`, and never let secrets enter plugin code.
+
+## Limitations
+
+- Synchronous hooks call at most 3 plugins per invocation; asynchronous actions are at-least-once and must be idempotent on `event_id`.
+- `httpFetch` rejects internal and metadata addresses based on the URL literal; the manifest's `allowedHosts` must explicitly list trusted hosts.
+- Metadata read/write, arbitrary merchant JavaScript, and hard monthly invocation quotas are currently not supported.
+
+For more fields, see the [Plugin Manifest reference](/en/edgecart/reference/plugin-manifest/) and [Known Limitations](/en/edgecart/reference/known-limitations/).

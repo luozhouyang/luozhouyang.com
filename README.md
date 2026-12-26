@@ -78,6 +78,7 @@ Docs are built with Cloudflare Nimbus and live in this repository:
 - `src/content/docs/anyapi-go/` — `anyapi-go` docs, served at `/anyapi-go/`
 - `src/content/docs/amazon-sp-go/` — `amazon-sp-go` docs, served at
   `/amazon-sp-go/`
+- `src/content/docs/edgecart/` — `edgecart` docs, served at `/edgecart/`
 - `src/content/docs/fastcart/` — `fastcart` docs, served at `/fastcart/`
 - `src/content/docs/fleet/` — `fleet` docs, served at `/fleet/`
 - `src/content/docs/larkline/` — `larkline` docs, served at `/larkline/`

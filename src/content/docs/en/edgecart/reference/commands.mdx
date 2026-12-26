@@ -1,0 +1,104 @@
+---
+title: Commands
+description: Root scripts, app scripts, Worker scripts, and extension CLI usage for the EdgeCart repository.
+sidebar:
+  order: 0
+---
+
+The following commands are run from the repository root by default.
+
+## Root scripts
+
+| Command | Actual behavior |
+| --- | --- |
+| `pnpm bootstrap` | `bash scripts/setup-local.sh`: install dependencies, create D1 if needed, apply local migrations |
+| `pnpm dev` | `pnpm --filter edgecart dev` → `cf dev --port 3000` (with the auxiliary kernel Worker) |
+| `pnpm build` | Build the main app and run `check-storefront-bundle.mjs` |
+| `pnpm preview` | Preview the main app build |
+| `pnpm deploy` | Build the main app and run `cf deploy --prebuilt` |
+| `pnpm typecheck` | `tsc --noEmit` for all packages, Workers, apps, and tests |
+| `pnpm test` | Unit tests (`vitest.unit.config.mts`) |
+| `pnpm test:cli` | `node --test` for the plugin CLI and theme CLI |
+| `pnpm test:integration` | Integration tests (`vitest.workers.config.mts`) |
+| `pnpm test:boundaries` | `scripts/check-package-boundaries.mjs` |
+| `pnpm test:storefront-ssr` | `scripts/check-storefront-ssr.mjs` |
+| `pnpm test:ssr-routes` | Run both SSR route test suites (theme on/off) after building |
+| `pnpm test:browser` | Run storefront and admin Chrome E2E after building |
+| `pnpm test:browser:storefront` / `:admin` | Run only one set of browser tests |
+| `pnpm test:all` | Run the above tests plus boundary/SSR/browser gates in sequence |
+| `pnpm ba:generate` | Generate the `betterauth.ts` schema with the Better Auth CLI |
+| `pnpm db:generate` | Generate Drizzle migrations |
+| `pnpm db:migrate:local` / `db:migrate:remote` | Apply local / remote D1 migrations |
+| `pnpm stripe:listen` | Forward Stripe payment/refund events to the local webhook via Stripe CLI |
+| `pnpm theme:validate` / `theme:pack` | Invoke the theme CLI (arguments must be appended after the command) |
+| `pnpm plugin:dev` / `plugin:dry-run` | Run / dry-run the plugin kernel |
+| `pnpm plugin-assets:dev` / `plugin-assets:dry-run` | Run / dry-run the plugin assets Worker |
+| `pnpm typecheck:tests` | Generate types for the app and kernel first, then type-check tests |
+
+## Main app scripts
+
+Invoked with `pnpm --filter edgecart <script>`:
+
+| Script | Purpose |
+| --- | --- |
+| `dev` | `cf dev --port 3000` |
+| `build` | `cf build` + client bundle check |
+| `preview` | `vite preview` |
+| `deploy` | Build, then `cf deploy --prebuilt` |
+| `typecheck` | Generate Workers types and run `tsc --noEmit` |
+| `cf-typegen` | Generate binding types |
+| `ba:generate` | Generate the Better Auth schema |
+| `db:generate` | Generate Drizzle migrations |
+| `db:migrate:local` / `db:migrate:remote` | Apply migrations via `scripts/cf-d1.mjs` |
+| `outbox:dev` / `outbox:deploy` / `outbox:typegen` | Operate the outbox Worker |
+
+## Worker scripts
+
+| Package | Example commands |
+| --- | --- |
+| `@edgecart/outbox` | `pnpm --filter @edgecart/outbox <script>`: `dev`, `build`, `deploy`, `dry-run`, `typecheck` |
+| `@edgecart/plugin-kernel` | `pnpm --filter @edgecart/plugin-kernel <script>`: `dev`, `build`, `deploy`, `dry-run`, `typecheck` |
+| `@edgecart/plugin-assets` | `pnpm --filter @edgecart/plugin-assets <script>`: `dev`, `build`, `deploy`, `dry-run`, `typecheck` |
+
+## Plugin CLI
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs <command>
+```
+
+| Command | Description |
+| --- | --- |
+| `keygen [--out key.json]` | Generate an Ed25519 key pair (public key SPKI base64, private key PKCS8 base64); files are written with `0600` permissions |
+| `validate <manifest.json>` | Parse the manifest and print id, version, and trust hash |
+| `publish <manifest.json> <bundle.js> --endpoint <url> --api-key <key> --private-key <base64>` | Sign and POST to `<endpoint>/v1/releases`; endpoint must be HTTPS (localhost excepted), bundle limit 10 MiB |
+
+## Theme CLI
+
+```bash
+node --experimental-strip-types packages/theme-cli/bin/edgecart-theme.mjs <command>
+```
+
+| Command | Description |
+| --- | --- |
+| `validate <path> [--registry registry.json]` | Validate the package structure, manifest, templates, and CSS for a directory or zip; can check against the host's section/slot registry |
+| `pack <dir> -o <out.zip>` | Pack the directory and re-read the validation path for safety |
+
+Root script shortcuts:
+
+```bash
+pnpm theme:validate examples/themes/starter
+pnpm theme:pack examples/themes/starter -o /tmp/theme.zip
+```
+
+## Common cf operations
+
+```bash
+# View/generate binding types
+pnpm --filter edgecart cf-typegen
+
+# Local D1 query example (database id comes from cloudflare.config.ts)
+pnpm --filter edgecart exec cf d1 raw <database-id> --local --sql "SELECT 1;"
+
+# Main app dry-run deploy
+pnpm --filter edgecart exec cf deploy --prebuilt --dry-run
+```

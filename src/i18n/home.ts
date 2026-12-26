@@ -284,6 +284,10 @@ export const projectCopy: Record<
       tagline: 'Etsy Open API v3 的 Go SDK。',
       summary: '面向 Etsy Open API v3 的 Go SDK，提供类型化客户端、OAuth 2.0 PKCE 辅助与自动 token 刷新。',
     },
+    edgecart: {
+      tagline: '在 Cloudflare 边缘运行的电商后台与店面。',
+      summary: '基于单个 Cloudflare Worker 的电商平台，集成管理后台、服务端渲染店面、插件沙箱与声明式主题。',
+    },
     fastcart: {
       tagline: '独立商家也配得上一套轻量的店。',
       summary: 'Rust + React 的自托管多店电商平台，目标是轻量、可掌控，把数据和店面的控制权还给商家。',
@@ -325,6 +329,10 @@ export const projectCopy: Record<
     'etsy-go': {
       tagline: 'Go SDK for the Etsy Open API v3.',
       summary: 'Typed clients, OAuth 2.0 PKCE helpers, and automatic token refresh for the Etsy Open API v3.',
+    },
+    edgecart: {
+      tagline: 'Commerce admin and storefront on Cloudflare edge.',
+      summary: 'A single-Worker commerce platform with an admin dashboard, server-rendered storefront, sandboxed plugins, and declarative themes.',
     },
     fastcart: {
       tagline: 'Independent shops deserve a light storefront.',

@@ -1,0 +1,138 @@
+---
+title: 插件 Manifest
+description: 插件 manifest 的字段、能力、hook、执行限制、错误码与校验约束。
+sidebar:
+  order: 4
+---
+
+Manifest 由 `@edgecart/plugin-sdk` 的 `parsePluginManifest` 解析并做严格校验；未知字段会直接失败。校验后的契约（capabilities、allowedHosts、storage、hooks、routes、admin、storefront、limits）共同决定 trust hash。
+
+## 最小示例
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "acme.loyalty",
+  "name": "Loyalty Discount",
+  "version": "1.0.0",
+  "description": "Applies a merchant-configured order discount.",
+  "license": "MIT",
+  "runtime": "sandboxed",
+  "capabilities": ["discounts:propose", "settings", "admin:ui"],
+  "hooks": ["cart:calculate"],
+  "allowedHosts": [],
+  "storage": {},
+  "limits": { "cpuMs": 20, "wallMs": 500 },
+  "admin": {
+    "settings": [
+      {
+        "name": "percent",
+        "label": "Discount percent",
+        "type": "number",
+        "required": true,
+        "min": 1,
+        "max": 50,
+        "default": 5
+      }
+    ],
+    "blocks": [{ "type": "callout", "tone": "info", "text": "…" }]
+  }
+}
+```
+
+## 顶层字段
+
+| 字段 | 约束 |
+| --- | --- |
+| `schemaVersion` | 必须为 `1` |
+| `id` | `publisher.slug` 形式（`^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$`） |
+| `name` | 非空字符串 |
+| `version` | SemVer |
+| `description` / `license` | 可选字符串 |
+| `publisher` | `{ id, name, url?, security? }` |
+| `engines.edgecart` | 可选 SemVer 范围 |
+| `runtime` | 当前为 `sandboxed`（类型中另保留 `native`） |
+| `capabilities` | 能力白名单数组 |
+| `hooks` | 订阅的 hook 名数组 |
+| `allowedHosts` | egress 允许的主机名（支持 `*.example.com` 通配形式）；未声明时无外部请求 |
+| `storage` | 集合名 → `{ indexes?: string[][], uniqueIndexes?: string[][] }`；集合名匹配 `^[a-z][a-z0-9_]*$` |
+| `routes` | 路径 → `{ permission?, public? }` |
+| `limits` | `{ cpuMs?, subRequests?, wallMs? }` |
+| `admin` | `{ pages?, settings?, blocks?, orderPanel? }` |
+| `storefront` | `{ slots?: { [slot]: Block[] } }` |
+| `assets` | `{ entry?, basePath? }` |
+
+校验上限：manifest ≤ 64 KiB、JSON 嵌套 ≤ 20 层、值节点 ≤ 5,000、能力 ≤ 50、hook ≤ 50、`allowedHosts` ≤ 50。
+
+## 能力
+
+```
+catalog:read        catalog:write       cart:read          cart:write
+checkout:read       checkout:validate   orders:read        orders:write
+customers:read      customers:pii       discounts:propose  shipping:rates:propose
+payments:read       payments:charge     inventory:read     inventory:write
+email:send          network:request     network:request:unrestricted
+storage             settings            admin:ui           storefront:ui
+hooks.policy:register  webhooks:receive  jobs:schedule
+```
+
+- `discounts:propose` 只允许提出调整，最终金额由宿主校验。
+- `customers:pii` 控制地址等 PII 是否进入插件可见视图。
+- `network:request:unrestricted` 放宽 `allowedHosts` 限制，但仍按 URL 字面量拒绝内网/元数据地址。
+- 订阅 hook 需要对应的能力（见下表；lifecycle hook 不需要数据能力）。
+
+## Hook
+
+| Hook | 类型 | 失败语义 | 预算 | 所需能力 |
+| --- | --- | --- | --- | --- |
+| `product:beforeRender` | filter | open | 20ms | `catalog:read` |
+| `cart:beforeAddLine` | filter | open | 20ms | `cart:write` |
+| `cart:beforeUpdateLine` | filter | open | 20ms | `cart:write` |
+| `cart:calculate` | filter | closed | 50ms | `discounts:propose` |
+| `discount:validate` | policy | closed | 20ms | `discounts:propose` |
+| `shipping:rates` | provider | open | 100ms | `shipping:rates:propose` |
+| `checkout:validate` | policy | closed | 50ms | `checkout:validate` |
+| `checkout:beforeComplete` | policy | closed | 50ms | `checkout:validate` |
+| `order:beforeCreate` | filter | closed | 50ms | `orders:write` |
+| `order:created` | action | retry | — | `orders:read` |
+| `order:paid` | action | retry | — | `orders:read` |
+| `order:fulfilled` | action | retry | — | `orders:read` |
+| `order:cancelled` | action | retry | — | `orders:read` |
+| `refund:created` | action | retry | — | `payments:read` |
+| `storefront:slot` | ui | omit | — | `storefront:ui` |
+| `storefront:action` | filter | closed | 50ms | `storefront:ui` |
+| `admin:interaction` | admin | open | 500ms | `admin:ui` |
+| `admin:order-panel` | ui | omit | — | `admin:ui` |
+| `plugin:install/activate/deactivate/uninstall/upgrade` | lifecycle | closed | — | 无 |
+
+补充：
+
+- `open`：插件失败时忽略该结果继续主流程；`closed`：失败使当前操作失败；`omit`：不渲染对应块；`retry`：由 outbox 异步重试。
+- 每个同步 hook 最多 3 个启用插件参与（`MAX_SYNC_PLUGINS_PER_HOOK`），按安装顺序执行。
+- 异步 action 至少一次；插件必须按事件 `id` 去重。
+- `limits` 合法范围：`cpuMs` 1–100、`subRequests` 0–50、`wallMs` 1–5000；hook 的实际 wall 预算取声明值与 hook 预算的较小值。
+
+## Storefront 与 Admin UI
+
+- Storefront 槽位限定为：`product.detail.below`、`product.detail.sidebar`、`cart.footer`、`cart.empty`、`checkout.beforeSubmit`、`storefront.footer`、`storefront.chat`、`theme.home.after`。
+- 后台页面在 `admin.pages` 声明 `{ path, label, icon? }`；宿主通过 Block Kit 渲染，交互通过 `admin:interaction` 由插件在沙箱内响应。
+- iframe 目标必须显式声明在 `allowedHosts` 或具备不受限网络能力；资源由插件资源 Worker 在独立 origin 提供。
+
+## 执行错误码
+
+```
+HOOK_NOT_IMPLEMENTED  PLUGIN_ERROR        INVALID_RESPONSE     CAPABILITY_DENIED
+TOKEN_EXPIRED         TOKEN_INVALID       INSTALL_INACTIVE     PLUGIN_MISMATCH
+RATE_LIMITED
+```
+
+请求/响应硬限制（bridge）：请求体 64 KiB、响应体 256 KiB、响应头 50 个/合计 8 KiB；hook 调用载荷上限 512 KiB；一次 `cart:calculate` 最多 100 条调整，`code` ≤ 100 字符，`message` ≤ 500 字符。
+
+## 校验与发布
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs validate \
+  examples/plugins/loyalty/manifest.json
+```
+
+`validate` 会打印 `id`、`version`、`trust_hash`。修改 manifest、能力或 `limits` 都会改变 trust hash，需要商家重新同意。

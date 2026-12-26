@@ -1,0 +1,63 @@
+---
+title: Commerce 模块
+description: EdgeCart 的领域包划分、职责边界与依赖规则。
+sidebar:
+  order: 1
+---
+
+`packages/commerce-*` 把电商能力拆成九个私有 workspace 包。`@edgecart/commerce` 是兼容 facade，只重新导出它们；新代码应直接从最窄的领域包导入。
+
+## 职责
+
+| 包 | 负责 |
+| --- | --- |
+| `@edgecart/commerce-core` | Drizzle schema、行类型、通用 DTO 映射、数据库创建、错误类型、支付提供方契约、通用工具 |
+| `@edgecart/commerce-sales` | 店铺、货币、区域、销售渠道、API key、客户、客户组、客户分段、税费、促销与活动 |
+| `@edgecart/commerce-catalog` | 商品、变体、分类、集合、价格表与价格、库存、翻译、全文检索文档、元字段定义与值 |
+| `@edgecart/commerce-observability` | 审计日志、outbox、外部 Webhook、邮件投递与清理助手 |
+| `@edgecart/commerce-cart` | 购物车生命周期、行项目、金额计算、促销应用、礼品卡抵扣、结账完成 |
+| `@edgecart/commerce-storefront` | 店面配置解析（店铺、发布密钥、区域、语言）与面向店面的商品/分类/集合读取 |
+| `@edgecart/commerce-orders` | 草稿订单、订单、订单编辑、履约、取消、归档、手动支付记录 |
+| `@edgecart/commerce-payments` | 支付集合、支付会话、授权/capture/退款、Webhook 处理与对账 |
+| `@edgecart/commerce-order-changes` | 退货、索赔、换货及其确认、接收、退款、取消 |
+
+与店面相关的读取在 `commerce-storefront` 中保持只读并强制 `status = published` 与销售渠道可见性。
+
+## 依赖方向
+
+```text
+@edgecart/contract
+        │
+        ▼
+@edgecart/commerce-core
+   ├─ commerce-sales
+   ├─ commerce-catalog
+   ├─ commerce-observability
+   ├─ commerce-cart          → catalog, sales
+   ├─ commerce-storefront    → catalog, sales
+   ├─ commerce-orders        → cart, observability
+   ├─ commerce-payments      → cart, orders, observability
+   └─ commerce-order-changes → catalog, sales, observability, payments
+```
+
+规则由 `scripts/check-commerce-boundaries.mjs` 在 CI 中强制：
+
+- 每个包的 `@edgecart/*` 依赖必须恰好是白名单中的集合。
+- 包之间只能通过包入口导入，禁止 `../other-package/src/...` 深路径。
+- 相对导入不能跨出当前包。
+- 第三方依赖必须在包自己的 `package.json` 中声明。
+- 包内不允许循环依赖。
+- facade 只能包含 re-export shim，其导出面由 `packages/commerce/scripts/check-exports.mjs` 快照检查。
+
+## 契约与校验
+
+- `@edgecart/contract` 定义 API 面向的 DTO、请求体、状态联合类型与运行时枚举数组（如 `PRODUCT_STATUSES`、`ORDER_STATUSES`）。它不依赖任何包；领域包不得重新导出这些类型。
+- `@edgecart/api-schemas` 用 Zod 校验 HTTP 请求体，并在服务端路由中通过 `readJsonWithSchema` 使用。
+- 客户端包 `@edgecart/admin-api` 与 `@edgecart/storefront-api` 基于契约实现请求封装，应用内的 `src/lib/admin/api.ts`、`src/lib/storefront/api.ts` 只是兼容 re-export。
+
+## 修改领域包时
+
+1. 先确认改动属于哪个包；不要为了省事把代码塞进 `commerce` facade 或跨包深导入。
+2. 依赖方向需要新增边时，必须同步修改白名单脚本并说明原因；否则 CI 失败。
+3. 需要跨模块原子写入时，把相关语句放进同一个 D1 `batch`；不要在循环里逐条提交。
+4. 跑 `pnpm test:boundaries`、`pnpm typecheck` 与相关测试。

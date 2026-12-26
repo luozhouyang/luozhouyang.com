@@ -1,0 +1,59 @@
+---
+title: Catalog and pricing
+description: The model for products, variants, categories and collections, prices, inventory, translations, and storefront search.
+sidebar:
+  order: 3
+---
+
+The catalog is owned by `@edgecart/commerce-catalog`; price calculation is tied to regions/currencies, inventory, and customer groups. The storefront only reads products with `published` status.
+
+## Core objects
+
+| Object | Description |
+| --- | --- |
+| Product | Title, handle, description, status (`draft` / `proposed` / `published` / `rejected`), thumbnail, media, tags, metafields, discountable flag, gift card flag |
+| Variant | A sellable unit of a product: title, SKU, barcode, weight and dimensions, whether inventory is managed, whether backorders are allowed, associated option values |
+| Option / Option value | Product options (such as Size) and values (such as M), used to combine variants |
+| Category / Collection | Category tree and collections; categories can nest under a parent category and have active and internal flags |
+| Price list / Price | Pricing by currency, region, customer group, and other conditions; variant prices are resolved from here |
+| Inventory item / Stock location | Inventory items and stock locations; variants link to inventory items through an association table, with stock levels and reservations per location |
+| Metafield definition / value | Custom fields attached to products, variants, categories, collections, orders, stores, and customers |
+| Translation | Per-locale overrides for translatable product fields; also updates localized search documents |
+
+## Price resolution
+
+- All amounts are integer minor currency units; zero-decimal currencies (such as JPY) and three-decimal currencies (such as KWD) are handled in their respective minor units.
+- `resolveStorefrontContext` builds the pricing context from an explicit `regionId`, otherwise `currencyCode`, otherwise the store's default currency.
+- Storefront product responses return `variants[].calculatedPrice`, affected by region/currency, quantity (tiered pricing), and customer group rules for signed-in customers.
+- Customer or customer-group-specific prices participate only when the request carries a signed-in customer session; guest reads fail closed for those rules.
+- Cart line prices are snapshotted when a line is added or updated, or when the customer or region changes; later catalog price changes do not retroactively modify existing lines.
+
+## Inventory and fulfillment
+
+- Variants can set `manageInventory` and `allowBackorder`.
+- Inventory is recorded by inventory item, stock location, and inventory component; completing a cart creates reservations, and fulfillment consumes reservations and reduces `stocked_quantity`.
+- Creating a fulfillment requires enough reserved components, unless the variant does not manage inventory or allows backorders; cancelling an unshipped fulfillment restores inventory and reservations.
+- The admin inventory page manages stock locations, inventory items, and stock levels; the product editor links inventory items to variants.
+
+## Search and translation
+
+- Product search uses D1 FTS5: queries are normalized into safe FTS terms, and porter stemming is used (`boot` matches `boots`), with prefix matching on the last term.
+- The base search document (`locale = ''`) is maintained by product triggers; localized search documents are stored per `(store_id, product_id, locale)` in `product_search_doc`, `product_search_doc_content`, and the FTS5 table `product_search_localized` that supports content search.
+- Storefront search with the `x-medusa-locale` or `locale` parameter queries the localized index first, ordered by bm25 and the requested sort; only when there are no visible matches does it fall back to the base index. Display fields still apply translation overrides after matching.
+- Adding or deleting translations rebuilds the search documents for the affected product and locale in the same D1 batch; product updates and restores also refresh localized documents.
+- Index drift can be repaired by an admin calling `POST /api/admin/search/rebuild` (a single `locale` can be rebuilt); rebuilding is paged and not cross-store atomic, but it is idempotent and can be run repeatedly.
+
+## Metafields
+
+- Definitions are grouped by owner type and support type validation, options, ranges, regex, and other constraints.
+- A single value is capped at 16 KiB, active values per owner at 64 KiB, and an upsert at 200 values.
+- Metaobjects and metafield translations are not implemented yet, and plugins cannot read or write metafields.
+
+## Admin entry points
+
+- `/admin/products`, `/admin/products/<id>`: products, variants, prices, images, metafields.
+- `/admin/categories`: categories and collections.
+- `/admin/inventory`: stock locations and inventory items.
+- `/admin/settings/custom-data`: metafield definitions.
+
+For more detailed field constraints and boundaries, see [Known limitations](/en/edgecart/reference/known-limitations/).

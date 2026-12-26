@@ -1,0 +1,59 @@
+---
+title: EdgeCart
+description: 基于 Cloudflare 的单 Worker 电商后台与店铺前台，支持插件、主题与商家规则扩展。
+sidebar:
+  label: 简介
+  order: 0
+---
+
+**EdgeCart** 是一个运行在 Cloudflare 上的电商平台：同一个 Worker 同时提供店铺前台、管理后台和 Commerce API。它使用 TanStack Start 做服务端渲染，Hono 承载 `/api/*`，Better Auth 处理账号会话，D1 + Drizzle 存储业务数据，R2 存上传文件与主题包，Stripe 负责支付。
+
+项目同时包含插件平台与声明式主题系统：插件在独立 Worker 的沙箱中运行，通过声明式 Block Kit 扩展后台与店面；主题由 JSON 模板和 CSS 组成，由宿主渲染器解释执行。商家还可以用确定性规则 DSL 配置折扣与结账拦截。
+
+<Aside type="tip" title="初次使用？">
+  从[安装](/edgecart/getting-started/installation/)开始，在本地启动完整栈，再按[创建第一家店](/edgecart/getting-started/first-store/)跑通商品与店面。
+</Aside>
+
+## 你能做什么
+
+- **在同一处运营店铺。** 管理商品、分类、库存、客户、促销、税费、运费、订单、履约、退换与礼品卡。
+- **开箱即用的店面。** 服务端渲染商品、分类、集合、购物车、Stripe 结账、客户账户与访客订单页。
+- **单店默认，多店就绪。** 数据模型按 `store_id` 隔离，Admin API 通过 `x-store-id` 选择店铺；默认部署里第一个进入后台的用户自动成为店主。
+- **安全扩展。** 插件在独立 Worker 中通过 Dynamic Workers 加载，能力按 manifest 授权；主题包只允许声明式模板与 CSS。
+- **面向 Cloudflare 的部署。** 主应用、outbox Worker、插件 kernel、插件静态资源 Worker 各自有明确的绑定与部署顺序。
+
+## 平台组成
+
+| 部分 | 位置 | 作用 |
+| --- | --- | --- |
+| 主应用 | `apps/edgecart` | 店铺前台 `/`、后台 `/admin`、API `/api/*` |
+| Outbox Worker | `apps/edgecart/workers/outbox` | 每分钟排空出站事件、发送 webhook 与订单邮件、清理孤儿上传 |
+| 插件 kernel | `apps/edgecart-plugins` | 插件发布/安装控制面与 Dynamic Workers 沙箱宿主 |
+| 插件资源 Worker | `apps/edgecart-plugin-assets` | 从 R2 提供插件 iframe 所需的静态资源 |
+| 领域包 | `packages/commerce-*` | 商品、购物车、订单、支付、促销、客户、可观测性等模块 |
+| 契约与客户端 | `packages/contract`、`packages/admin-api`、`packages/storefront-api` | 共享 DTO、Admin API 客户端、Storefront API 客户端 |
+| 扩展运行时 | `packages/plugin-*`、`packages/theme-*`、`packages/merchant-rules` | 插件、主题与商家规则 |
+
+## 探索文档
+
+<CardGrid>
+  <Card title="安装" icon="ph:download-simple" href="/edgecart/getting-started/installation/">
+    准备 Node、pnpm、D1 与本地环境变量，启动主应用和辅助 Worker。
+  </Card>
+  <Card title="核心概念" icon="ph:cube" href="/edgecart/concepts/">
+    理解单 Worker 架构、领域模块、多店模型、插件与主题。
+  </Card>
+  <Card title="操作指南" icon="ph:compass" href="/edgecart/guides/">
+    配置 Stripe、邮件、插件、主题，并部署到 Cloudflare。
+  </Card>
+  <Card title="开发者手册" icon="ph:code" href="/edgecart/development/">
+    本地调试、测试分层、D1 迁移、包边界与 CI。
+  </Card>
+  <Card title="参考" icon="ph:book-open-text" href="/edgecart/reference/">
+    命令、环境变量、API 分组、manifest 与当前限制。
+  </Card>
+</CardGrid>
+
+## 当前状态
+
+EdgeCart 仍处于早期阶段（`0.1.0`）。不少能力有明确边界，例如 Stripe 每个 PaymentIntent 只支持一次 capture、插件注册表由运营者自行托管、主题 v1 仅支持声明式运行时。动手前请先看[已知限制](/edgecart/reference/known-limitations/)。

@@ -1,0 +1,48 @@
+---
+title: Core concepts
+description: EdgeCart's runtime topology, domain modules, multi-store model, and extension mechanisms.
+sidebar:
+  order: 2
+  group:
+    label: Core concepts
+---
+
+This set of pages explains why EdgeCart is split the way it is and how the parts work together. After reading them, the specific guides and source code will be much easier to follow.
+
+## From the whole to the parts
+
+<CardGrid>
+  <Card title="System architecture" icon="ph:graph" href="/en/edgecart/concepts/architecture/">
+    How SSR, API, D1, R2, and Queue fit on one main Worker, and how the plugin kernel, assets Worker, and outbox Worker divide responsibilities.
+  </Card>
+  <Card title="Commerce modules" icon="ph:stack" href="/en/edgecart/concepts/commerce-modules/">
+    Responsibilities of the nine domain packages, dependency direction, and the compatibility facade.
+  </Card>
+  <Card title="Multi-store model" icon="ph:buildings" href="/en/edgecart/concepts/multi-store-model/">
+    store_id isolation, member roles, Admin authorization, and Storefront publishable keys.
+  </Card>
+  <Card title="Catalog and pricing" icon="ph:tag" href="/en/edgecart/concepts/catalog-and-pricing/">
+    Products and variants, categories and collections, price lists, regional currencies, inventory, translations, and full-text search.
+  </Card>
+  <Card title="Carts and orders" icon="ph:shopping-cart" href="/en/edgecart/concepts/carts-and-orders/">
+    Cart lifecycle, checkout, orders, fulfillment, returns/claims/exchanges, draft orders, and order edits.
+  </Card>
+  <Card title="Payments" icon="ph:credit-card" href="/en/edgecart/concepts/payments/">
+    Payment collections and sessions, authorization/capture/refunds, Stripe and manual providers, webhooks, and reconciliation.
+  </Card>
+  <Card title="Plugin platform" icon="ph:puzzle-piece" href="/en/edgecart/concepts/plugins/">
+    Manifests, capabilities, the sandboxed runtime, hooks, admin UI, the registry, and Marketplace.
+  </Card>
+  <Card title="Theme system" icon="ph:palette" href="/en/edgecart/concepts/themes/">
+    Declarative templates, sections, slots, settings, preview, and activation.
+  </Card>
+  <Card title="Observability and async delivery" icon="ph:activity" href="/en/edgecart/concepts/observability/">
+    Request logs, audit logs, the transactional outbox, external webhooks, and email delivery.
+  </Card>
+</CardGrid>
+
+## Three design constraints that always hold
+
+- **Money is always integer minor currency units.** Amounts in the database, API, and contracts are integers (`2050` means `$20.50`); calculations happen on the server, and client-submitted totals are never trusted.
+- **Business state and outbox events are written in the same D1 batch.** HTTP requests do not wait for email, webhooks, or asynchronous plugin actions; events are delivered after commit by the outbox flow.
+- **The storefront reads only through a publishable key.** The Storefront API does not accept admin sessions; the Admin API requires a session and `x-store-id`; the two kinds of credentials are not interchangeable.

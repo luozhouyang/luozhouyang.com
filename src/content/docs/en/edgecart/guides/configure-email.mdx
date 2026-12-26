@@ -1,0 +1,73 @@
+---
+title: Configure Email
+description: Choose SMTP or Cloudflare Email Sending, and configure the sender address, order confirmation emails, and the outbox Worker.
+sidebar:
+  order: 1
+---
+
+EdgeCart has two kinds of email: Better Auth verification and password reset emails are sent by the main app; order confirmation emails are sent by the outbox Worker on `order.created` events. Both share the same transport selection logic, but **secrets are not shared**: the outbox Worker must be configured separately.
+
+## Transport precedence
+
+1. **SMTP**: when `SMTP_HOST`, `SMTP_USER`, and `SMTP_PASS` are all non-empty, nodemailer is used; the port comes from `SMTP_PORT` (default 465), and TLS is enabled when `SMTP_SECURE=true`.
+2. **Cloudflare Email Sending**: otherwise, if an `EMAIL` binding exists and a sender address can be determined, email is sent via `send_email`.
+3. **Neither configured**: authentication emails log a warning and are skipped; order emails remain in the `email_delivery` table awaiting later configuration.
+
+The sender address comes from `EMAIL_FROM`, falling back to `SMTP_USER`. For local auth URLs, if both are empty it falls back to `noreply@example.com`; deployed environments must configure a real sender address.
+
+## Local development
+
+No email configuration is required by default:
+
+- `cf dev` simulates the `EMAIL` binding and does not actually deliver mail.
+- Better Auth emails also print `[local email] Verify email: <url>` / `[local email] Reset password: <url>` to the terminal, so you can complete the flow directly from the links.
+- Locally simulated emails can be viewed in the Cloudflare local tools at `/cdn-cgi/local/explorer`.
+
+If you want to test real SMTP locally, put `SMTP_*` in `apps/edgecart/.dev.vars`.
+
+## Production configuration
+
+### Option A: Cloudflare Email Sending
+
+1. Complete onboarding for the sender domain (the command documented in the README):
+
+   ```bash
+   pnpm --filter edgecart exec cf email-sending subdomains create --name yourdomain.com
+   ```
+
+2. The `EMAIL` binding is already declared in the Worker configuration (both the main app and the outbox Worker).
+3. Set `EMAIL_FROM=orders@yourdomain.com` (on both the main app and the outbox Worker).
+4. You can also set `STOREFRONT_URL` as the origin for order links in emails; if unset, the store's `domain` is used, and if neither exists, emails contain no links.
+
+### Option B: SMTP
+
+Set the following on both the main app Worker and the outbox Worker:
+
+```text
+SMTP_HOST
+SMTP_PORT
+SMTP_USER
+SMTP_PASS
+SMTP_SECURE
+EMAIL_FROM
+```
+
+SMTP configuration takes precedence over Email Sending. Secrets are updated separately per Worker, for example as shown in the README:
+
+```bash
+pnpm --filter edgecart exec cf workers secrets update SMTP_PASS --worker <worker-name>
+```
+
+See `cloudflare.config.ts` for the exact Worker names: `edgecart`, `edgecart-outbox`.
+
+## Order confirmation emails
+
+- When `order.created` is drained, an `email_delivery` is created for the order (unique per order and template), and the outbox Worker then sends it in the same tick.
+- Orders without an email, with `no_notification`, or deleted are marked `skipped`; failures retry with exponential backoff and are marked `failed` after 5 attempts; sent/failed/skipped records are cleaned up after 30 days.
+- Emails contain order lines, totals, the shipping address, and an `/order/:id` link; the guest token is placed in the URL fragment and is not sent to the server.
+
+## Verification
+
+- Register an account to trigger a verification email: check the terminal link locally, or the inbox with SMTP.
+- Drain order events via `POST /api/outbox-events/drain`, or run the outbox Worker's cron; then check email delivery status or look for `email.deliver.*` in the logs.
+- If `email.deliver.skipped` appears in the outbox logs, the outbox Worker has no transport configured.

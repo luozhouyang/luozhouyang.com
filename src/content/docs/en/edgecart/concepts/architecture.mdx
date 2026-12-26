@@ -1,0 +1,91 @@
+---
+title: System architecture
+description: EdgeCart's single-Worker main app, auxiliary Workers, storage bindings, and request flow.
+sidebar:
+  order: 0
+---
+
+EdgeCart's main application is **a single Cloudflare Worker** that serves the storefront (TanStack Start SSR), admin console (React SPA-style routing), and Commerce API (Hono) in the same runtime. The other Workers are optional supporting components, not prerequisites for startup.
+
+## Topology
+
+<pre class="mermaid">{`
+flowchart TB
+  Browser["Browser / API client"] --> App["edgecart main Worker"]
+
+  subgraph AppSurfaces["Inside the main Worker"]
+    App --> SSR["/ and /admin: TanStack Start + React"]
+    App --> API["/api/*: Hono"]
+    API --> Auth["Better Auth sessions"]
+    API --> Domain["Commerce domain services"]
+  end
+
+  App --> D1[("D1: business, auth, plugin control plane data")]
+  App --> R2U[("R2: uploaded images")]
+  App --> R2T[("R2: theme packages and assets")]
+  App --> Queue[("Queue: edgecart-outbox")]
+  App --> Mail["Email Sending binding"]
+  App -. "service binding" .-> Kernel["edgecart-plugins kernel"]
+  Queue --> Outbox["edgecart-outbox Worker (cron + consumer)"]
+  Outbox --> Kernel
+  Kernel --> R2B[("R2: plugin bundles")]
+  Kernel --> Loader["Dynamic Workers Loader"]
+  Assets["edgecart-plugin-assets Worker"] --> R2A[("R2: plugin static assets")]
+`}</pre>
+
+| Component | Code location | Owns | Key bindings |
+| --- | --- | --- | --- |
+| Main app | `apps/edgecart` | Storefront, admin, API, Commerce writes, auth | `DB`, `UPLOADS`, `THEMES`, `OUTBOX_QUEUE`, `EMAIL`, `PLUGIN_KERNEL`, rate limiters |
+| Outbox Worker | `apps/edgecart/workers/outbox` | Drains events every minute, delivers webhooks/email/plugin actions, upload cleanup | Same `DB`, `OUTBOX_QUEUE`, `EMAIL`, `PLUGIN_KERNEL` |
+| Plugin kernel | `apps/edgecart-plugins` | Plugin release and install control plane RPC, sandbox invocation | `DB`, `PLUGIN_BUNDLES`, `LOADER`, `TOKEN_SECRET` |
+| Plugin assets Worker | `apps/edgecart-plugin-assets` | Static assets for plugin iframes/scripts | `ASSETS`, `STOREFRONT_ORIGINS` |
+
+## Request entry points
+
+### Storefront: `/`
+
+Routes such as `/`, `/products/$handle`, `/collections/$handle`, `/categories/$handle`, `/cart`, `/checkout`, `/account`, and `/order/$id` are wrapped together by `src/routes/_storefront.tsx`.
+
+1. The root layout calls `getStorefrontBootstrap` in `beforeLoad` to resolve the current store, publishable key, theme, and locale on the server.
+2. The publishable key comes from the unauthenticated `GET /api/storefront-config`: it returns the store profile, default region/currency, supported languages, and the latest usable publishable token (auto-created for a store with an owner when none exists).
+3. The page shell and theme templates render on the server; parts that need data (product lists, search, cart, etc.) are loaded by the client through `/api/store/*` with `x-publishable-api-key`.
+4. The client bundle is not allowed to contain server-only modules; `scripts/check-storefront-bundle.mjs` checks the build output.
+
+### Admin console: `/admin`
+
+`/admin` routes read the session in `beforeLoad`; unauthenticated visitors are redirected to `/login`. On mount, the layout calls `POST /api/stores/bootstrap` to get or initialize the deployment store; all pages then call the Admin API with `x-store-id`.
+
+### API: `/api/*`
+
+`src/routes/api/$.ts` forwards all methods to the Hono app in `src/server/app.ts`. Global middleware order:
+
+1. CORS (only echoes origins in `TRUSTED_ORIGINS`)
+2. Request observability and request ID
+3. Cross-site write request protection for cookie-bearing requests (Origin must be in the trusted list or same-origin)
+4. Mutation audit and idempotency handling (`Idempotency-Key`)
+5. Rate limiting (`/store/*`, `/marketplace/*`, `/storefront-config`, etc.)
+6. Field selection (the `fields` parameter trims returned fields)
+
+Errors are consistently mapped to `{ "type", "message", "code?" }`, with the status code determined by the error type (for example, `invalid_data` 400, `unauthorized` 401, `conflict` 409).
+
+## Storage and bindings
+
+| Binding | Type | Purpose |
+| --- | --- | --- |
+| `DB` | D1 | Commerce data, Better Auth tables, plugin/theme control plane, audit, and outbox |
+| `UPLOADS` | R2 | Product/store image uploads, stored at `stores/<storeId>/<uuid>.<ext>` |
+| `THEMES` | R2 | Theme zip packages and versioned static assets |
+| `OUTBOX_QUEUE` | Queue | Queue producer for transactional outbox events |
+| `EMAIL` | `send_email` | Cloudflare Email Sending, emulated locally |
+| `PLUGIN_KERNEL` | Service binding | RPC calls to the plugin kernel (install, hook invocation, release approval, etc.) |
+| Rate limiters | Rate limiting | Basic and strict tiers, used for login, uploads, Marketplace, etc. |
+
+D1 has no interactive transactions, so multi-table writes that need atomicity use `db.batch([...])`. Business state, outbox events, and audit records are usually committed in the same batch.
+
+## Boundary between requests and background tasks
+
+- **Synchronous path**: authorization, validation, domain writes, and outbox events in the same batch, then the response is returned.
+- **Asynchronous path**: the outbox Worker's per-minute cron publishes pending events to the queue; the queue consumer records events and drives external webhooks, order confirmation emails, plugin action hooks, gift card issuance/reconciliation, Marketplace update checks, and upload cleanup.
+- **Queue semantics are at least once**: downstream consumers must be idempotent by event `id`; leases and retries are handled inside the outbox Worker.
+
+See [Observability](/en/edgecart/concepts/observability/) for details.

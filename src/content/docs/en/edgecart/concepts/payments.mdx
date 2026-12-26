@@ -1,0 +1,65 @@
+---
+title: Payments
+description: Payment collections, payment sessions, authorization and capture, refunds, and the differences between the Stripe and manual providers.
+sidebar:
+  order: 5
+---
+
+Payment capabilities are provided by `@edgecart/commerce-payments`, integrating external providers through the `PaymentProvider` interface. Two providers are built in: `stripe` and `manual`.
+
+## Object model
+
+```text
+Cart ── PaymentCollection ── PaymentSession ── (provider) ── Payment ── Refund
+                                                                 │
+                                                                 └─ captures / refunds ledger
+```
+
+| Object | Description |
+| --- | --- |
+| Payment collection | Payable total and currency for one checkout/order; the amount comes from the cart or order |
+| Payment session | Bound to one provider; stores provider-returned data (such as the Stripe PaymentIntent id and client_secret) and state |
+| Payment | An established payment record accumulating captures and refunds; references the external provider's charge/intent |
+| Refund | A refund attempt against a payment, with state and provider reference |
+
+All amounts are integer minor currency units. Database triggers and ledger fields additionally ensure cumulative captures/refunds do not exceed the authorized or captured amount.
+
+## Payment flow
+
+1. Create a payment collection and payment session; the provider creates the external intent.
+2. The authorization stage synchronizes provider status; Stripe uses manual capture (`capture_method: manual`), and the state becomes `authorized` after successful authorization.
+3. A cart can complete an order only when the payment collection's `authorizedAmount >= cart.total`; zero-amount carts are exempt.
+4. Capture (full or permitted partial amount) can be executed in the admin console or after checkout.
+5. Refunds can be executed against a specific payment or triggered by order cancellation/after-sales flows.
+
+Payment writes use idempotency keys: checkout completion requests carry `Idempotency-Key`; capture, refund, and provider calls generate deterministic `idempotencyKey` values passed to the provider.
+
+## Provider differences
+
+| Capability | Stripe | manual |
+| --- | --- | --- |
+| External payment | Yes | No (records a local payment) |
+| Multiple/cumulative captures | No; a single PaymentIntent supports only one capture, and partial capture releases the remaining amount | Yes, supports cumulative captures |
+| Cancel after authorization | Calls provider to cancel/void | Local state transition |
+| Webhook | Verifies signature with `STRIPE_WEBHOOK_SECRET` | Requires `PAYMENT_WEBHOOK_SECRET` |
+| Storefront checkout | Requires `STRIPE_SECRET_KEY` and `STRIPE_PUBLISHABLE_KEY` matching the account | Not used for the storefront Stripe element |
+
+The Stripe adapter only executes provider calls; D1 writes, counters, the state machine, and idempotent replay are handled by `commerce-payments`.
+
+## Webhooks and reconciliation
+
+- Provider event entry: `POST /api/payments/webhooks/:provider` (Stripe is `/api/payments/webhooks/stripe`).
+- Handles success/failure/cancellation/refund and other events and updates payment and refund records; repeated deliveries do not double-book.
+- Only `pending` and `requires_action` refund attempts wait for subsequent webhooks; failed or cancelled attempts remain as audit rows and do not consume refundable balance.
+- Timed-out states can be reconciled in the admin console or by querying the provider (`payment-reconcile` logic lives in the domain package and route layer).
+- Provider void on order cancellation uses retry leases and fencing tokens; a confirmed-cancel marker avoids duplicate voids.
+
+## Errors and states
+
+- Payment-related failures are returned through a shared error structure, with types including `payment_authorization_error` (HTTP 422), `conflict` (409), `upstream_error` (502), and others.
+- Insufficient payment balance, over-refunds, disallowed states, and similar cases are rejected by the domain layer with stable `code` values.
+
+## Configuration entry points
+
+- Stripe: see [Configure Stripe](/en/edgecart/guides/configure-stripe/).
+- Environment variables: see [Environment variables](/en/edgecart/reference/environment-variables/).

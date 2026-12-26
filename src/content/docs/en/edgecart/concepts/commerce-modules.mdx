@@ -1,0 +1,63 @@
+---
+title: Commerce modules
+description: EdgeCart's domain package split, responsibility boundaries, and dependency rules.
+sidebar:
+  order: 1
+---
+
+`packages/commerce-*` splits e-commerce capabilities into nine private workspace packages. `@edgecart/commerce` is a compatibility facade that only re-exports them; new code should import directly from the narrowest domain package.
+
+## Responsibilities
+
+| Package | Responsible for |
+| --- | --- |
+| `@edgecart/commerce-core` | Drizzle schema, row types, shared DTO mapping, database creation, error types, payment provider contracts, general utilities |
+| `@edgecart/commerce-sales` | Stores, currencies, regions, sales channels, API keys, customers, customer groups, customer segments, taxes, promotions, and campaigns |
+| `@edgecart/commerce-catalog` | Products, variants, categories, collections, price lists and prices, inventory, translations, full-text search documents, metafield definitions and values |
+| `@edgecart/commerce-observability` | Audit logs, outbox, external webhooks, email delivery, and cleanup helpers |
+| `@edgecart/commerce-cart` | Cart lifecycle, line items, amount calculation, promotion application, gift card redemption, checkout completion |
+| `@edgecart/commerce-storefront` | Storefront bootstrap resolution (store, publishable key, region, languages) and storefront-facing product/category/collection reads |
+| `@edgecart/commerce-orders` | Draft orders, orders, order edits, fulfillment, cancellation, archiving, manual payment records |
+| `@edgecart/commerce-payments` | Payment collections, payment sessions, authorization/capture/refunds, webhook handling, and reconciliation |
+| `@edgecart/commerce-order-changes` | Returns, claims, exchanges, and their confirmation, receiving, refunding, and cancellation |
+
+Storefront-related reads stay read-only in `commerce-storefront` and enforce `status = published` and sales channel visibility.
+
+## Dependency direction
+
+```text
+@edgecart/contract
+        │
+        ▼
+@edgecart/commerce-core
+   ├─ commerce-sales
+   ├─ commerce-catalog
+   ├─ commerce-observability
+   ├─ commerce-cart          → catalog, sales
+   ├─ commerce-storefront    → catalog, sales
+   ├─ commerce-orders        → cart, observability
+   ├─ commerce-payments      → cart, orders, observability
+   └─ commerce-order-changes → catalog, sales, observability, payments
+```
+
+The rules are enforced in CI by `scripts/check-commerce-boundaries.mjs`:
+
+- Each package's `@edgecart/*` dependencies must be exactly a set from the allowlist.
+- Packages may only be imported through their package entry points; deep paths like `../other-package/src/...` are forbidden.
+- Relative imports cannot escape the current package.
+- Third-party dependencies must be declared in the package's own `package.json`.
+- Circular dependencies within packages are not allowed.
+- The facade may only contain re-export shims, and its export surface is checked against a snapshot by `packages/commerce/scripts/check-exports.mjs`.
+
+## Contracts and validation
+
+- `@edgecart/contract` defines API-facing DTOs, request bodies, status union types, and runtime enum arrays (such as `PRODUCT_STATUSES` and `ORDER_STATUSES`). It depends on no package; domain packages must not re-export these types.
+- `@edgecart/api-schemas` validates HTTP request bodies with Zod and is used in server routes via `readJsonWithSchema`.
+- The client packages `@edgecart/admin-api` and `@edgecart/storefront-api` implement request wrappers based on contracts; `src/lib/admin/api.ts` and `src/lib/storefront/api.ts` in the app are only compatibility re-exports.
+
+## When modifying a domain package
+
+1. First determine which package the change belongs to; do not stuff code into the `commerce` facade or deep-import across packages for convenience.
+2. If the dependency direction needs a new edge, update the allowlist script at the same time and explain why; otherwise CI fails.
+3. For atomic cross-module writes, put the relevant statements in one D1 `batch`; do not commit one by one in a loop.
+4. Run `pnpm test:boundaries`, `pnpm typecheck`, and the relevant tests.

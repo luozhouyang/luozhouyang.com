@@ -1,0 +1,80 @@
+---
+title: Known Limitations
+description: Boundaries of EdgeCart's current implementation, unfinished capabilities, and scenarios that require manual operations.
+sidebar:
+  order: 6
+---
+
+The limitations below come from the current code and the README's Known limitations. Confirm these boundaries before using or extending the platform.
+
+## Payments and orders
+
+- A Stripe PaymentIntent supports only one capture; a partial capture releases the remaining capturable amount. The `manual` provider supports cumulative captures.
+- Only `pending` and `requires_action` refund attempts wait for subsequent webhooks; failed/canceled attempts remain as audit rows but do not consume refundable balance. Excess late-success events are rejected by database triggers and logged, rather than retried indefinitely.
+- Cart line prices are snapshotted when adding/updating or changing customer or region; later catalog or price list changes do not retroactively modify existing lines.
+- Checkout requires both a secret and a publishable key from the same Stripe account; otherwise non-zero carts are blocked by the payment gate.
+- Carts that require shipping must include a shipping method; they cannot complete when no shipping option is available.
+- After-sales refunds on the admin orders page only update the books; actual fund movement requires an explicit capture/refund in the payment panel.
+- Order edits cannot reduce line quantities below the fulfilled/shipped/delivered or return-requested quantity, nor lower the captured amount; reducing below the used gift card total fails (`gift_card_total_exceeded`).
+- Gift cards require `GIFT_CARD_ENCRYPTION_KEY`; the full card code is shown only on an explicit Reveal, and confirmation emails do not include the full code.
+- Customer purchase stats count only non-canceled, non-deleted, non-draft orders; guest orders are not attributed to customers. Old data or missing rows require `POST /api/customer-stats/rebuild` to reconcile.
+
+## Catalog, search, and metafields
+
+- Product full-text search uses only D1 FTS5 (porter stemming + last-term prefix + localized bm25); there is no external search, synonym, or spelling tolerance. Localized queries fall back to the base index only when there is no visible match.
+- Search documents can be repaired by admins with `POST /api/admin/search/rebuild`; rebuilds batch by page and are not atomic across stores, but are idempotent and rerunnable. Direct database edits bypassing the application layer may still cause drift.
+- Metaobjects and metafield translations are not implemented; plugins cannot read or write metafields.
+- Metafield constraints: single value ≤ 16 KiB, active values per owner ≤ 64 KiB, single upsert ≤ 200 values/128 KiB, definition route body ≤ 64 KiB; list validation caps at 1000; regexes do not have full ReDoS protection (assuming they are written by trusted store admins).
+- Region country data is validated and populated against built-in ISO 3166 on create/update; historical rows keep old empty fields/display names.
+
+## Admin UI and operational limitations
+
+- Sales channel-to-product binding currently has no Admin UI entry and must use the `salesChannelIds` field in the Admin API; products not bound to a storefront publishable key channel do not appear on the storefront.
+- The admin has no store switcher; the deployment store is selected by bootstrap as the oldest non-deleted store.
+- Some list/selector pagination caps: categories/collections/custom settings data/inventory at 100; customers and customer groups at 20 (group member selector 10 per page, searchable); the product editor loads at most 100 entity metafield definitions; product search in order edits is `limit=10`.
+- Inventory item creation/editing is in `/admin/inventory`, while linking variants to inventory items still happens in the product editor.
+- The product selector in order edits preserves selected ids across pages in form state, but display labels appear only after clicking load more.
+- Some configuration such as regions/shipping options lacks a complete admin UI and requires the API.
+- Unsaved-change protection covers some editors; some draft protection for nested/metafields and orders is not covered by browser E2E.
+
+## Uploads and cleanup
+
+- Upload limit is 5 MiB; only PNG/JPEG/GIF/WebP/AVIF are supported, with content type validated by file signature.
+- Missing the `UPLOADS` R2 binding returns `uploads_unavailable`.
+- Cleanup defaults to dry-run; deletion occurs only with `UPLOAD_CLEANUP_DRY_RUN=false`. Objects referenced by product images, product/variant/inventory item thumbnails, and the store logo are retained; all others become deletable 24 hours after upload.
+
+## Outbox, webhooks, and email
+
+- Queues deliver at least once; consumers and downstream systems must be idempotent by event `id`. Each outbox cron selects a bounded number of stores in rotation, and stores outside the window are processed in later rounds.
+- External webhook URL validation is lexical; DNS rebinding to internal networks cannot be detected inside Workers, so subscribe only to endpoints you control. Retries are up to 5; `410` disables the endpoint; wildcards support only `["*"]`, not `order.*`.
+- Local queues/bindings are simulated; remote deployments must create `edgecart-outbox` and `edgecart-outbox-dlq` and deploy the outbox Worker separately.
+- The outbox Worker does not automatically inherit the main app's email secrets and must be configured separately.
+- Without an email transport configured, order emails stay pending and auth emails are skipped; configuring it later does not drop historical order emails.
+- Order links in emails require `STOREFRONT_URL` or the store's `domain`; links are omitted when neither exists.
+
+## Plugin platform
+
+- The plugin registry's operating model is self-hosted/single-operator: store admins can review releases used by the whole instance; there is no separate platform admin role, public marketplace, per-publisher billing, percentage canary, or hard monthly quota. Registry APIs fail closed when `PLATFORM_ADMIN_EMAILS` is unset.
+- Marketplace is at the infrastructure stage: the contract/client are workspace-private, and no public marketplace has been released; changing `MARKETPLACE_ORIGIN` after importing a release is rejected and requires manual cleanup of old-origin data.
+- Upgrade and rollback are full version switches with consent; yanked/revoked versions are blocked by the read fence but installed plugins are not automatically uninstalled.
+- Plugin `secret` settings are encrypted with AES-256-GCM; when `PLUGIN_ENCRYPTION_KEY` is unset it is derived from `TOKEN_SECRET`, and rotation requires using the previous key.
+- `httpFetch` rejects private/loopback/link-local/metadata/unique-local/IPv4-mapped addresses based on the URL literal; DNS rebinding cannot be detected, so `allowedHosts` must only include hosts you trust.
+- The kernel's `/v1` publish API has no rate-limiting binding of its own; public deployments need WAF/rate limiting; request bodies and plugin responses have hard byte limits.
+- Asynchronous plugin actions are at least once; plugins must deduplicate. Remote load/penetration testing and security review before public release are not yet complete.
+- Plugins cannot read or write metafields; the merchant rules DSL is deterministic rules and does not support arbitrary merchant JavaScript or Durable Object facets.
+
+## Themes
+
+- Only declarative themes are supported; the `sandboxed` runtime cannot be installed; theme packages prohibit JavaScript; `extends` inheritance is not yet supported.
+- Theme v1 has only host built-in section types; it cannot include its own React components.
+- Assets and settings use a no-op theme cache (reads the latest state on each request); KV caching is not yet integrated.
+- Preview tokens are valid for 15 minutes; production must configure `THEME_PREVIEW_SECRET`, otherwise signing fails.
+- `THEME_ENGINE=off` only falls back to the old `StorefrontShell` SSR; there is no client-side theme fallback.
+- Themes fill undeclared templates from the baseline; missing/broken templates fall back to the baseline and never leave the storefront blank.
+
+## Deployment and environment
+
+- Dynamic Workers for the plugin kernel require the Workers Paid plan.
+- Remote D1 migrations are separate from app deployment and must be applied first.
+- The main app, outbox, kernel, and assets each have independent configuration and secrets; remote changes must be made one by one.
+- Local development credentials go in `.dev.vars`, all ignored by gitignore; never write real secrets into the repository.

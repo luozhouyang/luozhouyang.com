@@ -1,0 +1,94 @@
+---
+title: 项目结构
+description: EdgeCart monorepo 中的应用、Worker、领域包与扩展包的职责划分。
+sidebar:
+  order: 2
+---
+
+仓库使用 pnpm workspace，统一依赖版本在根 `pnpm-workspace.yaml` 的 `catalog` 中声明。
+
+## 顶层目录
+
+```text
+apps/
+  edgecart/                 主应用：前台、后台、API
+  edgecart/workers/outbox/  事务性 outbox 与队列消费者 Worker
+  edgecart-plugins/         插件 kernel Worker
+  edgecart-plugin-assets/   插件静态资源 Worker
+packages/
+  commerce-*                领域模块（9 个包）与兼容 facade
+  contract/                 API DTO 与运行时枚举
+  api-schemas/              Zod 请求校验
+  admin-api/                Admin API 客户端
+  storefront-api/           Storefront API 客户端
+  plugin-*                  插件 SDK、运行时、注册表、Block Kit、CLI
+  theme-*                   主题 SDK、包校验、渲染器、运行时、CLI
+  marketplace-*             Marketplace 契约与客户端
+  merchant-rules/           商家规则 DSL
+  infra/                    无内部依赖的通用工具（哈希、SemVer、限流等）
+examples/
+  plugins/loyalty/          沙箱插件示例
+  themes/starter/           声明式主题示例
+scripts/                    本地 bootstrap、边界检查、浏览器 E2E 等
+tests/                      unit / integration / ssr 测试
+```
+
+## 主应用内部
+
+```text
+apps/edgecart/src/
+  routes/
+    _storefront/            店铺前台页面（SSR）
+    admin/                  管理后台页面
+    api/$.ts                所有 /api/* 请求交给 Hono
+    login.tsx 等            账号页面
+  server/
+    app.ts                  Hono 路由组装、CORS、中间件、错误映射
+    <domain>.ts             商品、购物车、订单、支付等路由
+    middlewares/            会话、店铺成员、发布密钥、限流、可观测性
+    payment-providers/      Stripe 与 manual 适配器
+    marketplace/            Marketplace 连接与同步
+  components/
+    storefront/theme/       店面主题渲染与内置 section
+    admin/ 等               后台组件
+  lib/                      Auth 客户端、邮件、主题基线、Storefront 数据加载
+  workers/outbox/           主应用仓库内的 outbox Worker
+  drizzle/migrations/       D1 迁移
+```
+
+## 包依赖方向
+
+Commerce 领域包形成有向无环图，由 `scripts/check-commerce-boundaries.mjs` 强制检查：
+
+```text
+contract
+  └─ commerce-core
+       ├─ commerce-sales
+       ├─ commerce-catalog
+       ├─ commerce-observability
+       ├─ commerce-cart          (catalog + sales)
+       ├─ commerce-storefront    (catalog + sales)
+       ├─ commerce-orders        (cart + observability)
+       ├─ commerce-payments      (cart + orders + observability)
+       └─ commerce-order-changes (catalog + sales + observability + payments)
+```
+
+`packages/commerce` 是兼容 facade，只保留重新导出；新代码应优先从最窄的领域包导入。完整职责表见[包参考](/edgecart/reference/packages/)。
+
+## 关键配置文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `apps/edgecart/cloudflare.config.ts` | 主应用 Worker 绑定：D1、R2、Queue、Email、Rate Limit、插件 kernel service binding |
+| `apps/edgecart/vite.config.ts` | Vite + Cloudflare 插件 + TanStack Start，开发时挂载插件 kernel 辅助 Worker |
+| `apps/edgecart/drizzle.config.ts` | Drizzle schema 路径与迁移输出目录 |
+| `apps/edgecart/better-auth.config.ts` | Better Auth CLI 生成 schema 时使用的配置（仅 CLI） |
+| `apps/edgecart/workers/outbox/cloudflare.config.ts` | Outbox Worker 的队列、cron 与绑定 |
+| `apps/edgecart-plugins/worker-config.ts` | 插件 kernel 的共享绑定配置 |
+| `apps/edgecart-plugin-assets/cloudflare.config.ts` | 插件资源 Worker 的 R2 与 CSP 来源配置 |
+
+## 下一步
+
+- [系统架构](/edgecart/concepts/architecture/)
+- [Commerce 模块](/edgecart/concepts/commerce-modules/)
+- [包参考](/edgecart/reference/packages/)

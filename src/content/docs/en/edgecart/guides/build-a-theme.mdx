@@ -1,0 +1,71 @@
+---
+title: Build a Theme
+description: Modify a declarative theme, validate and pack it, then upload it to the admin and preview and activate it.
+sidebar:
+  order: 3
+---
+
+Starting from the example theme [`examples/themes/starter`](https://github.com/luozhouyang/edgecart/tree/main/examples/themes/starter) is the fastest path: it contains only `theme.json`, two templates, and one CSS file, with no JavaScript.
+
+## 1. Theme package structure
+
+```text
+theme.json                manifest: id, version, engine range, settings, templates, slots, assets
+templates/layout.json     shared sections such as header/footer
+templates/index.json      home page sections (hero, product-catalog, plugin-slot, etc.)
+assets/theme.css          theme styles (relative assets only)
+```
+
+Editing points:
+
+- The `templates` field in `theme.json` must list every template key in the package.
+- A section's `type` must be a name registered by the host; `settings.slot` of a `plugin-slot` must be a known slot.
+- Settings fields can map to a `cssVar`, which the host writes as a CSS variable during rendering.
+- `assets.js` must be `null`; theme v1 prohibits `.js` files and `extends` inheritance.
+- Theme package limits: 10 MiB compressed, 50 MiB uncompressed, 250 files, 2 MiB per file, and 256 KiB for `theme.json`.
+
+## 2. Validate and pack locally
+
+```bash
+pnpm theme:validate examples/themes/starter
+pnpm theme:pack examples/themes/starter -o /tmp/acme-starter.zip
+pnpm theme:validate /tmp/acme-starter.zip
+```
+
+Validate section and slot names against the host registry:
+
+```bash
+pnpm theme:validate examples/themes/starter --registry registry.json
+```
+
+`registry.json` looks like:
+
+```json
+{
+  "sections": ["hero", "product-catalog", "plugin-slot"],
+  "slots": ["theme.home.after"]
+}
+```
+
+## 3. Upload, install, and activate
+
+1. Make sure `apps/edgecart/.dev.vars` sets `THEME_PREVIEW_SECRET` (local development and tests use a development fallback when it is unset; production must configure it explicitly).
+2. Open `/admin/themes` and upload `/tmp/acme-starter.zip`.
+3. If validation passes, the release is created successfully; click install, consent to the capabilities (declarative themes have no runtime capabilities), and activate it.
+4. Visit `/` to see the new theme; if an error occurs, the storefront falls back to the built-in `edgecart.baseline` and shows a notice bar.
+
+## 4. Customization and draft preview
+
+- When editing settings or templates in the admin, choose to save as a draft; drafts are written via `mode: "draft"` on `PATCH /api/themes/:installationId/settings` or `PUT /api/themes/:installationId/templates`.
+- Use the preview button (`POST /api/themes/:installationId/preview?mode=draft`) to get a 15-minute token; the storefront renders with `?themePreview=<token>`. The preview token is also written to an HttpOnly cookie and removed from the address bar.
+- Once satisfied, publish the draft or delete it.
+- `DELETE /api/themes/:installationId` uninstalls the theme; uninstalling the currently active theme returns to the baseline.
+
+## 5. Rendering troubleshooting
+
+- Check the theme source, templates, and settings returned by `/api/storefront/theme`.
+- Theme package validation errors are returned as a `ThemeValidationReport` (HTTP 422), including code, path, and message.
+- Theme asset URLs carry the release id and can be cached long-term; to modify a theme you must publish a new version number and cannot overwrite the same version.
+- Setting `THEME_ENGINE=off` on the server disables the theme engine and falls back to the old `StorefrontShell` SSR rendering (no client-side fallback).
+
+For the full schema, see the [Theme Package reference](/en/edgecart/reference/theme-package/).

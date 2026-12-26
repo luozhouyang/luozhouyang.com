@@ -1,0 +1,115 @@
+---
+title: 安装
+description: 安装依赖、创建本地 D1、配置环境变量并启动 EdgeCart 开发服务器。
+sidebar:
+  order: 0
+---
+
+EdgeCart 是一个 pnpm workspace。主应用、outbox Worker、插件 kernel、插件资源 Worker 和所有领域包都在同一个仓库内，通过 workspace 协议互相引用。
+
+## 1. 准备工具链
+
+确认 Node.js 为 22.12 或更高，并使用仓库锁定的 pnpm 版本：
+
+```bash
+node --version
+corepack enable
+pnpm --version
+```
+
+## 2. 安装依赖并初始化本地 D1
+
+```bash
+pnpm bootstrap
+```
+
+`pnpm bootstrap` 对应 `scripts/setup-local.sh`，依次执行：
+
+1. `pnpm install` 安装工作区依赖。
+2. 如果 `apps/edgecart/cloudflare.config.ts` 中的 D1 `id` 还是全零占位符，则调用 `cf d1 create --name edgecart` 创建远端数据库并回写 id；否则跳过。
+3. 执行 `pnpm --filter edgecart db:migrate:local`，把 `apps/edgecart/drizzle/migrations` 应用到本地 D1。
+4. 清理临时目录。
+
+如果未登录 Cloudflare，或只想使用本地 D1，可以跳过远端创建：
+
+```bash
+SKIP_D1_CREATE=1 pnpm bootstrap
+```
+
+仓库当前已带有可用的 D1 id 时，bootstrap 不会调用远端 API；本地迁移仍会正常执行。
+
+<Aside type="note" title="重复执行">
+  bootstrap 可以重复执行。已有的 D1 id 不会被覆盖，本地迁移是幂等的。
+</Aside>
+
+## 3. 配置本地环境变量
+
+```bash
+cp apps/edgecart/.dev.vars.example apps/edgecart/.dev.vars
+```
+
+至少填写：
+
+```dotenv
+BETTER_AUTH_SECRET=<openssl rand -base64 32 的输出>
+BETTER_AUTH_URL=http://localhost:3000
+TRUSTED_ORIGINS=http://localhost:3000
+```
+
+其余变量按需填写：
+
+- `STRIPE_SECRET_KEY`、`STRIPE_PUBLISHABLE_KEY`、`STRIPE_WEBHOOK_SECRET`：启用店面 Stripe 结账与 Webhook。
+- `PAYMENT_WEBHOOK_SECRET`：`manual` 支付提供方的 Webhook 校验。
+- `TOKEN_SECRET`：启用本地插件调用（`openssl rand -hex 32`）。
+- `PLATFORM_ADMIN_EMAILS`：允许访问平台级插件注册表 API 的邮箱列表。
+- `PLUGIN_ASSETS_ORIGIN`：指向本地插件资源 Worker 的 origin。
+- 其余插件加密、礼品卡加密、主题预览与 marketplace 变量见[环境变量](/edgecart/reference/environment-variables/)。
+
+`.dev.vars` 已被 `.gitignore` 忽略，不要提交。
+
+## 4. 启动开发服务器
+
+```bash
+pnpm dev
+```
+
+该命令等价于 `pnpm --filter edgecart dev`，即 `cf dev --port 3000`。访问：
+
+- 店铺前台：`http://localhost:3000/`
+- 管理后台：`http://localhost:3000/admin`
+- API 健康检查：`http://localhost:3000/api/health`
+
+`pnpm dev` 会在同一个本地运行时中以辅助 Worker 的方式启动 `edgecart-plugins` kernel，并共享本地 D1/R2 状态；插件调用需要设置 `TOKEN_SECRET`。
+
+## 5. 可选辅助 Worker
+
+按需在单独终端启动：
+
+```bash
+# 插件 iframe 的静态资源 Worker
+pnpm plugin-assets:dev
+
+# 事务性 outbox 与队列消费者（每分钟 cron）
+pnpm --filter edgecart outbox:dev
+
+# 单独调试插件 kernel（读取 apps/edgecart-plugins/.dev.vars）
+pnpm plugin:dev
+```
+
+`pnpm plugin:dev` 前需要执行：
+
+```bash
+cp apps/edgecart-plugins/.dev.vars.example apps/edgecart-plugins/.dev.vars
+```
+
+并在其中填写 `TOKEN_SECRET`。
+
+## 常见问题
+
+**`cf d1 create` 失败或提示未登录。** 使用 `SKIP_D1_CREATE=1 pnpm bootstrap`；需要远端数据库时先运行 `pnpm --filter edgecart exec cf auth login`。
+
+**端口 3000 被占用。** 修改 `apps/edgecart/vite.config.ts` 中的 `server.port`，同时更新 `BETTER_AUTH_URL` 和 `TRUSTED_ORIGINS`。
+
+**页面能打开但写入报错。** 确认本地迁移已执行：`pnpm --filter edgecart db:migrate:local`。
+
+**注册后没有收到验证邮件。** 本地不会真正发信；开发终端会打印 `[local email] Verify email: ...` 链接，具体流程见[创建第一家店](/edgecart/getting-started/first-store/)。

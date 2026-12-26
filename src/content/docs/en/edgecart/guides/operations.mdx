@@ -1,0 +1,82 @@
+---
+title: Operations
+description: Migrations, index rebuilds, upload cleanup, plugin and theme operations, and common troubleshooting.
+sidebar:
+  order: 5
+---
+
+## Database and migrations
+
+```bash
+pnpm db:generate          # generate Drizzle migrations from the schema
+pnpm db:migrate:local     # apply to local D1
+pnpm db:migrate:remote    # apply to remote D1
+pnpm ba:generate          # regenerate auth schema with the Better Auth CLI
+```
+
+- After modifying `packages/commerce-core/src/schemas`, run `pnpm db:generate`; CI checks whether generated migrations drift from the actual migrations.
+- The generated Better Auth schema file is at `packages/commerce-core/src/schemas/betterauth.ts`.
+- Migrations live in `apps/edgecart/drizzle/migrations`. D1 does not support interactive transactions, so migration scripts and runtime writes are designed to be batched/idempotent.
+- Apply remote migrations before deploying new code.
+
+## Search index
+
+- Normal writes/restores of products and additions/deletions of translations maintain the base and localized search documents.
+- Modifying the database directly, bypassing the application layer, can cause document drift; repair it with the admin endpoint:
+
+```bash
+# Full rebuild (base + locale documents for all active products)
+curl -X POST https://your-app/api/admin/search/rebuild \
+  -H 'cookie: ...' -H 'x-store-id: str_...'
+
+# Rebuild only a single locale
+curl -X POST https://your-app/api/admin/search/rebuild \
+  -H 'cookie: ...' -H 'x-store-id: str_...' \
+  -H 'content-type: application/json' -d '{"locale":"fr"}'
+```
+
+- Rebuilds run in batches and are not atomic across stores; after a failure, simply rerun to converge (idempotent).
+- After success, an audit log entry for the `search` resource is written.
+
+## Outbox and webhooks
+
+- Manual drain: `POST /api/outbox-events/drain` (events are actually enqueued only when a queue producer is configured; otherwise they are marked processed).
+- View events: `GET /api/outbox-events`; view audit logs: `GET /api/audit-logs`.
+- View webhook deliveries and retries: `GET /api/webhook-deliveries`; rotate an endpoint's signing secret: `POST /api/webhook-endpoints/:id/rotate-secret`.
+- Receivers must be idempotent by event `id`; delivery is at-least-once, with exponential backoff up to 5 attempts for network errors and 5xx, and 410 disables the endpoint.
+- The outbox Worker runs every minute; you can trigger cron in the local Explorer to process a backlog.
+
+## Uploads and cleanup
+
+- View uploaded objects: admin `/admin/settings/storage`.
+- Cleanup defaults to dry-run (counting only); after confirming, set `UPLOAD_CLEANUP_DRY_RUN=false`, and cleanup is performed by the outbox cron and the admin "Clean now" action.
+- Retention rules: objects still referenced by product images, product/variant/inventory item thumbnails, or the store logo are not deleted; all others become cleanup candidates 24 hours after upload.
+
+## Customer stats and segments
+
+- Customer purchase stats can be rebuilt via `POST /api/customer-stats/rebuild` (the admin endpoint requires a session and `x-store-id`); rebuilding is also recommended after cleanups/refunds to correct net spend.
+- Segments are computed in real time with no materialized membership table; they are designed for roughly 100k customers and 500k orders per store.
+
+## Plugin operations
+
+- Review releases, create/revoke publisher keys, and view usage in `/admin/plugin-registry`.
+- Upgrade/rollback is a full version switch with consent; yanked versions remain protected by the read fence.
+- Key rotation: set `PLUGIN_ENCRYPTION_KEY_PREVIOUS` to the old key, update `PLUGIN_ENCRYPTION_KEY`, trigger a settings write or catalog read to re-encrypt, then remove the previous key.
+- For deployment order and Marketplace origin restrictions, see [Deploy to Cloudflare](/en/edgecart/guides/deploy-to-cloudflare/).
+
+## Theme operations
+
+- Theme releases are unique by `themeId@version`; publish a new version rather than overwriting an old zip.
+- After uploading, install, consent, and preview before activating; if activation fails or the release is broken, the storefront automatically falls back to the built-in baseline.
+- Disable the theme engine: set `THEME_ENGINE=off` on the main app Worker to fall back to the old `StorefrontShell` SSR rendering.
+
+## Common troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Storefront has no products | Is the product status `published`; is it bound to a sales channel published to the publishable key; does the publishable key exist |
+| Uploads return `uploads_unavailable` | Is `UPLOADS` R2 bound in the deployment |
+| Checkout blocked by the payment gate | Are both `STRIPE_SECRET_KEY` and `STRIPE_PUBLISHABLE_KEY` configured |
+| A plugin hook failure breaks the cart | `cart:calculate` and `checkout:validate` are fail closed; check the installation invocation log and kernel logs |
+| Emails stay pending | Does the outbox Worker have an email transport configured; are the queue and cron running |
+| Theme preview fails | Is `THEME_PREVIEW_SECRET` consistent; has the token exceeded 15 minutes; does the installation belong to the current store |

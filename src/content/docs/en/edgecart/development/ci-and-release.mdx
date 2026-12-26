@@ -1,0 +1,68 @@
+---
+title: CI and Release
+description: GitHub Actions check order, local reproduction, and release artifacts and deployment wiring.
+sidebar:
+  order: 5
+---
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on all pull requests, using Node 22 and pnpm 12.31.0, with a 20-minute timeout and per-branch concurrency that cancels all but the latest run.
+
+## CI steps
+
+1. `pnpm install --frozen-lockfile`
+2. `node scripts/check-commerce-boundaries.mjs`
+3. `node packages/commerce/scripts/check-exports.mjs --check`
+4. `pnpm typecheck`
+5. `pnpm --filter @edgecart/marketplace-contract build` (verify the standalone dist artifact)
+6. `pnpm --filter @edgecart/outbox dry-run` (outbox Worker deployment dry-run)
+7. `pnpm test` (unit)
+8. `pnpm test:integration` (D1 integration)
+9. `pnpm db:generate` followed by `git diff --exit-code -- apps/edgecart/drizzle` (migration drift)
+10. `pnpm build`
+11. `pnpm --filter edgecart exec cf deploy --prebuilt --dry-run` (main Worker deployment dry-run)
+12. Storefront/boundary gates:
+    - `pnpm test:cli`
+    - `pnpm test:boundaries`
+    - `pnpm test:storefront-ssr`
+    - `pnpm test:ssr-routes`
+    - `pnpm test:browser`
+
+## Local reproduction
+
+After dependencies are installed, you can run them in the same order:
+
+```bash
+node scripts/check-commerce-boundaries.mjs
+node packages/commerce/scripts/check-exports.mjs --check
+pnpm typecheck
+pnpm --filter @edgecart/marketplace-contract build
+pnpm --filter @edgecart/outbox dry-run
+pnpm test
+pnpm test:integration
+pnpm db:generate && git diff --exit-code -- apps/edgecart/drizzle
+pnpm build
+pnpm --filter edgecart exec cf deploy --prebuilt --dry-run
+pnpm test:all
+```
+
+You do not need to run the full suite on every change during daily development; pick the minimum coverage from the mapping in [Testing](/en/edgecart/development/testing/). Before committing, at least run the tests relevant to your changes and `pnpm typecheck`, and remember to check the migration diff when modifying the schema.
+
+## Browser test environment
+
+The Ubuntu runner in CI needs a working Chrome. Running `pnpm test:browser` locally requires an installed Chrome/Chromium; you can point to it with `CHROME_PATH`. The script prepares its own isolated D1, preview configuration, and ports, and does not depend on local `.dev.vars`.
+
+## Release and deployment
+
+- Main app: `pnpm deploy` from the repository root is equivalent to `pnpm --filter edgecart deploy`; it builds and checks the bundle first, then runs `cf deploy --prebuilt`.
+- Outbox: `pnpm --filter @edgecart/outbox deploy`.
+- Plugin kernel: `pnpm --filter @edgecart/plugin-kernel deploy`.
+- Plugin assets Worker: `pnpm --filter @edgecart/plugin-assets deploy`.
+- Plugin/theme CLIs and the marketplace package are not published to npm (currently workspace-private); `@edgecart/marketplace-contract` can be built separately to produce a vendorable `dist/`.
+
+For the complete resource creation, secret configuration, deployment order, and Marketplace origin constraints, see [Deploy to Cloudflare](/en/edgecart/guides/deploy-to-cloudflare/).
+
+## Version and contract changes
+
+- API-facing types and enums live in `@edgecart/contract`; breaking changes must update `@edgecart/api-schemas`, server routes, `@edgecart/admin-api`, `@edgecart/storefront-api`, and related tests together.
+- Changes to the Commerce facade's export surface must update the `check-exports` snapshot.
+- Changes to plugin/theme manifests affect trust hashes and published versions; do not silently change existing schema semantics, and keep new fields backward compatible or bump the version.

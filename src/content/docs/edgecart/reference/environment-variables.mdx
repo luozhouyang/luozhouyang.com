@@ -1,0 +1,103 @@
+---
+title: 环境变量
+description: 各 Worker 的绑定、密钥、本地默认值与必需性说明。
+sidebar:
+  order: 1
+---
+
+EdgeCart 的配置来自各 Worker 的 `cloudflare.config.ts` 与密钥/`.dev.vars`。本地模板为 `apps/edgecart/.dev.vars.example` 与 `apps/edgecart-plugins/.dev.vars.example`。密钥不会在主应用、outbox 与 kernel 之间自动共享。
+
+## 主应用（`edgecart`）
+
+### 认证与来源
+
+| 变量 | 必需 | 说明 |
+| --- | --- | --- |
+| `BETTER_AUTH_SECRET` | 是 | Better Auth 会话/令牌签名密钥；本地用 `openssl rand -base64 32` 生成 |
+| `BETTER_AUTH_URL` | 是 | 应用外部地址，本地 `http://localhost:3000` |
+| `TRUSTED_ORIGINS` | 生产必需 | 逗号分隔的受信浏览器 origin，用于 CORS、Better Auth 与 Cookie 写请求 CSRF 校验；未设置时回退 `http://localhost:3000` 和上游演示 origin |
+| `GITHUB_CLIENT_ID/SECRET`、`GOOGLE_CLIENT_ID/SECRET` | 保留 | 在绑定中声明，但当前运行时 auth 配置未启用社交登录 |
+
+### 支付
+
+| 变量 | 说明 |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | 启用 Stripe 适配器与店面结账所需 |
+| `STRIPE_PUBLISHABLE_KEY` | 必须与 secret 同账号，否则订单创建被支付门禁阻止；零金额购物车例外 |
+| `STRIPE_WEBHOOK_SECRET` | Stripe Webhook 验签 |
+| `PAYMENT_WEBHOOK_SECRET` | `manual` 提供方 Webhook：`POST /api/payments/webhooks/:provider` 需带 `x-webhook-secret` |
+
+### 邮件
+
+| 变量 | 说明 |
+| --- | --- |
+| `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_SECURE` | 三者 `HOST`/`USER`/`PASS` 都有值时优先使用 SMTP |
+| `EMAIL_FROM` | 发件地址；为空时取 `SMTP_USER`，本地认证邮件回退 `noreply@example.com` |
+| `STOREFRONT_URL` | 订单邮件链接 origin；否则用店铺 `domain` |
+
+### 插件与 Marketplace
+
+| 变量 | 说明 |
+| --- | --- |
+| `TOKEN_SECRET` | 本地把 kernel 作为辅助 Worker 运行时，插件调用令牌签名所需（生产在 kernel 上配置） |
+| `PLUGIN_ASSETS_ORIGIN` | 插件静态资源 Worker origin |
+| `PLATFORM_ADMIN_EMAILS` | 逗号分隔邮箱；允许访问 `/api/plugin-registry/*`。未设置时注册表 API fail closed |
+| `MARKETPLACE_ORIGIN` | Marketplace 服务 origin（默认 `http://localhost:8787`） |
+| `MARKETPLACE_TRUSTED_KEYS` | JSON 对象：`kid -> base64 SPKI`；为空时预检/检查点失败 |
+| `MARKETPLACE_TOKEN_KEY` / `MARKETPLACE_TOKEN_KEY_PREVIOUS` | 加密存储 Marketplace access/refresh token 的密钥 |
+| `EDGECART_VERSION` | 向外声明并在兼容性检查中使用的版本（默认 `0.1.0`） |
+
+### 其他
+
+| 变量 | 说明 |
+| --- | --- |
+| `GIFT_CARD_ENCRYPTION_KEY` / `GIFT_CARD_ENCRYPTION_KEY_PREVIOUS` | 礼品卡卡密加密密钥；售卖礼品卡时必需，previous 用于轮换 |
+| `THEME_PREVIEW_SECRET` | 主题预览令牌签名密钥；生产必须设置，本地开发/测试在缺失时回退固定开发值 |
+| `THEME_ENGINE` | 设为 `off` 关闭主题引擎，退回旧的 `StorefrontShell` SSR |
+| `UPLOAD_CLEANUP_DRY_RUN` | 不是 `false` 时上传清理只统计不删除 |
+
+## 主应用绑定
+
+| 绑定 | 类型 | 说明 |
+| --- | --- | --- |
+| `DB` | D1 | 主数据库 |
+| `UPLOADS`、`THEMES` | R2 | 图片与主题包/资产 |
+| `OUTBOX_QUEUE` | Queue | 事件生产者 |
+| `EMAIL` | `send_email` | Cloudflare Email Sending |
+| `PLUGIN_KERNEL` | Service binding | 插件 kernel RPC |
+| `EDGECART_ADMIN_BASIC_RATELIMITER` / `EDGECART_ADMIN_STRICT_RATELIMITER` | Rate limit | 基础与严格限流 |
+
+## Outbox Worker（`edgecart-outbox`）
+
+使用自己的环境配置，不继承主应用密钥。声明了：
+
+- `DB`、`UPLOADS`、`OUTBOX_QUEUE`、`EMAIL`、`PLUGIN_KERNEL`
+- `BETTER_AUTH_URL`、`BETTER_AUTH_SECRET`、`STOREFRONT_URL`
+- 邮件：`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_SECURE`、`EMAIL_FROM`
+- `GIFT_CARD_ENCRYPTION_KEY`、`GIFT_CARD_ENCRYPTION_KEY_PREVIOUS`
+- `MARKETPLACE_ORIGIN`、`MARKETPLACE_TRUSTED_KEYS`、`MARKETPLACE_TOKEN_KEY`、`MARKETPLACE_TOKEN_KEY_PREVIOUS`、`EDGECART_VERSION`
+- `UPLOAD_CLEANUP_DRY_RUN` 由 Worker 读取（部署时作为环境变量/绑定提供）
+
+## 插件 kernel（`edgecart-plugins`）
+
+| 变量/绑定 | 说明 |
+| --- | --- |
+| `TOKEN_SECRET` | 必需；调用令牌签名与验证 |
+| `PLUGIN_ENCRYPTION_KEY` / `PLUGIN_ENCRYPTION_KEY_PREVIOUS` | 可选；设置加密专用 AES 密钥及轮换旧密钥。未设置时由 `TOKEN_SECRET` 派生 |
+| `DB`、`PLUGIN_BUNDLES`、`LOADER`、`PLUGIN_COMPATIBILITY_DATE` | 数据库、bundle 桶、Dynamic Workers Loader、兼容日期 |
+| `MARKETPLACE_TRUSTED_KEYS`、`EDGECART_VERSION` | Marketplace 兼容性/信任配置 |
+
+## 插件资源 Worker（`edgecart-plugin-assets`）
+
+| 变量/绑定 | 说明 |
+| --- | --- |
+| `ASSETS` | R2 资源桶 |
+| `STOREFRONT_ORIGINS` | 允许嵌入 iframe 的店面 origin，逗号分隔或 `'self'`（默认 `'self'`）；输出到 HTML 的 `frame-ancestors` CSP |
+
+## 本地变量文件位置
+
+- 主应用：`apps/edgecart/.dev.vars`（模板 `.dev.vars.example`）
+- 插件 kernel 单独运行：`apps/edgecart-plugins/.dev.vars`（模板 `.dev.vars.example`）
+- outbox 与插件资源 Worker：按各自 `cloudflare.config.ts` 声明；本地运行 `cf dev` 时按需创建对应 `.dev.vars`
+
+所有 `.dev.vars` 都被 `.gitignore` 忽略。

@@ -1,0 +1,59 @@
+---
+title: Testing
+description: Layers of the EdgeCart test suite, how to run them, and guidelines for writing tests.
+sidebar:
+  order: 2
+---
+
+All tests use Cloudflare's official Workers Vitest integration (`@cloudflare/vitest-plugin`) or real Chrome (`playwright-core`); they do not simulate Workers APIs in Node.
+
+## Suite overview
+
+| Command | Config/script | Scope |
+| --- | --- | --- |
+| `pnpm test` | `vitest.unit.config.mts` | `tests/unit` pure logic: money/tax rounding, pricing, promotions, metafields, IDs, pagination, ISO 3166, API clients, plugin manifest/blocks/encryption, theme packages and renderer |
+| `pnpm test:integration` | `vitest.workers.config.mts` | `tests/integration`, real D1 migrations, real HTTP routes, queue and cron controllers, Stripe webhook signature verification |
+| `pnpm test:cli` | in-package `node --test` | CLI behavior of `plugin-cli` and `theme-cli` |
+| `pnpm test:boundaries` | `scripts/check-package-boundaries.mjs` | theme packages must not import plugin packages; `infra` must not depend on any `@edgecart/*` |
+| `pnpm test:storefront-ssr` | `scripts/check-storefront-ssr.mjs` | Hard storefront SSR constraints (no client theme/config fallback, no-store headers, no `THEME_SSR`) |
+| `pnpm test:ssr-routes` | `vitest.ssr.config.mts` + `vitest.ssr-off.config.mts` after build | Route-level SSR against the production Worker build: theme engine on and off |
+| `pnpm test:browser` | `scripts/test-*-browser.mjs` | Drive real Chrome through storefront and admin E2E after build |
+| `pnpm test:all` | Chains all of the above | Complete gate |
+
+There are also `node scripts/check-commerce-boundaries.mjs` and `node packages/commerce/scripts/check-exports.mjs --check`, executed directly by CI, which check the domain package dependency graph and the facade export snapshot respectively.
+
+## How integration tests work
+
+- `vitest.workers.config.mts` reads `apps/edgecart/drizzle/migrations` via `readD1Migrations` and injects them as `TEST_MIGRATIONS`; `tests/integration/setup.ts` applies them at the start of each test file with `applyD1Migrations`.
+- Each test file has isolated local storage; cases within a file share the database, using `resetDatabase()` to clear tables between cases.
+- HTTP tests call the real Hono app directly with `app.request(...)`; queues and cron use `createMessageBatch`, `getQueueResult`, and `createScheduledController`.
+- Test bindings mirror the production configuration: D1, R2, queue producer, simulated `EMAIL`, rate limiter, and required secrets (`THEME_PREVIEW_SECRET`, `GIFT_CARD_ENCRYPTION_KEY`, etc.).
+
+## How browser E2E works
+
+`pnpm test:browser` first runs `pnpm build`, then:
+
+- each script creates an isolated temporary D1, applies migrations, and writes seed data;
+- generates a temporary Vite preview config and state directory, stripping the optional plugin kernel service binding;
+- starts `vite preview` on a free port and launches local Chrome with `playwright-core` (path configurable via `CHROME_PATH`);
+- failure conditions include page errors, hydration mismatches, unexpected console errors, failed same-origin resource requests, and unexpected failed responses to same-origin `/api/*` requests from the admin.
+
+## How to choose tests
+
+| Change | Minimum verification |
+| --- | --- |
+| Pure functions, money/promotion/pricing calculations | The corresponding file in `pnpm test` |
+| API routes, domain services, D1 behavior | The corresponding file in `pnpm test:integration` |
+| Package dependencies or export surface | `pnpm test:boundaries` + the commerce boundary/export scripts |
+| Storefront rendering, theme loading, client bundle | `pnpm test:storefront-ssr`, `pnpm build`, `pnpm test:ssr-routes` |
+| Admin/storefront interactions, hydration | The corresponding `test:browser:*` script after building |
+| Plugin/theme CLIs | `pnpm test:cli` |
+| Binding changes | `cf-typegen` + `pnpm typecheck` |
+
+## Writing guidelines
+
+- Tests must catch consumer-visible regressions: API status codes and error codes, money and inventory changes, idempotent replays, permission boundaries, rather than merely verifying "does not throw".
+- Each test is self-contained: it does not rely on data left by other tests; integration tests isolate within a file using `resetDatabase()`.
+- Tests do not access external networks; Stripe uses the SDK's signature verification with local fixtures.
+- Browser E2E is slow; add it only when covering real interactions and hydration, follow existing script patterns and allowlists, and never relax failure conditions just to pass.
+- After adding a migration, CI checks whether migrations are in sync with the schema via `pnpm db:generate` + `git diff`; run the same check locally before committing.

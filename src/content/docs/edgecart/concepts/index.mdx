@@ -1,0 +1,48 @@
+---
+title: 核心概念
+description: EdgeCart 的运行拓扑、领域模块、多店模型与扩展机制。
+sidebar:
+  order: 2
+  group:
+    label: 核心概念
+---
+
+这组页面解释 EdgeCart 为什么这样拆分，以及各个部件之间如何协作。读完后再看具体指南或源码会轻松很多。
+
+## 从整体到局部
+
+<CardGrid>
+  <Card title="系统架构" icon="ph:graph" href="/edgecart/concepts/architecture/">
+    一个主 Worker 上的 SSR、API、D1、R2、Queue，以及插件 kernel、资源 Worker 和 outbox Worker 的分工。
+  </Card>
+  <Card title="Commerce 模块" icon="ph:stack" href="/edgecart/concepts/commerce-modules/">
+    九个领域包的职责、依赖方向与兼容 facade。
+  </Card>
+  <Card title="多店模型" icon="ph:buildings" href="/edgecart/concepts/multi-store-model/">
+    store_id 隔离、成员角色、Admin 鉴权与 Storefront 发布密钥。
+  </Card>
+  <Card title="商品与定价" icon="ph:tag" href="/edgecart/concepts/catalog-and-pricing/">
+    商品/变体、分类集合、价格表、区域货币、库存、翻译与全文检索。
+  </Card>
+  <Card title="购物车与订单" icon="ph:shopping-cart" href="/edgecart/concepts/carts-and-orders/">
+    购物车生命周期、结账、订单、履约、退换/索赔/换货、草稿订单与订单编辑。
+  </Card>
+  <Card title="支付" icon="ph:credit-card" href="/edgecart/concepts/payments/">
+    支付集合与会话、授权/capture/退款、Stripe 与 manual 提供方、Webhook 与对账。
+  </Card>
+  <Card title="插件平台" icon="ph:puzzle-piece" href="/edgecart/concepts/plugins/">
+    Manifest、能力、沙箱运行时、hook、管理界面、注册表与 Marketplace。
+  </Card>
+  <Card title="主题系统" icon="ph:palette" href="/edgecart/concepts/themes/">
+    声明式模板、section、slot、设置、预览与激活。
+  </Card>
+  <Card title="可观测性" icon="ph:activity" href="/edgecart/concepts/observability/">
+    请求日志、审计日志、事务性 outbox、外部 Webhook 与邮件投递。
+  </Card>
+</CardGrid>
+
+## 三个始终成立的设计约束
+
+- **金额只用整数最小货币单位。** 数据库、API 和契约中的金额都是整数（`2050` 表示 `$20.50`），计算由服务端完成，不信任客户端提交的合计。
+- **写业务状态与写 outbox 事件在同一批 D1 语句里。** HTTP 请求不等待邮件、Webhook 或插件异步动作；事件在提交后由 outbox 流程投递。
+- **店面只通过发布密钥读取。** Storefront API 不接受后台会话；管理 API 必须带会话与 `x-store-id`，两类凭据不互通。

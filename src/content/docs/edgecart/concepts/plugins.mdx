@@ -1,0 +1,88 @@
+---
+title: 插件平台
+description: EdgeCart 插件的 manifest、能力模型、沙箱运行时、hook、注册表与 Marketplace。
+sidebar:
+  order: 6
+---
+
+插件把不可信代码挡在主应用 isolate 之外。控制面（发布者、发布版本、店铺安装、授权同意、设置、KV、调用记录、审计）保存在主应用的 D1 中；`apps/edgecart-plugins` 是独立 Worker，持有 Dynamic Workers `LOADER` 与 R2 bundle 存储。主应用和 outbox Worker 通过 `PLUGIN_KERNEL` service binding 访问它。
+
+## 组成
+
+| 组件 | 位置 | 职责 |
+| --- | --- | --- |
+| Plugin SDK | `packages/plugin-sdk` | Manifest 解析、信任哈希、hook 类型、Ed25519 签名与 SemVer 检查 |
+| Plugin runtime | `packages/plugin-runtime` | 安装/升级/卸载、hook 分发、动态 Worker 调用、bridge、设置加密、投递重试 |
+| Plugin registry | `packages/plugin-registry` | 发布者与 API key、发布审批、用量计数、平台管理权限 |
+| Plugin blocks | `packages/plugin-blocks` | 后台与店面的声明式 Block Kit 校验和槽位契约 |
+| Plugin kernel | `apps/edgecart-plugins` | `/v1` 外部发布 API、RPC 宿主、Dynamic Worker 加载 |
+| Plugin assets | `apps/edgecart-plugin-assets` | 以独立 origin 提供插件的 iframe/脚本/样式资源 |
+| Admin UI | `apps/edgecart/src/routes/admin/plugins*.tsx`、`plugin-registry.tsx` | 安装、启用、设置、调用日志、控制台与注册表管理 |
+
+## Manifest 与能力
+
+Manifest 是版本化的 JSON（`schemaVersion: 1`），声明：
+
+- 标识与版本：`id`（`publisher.slug`）、`name`、`version`（SemVer）、`description`、`license`、`publisher`、`engines.edgecart`。
+- 运行时：当前为 `sandboxed`（另有 `native` 值仅保留在类型中）。
+- 能力：`catalog:read`、`discounts:propose`、`settings`、`storage`、`admin:ui`、`storefront:ui`、`network:request` 等白名单。
+- Hook 列表：如 `cart:calculate`、`checkout:validate`、`order:created`、`admin:interaction`、`storefront:slot`。
+- 资源与限制：`allowedHosts`、`storage` 集合/索引定义、`limits`（`cpuMs` 1–100、`subRequests` 0–50、`wallMs` 1–5000）、`routes`、`assets`。
+- 界面：`admin.pages/settings/blocks/orderPanel`、`storefront.slots`，均由宿主用受限的声明式块渲染。
+
+Manifest 最大 64 KiB、嵌套不超过 20 层、节点不超过 5,000 个。解析后计算稳定的 trust hash；安装与升级会对完整能力集合征得商家同意。
+
+## Hook 与执行语义
+
+Hook 分为几类，定义在 `PLUGIN_HOOK_DEFINITIONS`：
+
+| 类型 | 例子 | 失败语义 | 预算 |
+| --- | --- | --- | --- |
+| filter | `product:beforeRender`、`cart:calculate`、`order:beforeCreate` | 大多 `open`；`cart:calculate` 为 `closed` | 20–50ms |
+| policy | `discount:validate`、`checkout:validate`、`checkout:beforeComplete` | `closed` | 20–50ms |
+| provider | `shipping:rates` | `open` | 100ms |
+| action | `order:created`、`order:paid`、`order:fulfilled`、`order:cancelled`、`refund:created` | `retry`（异步至少一次） | — |
+| lifecycle | `plugin:install/activate/deactivate/upgrade/uninstall` | `closed` | — |
+| UI | `storefront:slot`、`admin:order-panel` | `omit` | — |
+| admin / storefront action | `admin:interaction`、`storefront:action` | 500ms / 50ms | 受预算限制 |
+
+- 同步 hook 每个 hook 最多 3 个插件参与（`MAX_SYNC_PLUGINS_PER_HOOK`）。
+- 同步调用失败按上表决定：`closed` 会阻止操作，`open` 忽略失败继续，`omit` 不渲染该块。
+- 插件返回的折扣/运费只是**提议**；宿主会重新校验金额与累计上限。
+- 异步 action 由 outbox 事件驱动，至少一次投递；插件必须按 `event_id` 幂等。
+
+## 沙箱桥接与安全
+
+插件运行在 Dynamic Worker 中，通过调用令牌访问受限宿主接口：
+
+- `catalogGetProduct`、`cartGet`、`settingsGet/Set`、`storageGet/Put/Delete`、`httpFetch`
+- 请求与响应有硬字节上限（请求体 64 KiB、响应体 256 KiB、响应头 50 个/8 KiB）
+- `httpFetch` 按 URL 字面量拒绝私有、回环、链路本地、元数据、unique-local 与 IPv4 映射地址；并且只允许 manifest 中声明的 `allowedHosts` 或显式的不受限能力
+- `secret` 设置使用 AES-256-GCM 加密存储（`PLUGIN_ENCRYPTION_KEY`，缺省从 `TOKEN_SECRET` 派生；支持 previous key 轮换），API 只写不读，也不会序列化进调用上下文
+- 可把 `secret_headers` 映射为指定 egress host 上的出站请求头，让密钥不经过插件代码
+
+## 发布、安装与升级
+
+1. 在 `/admin/plugin-registry`（需要 `PLATFORM_ADMIN_EMAILS`）创建发布者，生成一次性 publisher API key。
+2. 使用插件 CLI 生成 Ed25519 密钥对、校验 manifest、签名并发布 bundle 到 kernel 的 `/v1/releases`。
+3. 运营者在注册表审核发布（批准/拒绝）。
+4. 店铺管理员在 `/admin/plugins` 安装：核对能力并同意（consent），配置设置，启用/禁用，查看调用记录与控制台。
+5. 升级/回滚也是带同意的完整版本切换；yanked/revoked 的版本仍被读取栅栏阻止。
+
+## Storefront 与管理界面
+
+- 插件不能向后台注入 JavaScript/CSS/HTML；后台页面是宿主渲染的声明式块（tables、forms、stats、charts、actions），交互由插件在沙箱中响应 `admin:interaction`。
+- 店面槽位是宿主定义的固定集合：`product.detail.below`、`product.detail.sidebar`、`cart.footer`、`cart.empty`、`checkout.beforeSubmit`、`storefront.footer`、`storefront.chat`、`theme.home.after`。
+- 外部 iframe 必须声明在 `allowedHosts` 中；静态资源由独立 assets Worker 提供并带 CSP。
+
+## Marketplace
+
+`/admin/marketplace` 通过 OAuth 2.0 Device Flow 连接签名插件市场，可浏览目录、预检、下载并安装发布版本，检查/应用更新。预检会验证市场证明、manifest/trust/bundle 哈希、发布者指纹、发布者签名和 `engines.edgecart`。相关配置为 `MARKETPLACE_ORIGIN`、`MARKETPLACE_TRUSTED_KEYS`、`MARKETPLACE_TOKEN_KEY`、`EDGECART_VERSION`。
+
+Marketplace 仍是基础设施阶段：契约与客户端包为 workspace 私有，公开市场、按发布者计费、百分比金丝雀与独立平台管理员角色尚未实现。
+
+## 进一步阅读
+
+- [构建插件](/edgecart/guides/build-a-plugin/)
+- [插件 Manifest 参考](/edgecart/reference/plugin-manifest/)
+- [已知限制](/edgecart/reference/known-limitations/)

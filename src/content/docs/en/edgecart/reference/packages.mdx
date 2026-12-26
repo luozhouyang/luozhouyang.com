@@ -1,0 +1,79 @@
+---
+title: Package Responsibilities
+description: Responsibilities and key dependencies of each package, Worker, and example in the EdgeCart workspace.
+sidebar:
+  order: 3
+---
+
+All versions are `0.1.0` (`@edgecart/marketplace-contract` is `1.0.0`). Unless noted otherwise, packages are workspace-private and consume `src/index.ts` directly; they are not published to npm.
+
+## Apps and Workers
+
+| Package | Location | Responsibilities |
+| --- | --- | --- |
+| `edgecart` | `apps/edgecart` | Main app: storefront SSR, admin UI, Hono API, Better Auth, D1 schema migrations |
+| `@edgecart/outbox` | `apps/edgecart/workers/outbox` | Transactional outbox draining, queue consumption, webhook/email/plugin actions, cleanup and Marketplace updates |
+| `@edgecart/plugin-kernel` | `apps/edgecart-plugins` | Plugin release control plane, `/v1` publish API, Dynamic Workers host RPC |
+| `@edgecart/plugin-assets` | `apps/edgecart-plugin-assets` | Serve plugin static assets from R2 with security response headers/CSP |
+
+## Commerce
+
+| Package | Responsibilities | Dependencies (`@edgecart/*`) |
+| --- | --- | --- |
+| `@edgecart/commerce` | Compatibility facade, re-exports only | Nine commerce packages |
+| `@edgecart/commerce-core` | Schemas, row types, DTO mapping, database, errors, payment contracts, shared utilities | `contract` |
+| `@edgecart/commerce-sales` | Stores, currencies, regions, channels, API keys, customers, groups, segments, tax, promotions | `api-schemas`, `core`, `contract` |
+| `@edgecart/commerce-catalog` | Products, variants, categories, collections, prices, inventory, translations, search, metafields | `api-schemas`, `core`, `contract` |
+| `@edgecart/commerce-observability` | Audit, outbox, webhooks, email delivery and cleanup | `api-schemas`, `core`, `contract` |
+| `@edgecart/commerce-cart` | Carts, totals, promotions, gift card redemption, completion | `api-schemas`, `core`, `catalog`, `sales`, `contract` |
+| `@edgecart/commerce-storefront` | Storefront config resolution and storefront read-only queries | `core`, `catalog`, `sales`, `contract` |
+| `@edgecart/commerce-orders` | Orders, drafts, edits, fulfillment, manual payments | `api-schemas`, `core`, `cart`, `observability`, `contract` |
+| `@edgecart/commerce-payments` | Payment collections/sessions, capture/refund, webhooks and reconciliation | `api-schemas`, `core`, `cart`, `observability`, `orders`, `contract` |
+| `@edgecart/commerce-order-changes` | Returns, claims, exchanges | `api-schemas`, `core`, `catalog`, `sales`, `observability`, `payments`, `contract` |
+
+Dependency directions are enforced by `scripts/check-commerce-boundaries.mjs`.
+
+## Contracts, validation, and clients
+
+| Package | Responsibilities | Dependencies |
+| --- | --- | --- |
+| `@edgecart/contract` | Zero-dependency API DTOs, status unions, and runtime enum arrays | None |
+| `@edgecart/api-schemas` | Zod request body validation | `core`, `contract` |
+| `@edgecart/admin-api` | Framework-agnostic Admin API client (including image upload) | `contract` |
+| `@edgecart/storefront-api` | Storefront API client and config bootstrap | `contract` |
+| `@edgecart/infra` | General utilities with no internal dependencies: hashing, stable serialization, SemVer, byte/resource limits, etc. | None |
+
+## Plugins
+
+| Package | Responsibilities | Dependencies |
+| --- | --- | --- |
+| `@edgecart/plugin-sdk` | Manifest parsing, trust hashes, hook types and data views, SemVer compatibility, Ed25519 signing | `contract`, `infra` |
+| `@edgecart/plugin-blocks` | Declarative Block Kit parsing, settings fields, admin pages, and storefront slot contracts | `contract`, `plugin-sdk` |
+| `@edgecart/plugin-runtime` | Installation lifecycle, hook dispatch, Dynamic Worker invocation, bridge, settings encryption, delivery retries | `cart`, `catalog`, `core`, `contract`, `infra`, `plugin-blocks`, `plugin-sdk` |
+| `@edgecart/plugin-registry` | Publishers/API keys, release approval, usage counting, and rate limiting | `core`, `contract`, `plugin-sdk` |
+| `@edgecart/plugin-cli` | Plugin CLI: `keygen`, `validate`, `publish` | `plugin-sdk` |
+
+## Themes
+
+| Package | Responsibilities | Dependencies |
+| --- | --- | --- |
+| `@edgecart/theme-sdk` | Manifest/template/settings parsing, constants, trust hashes, error types | `infra` |
+| `@edgecart/theme-package` | Zip reading, path safety, CSS scanning, package limits, validation reports | `infra`, `theme-sdk` |
+| `@edgecart/theme-renderer` | React renderer for templates, sections, and documents; registry, error boundary, tokens | `theme-sdk` |
+| `@edgecart/theme-runtime` | Publish, install, consent, upgrade/rollback, activate, draft/publish, preview, assets and resolution | `core`, `infra`, `theme-package`, `theme-sdk` |
+| `@edgecart/theme-cli` | Theme CLI: `validate`, `pack` | `infra`, `theme-package`, `theme-sdk` |
+
+## Marketplace and merchant rules
+
+| Package | Responsibilities | Dependencies |
+| --- | --- | --- |
+| `@edgecart/marketplace-contract` | Plugin manifest/signature re-exports, release attestations, transparency checkpoints, wire DTOs, SemVer compatibility; can `build` a standalone dist | `contract`, `plugin-sdk` |
+| `@edgecart/marketplace-api` | Marketplace `/api/v1` client (Device Flow, catalog, preflight, download, updates, etc.) | `contract`, `marketplace-contract` |
+| `@edgecart/merchant-rules` | Deterministic merchant rules DSL: validation and evaluation | `api-schemas`, `cart`, `core`, `contract` |
+
+## Examples
+
+| Path | Description |
+| --- | --- |
+| `examples/plugins/loyalty` | Minimal sandbox plugin: `cart:calculate` discount proposal, settings field, admin callout block |
+| `examples/themes/starter` | Minimal declarative theme: layout + index templates, CSS, and settings examples |

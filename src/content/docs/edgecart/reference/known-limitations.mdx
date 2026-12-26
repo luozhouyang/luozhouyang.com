@@ -1,0 +1,80 @@
+---
+title: 已知限制
+description: EdgeCart 当前实现的边界、未完成能力与需要人工运维的场景。
+sidebar:
+  order: 6
+---
+
+以下限制来自当前代码与 README 的 Known limitations。使用或扩展平台前请先确认这些边界。
+
+## 支付与订单
+
+- Stripe 一个 PaymentIntent 只支持一次 capture；部分 capture 会释放剩余可捕金额。`manual` 提供方支持累计 capture。
+- 只有 `pending` 与 `requires_action` 的退款尝试等待后续 Webhook；失败/取消尝试保留为审计行但不消耗可退余额。超额的晚到成功事件被数据库触发器拒绝并记录日志，不会无限重试。
+- 购物车行价格在添加/更新、修改客户或区域时快照；之后的目录或价格表变化不会追溯修改已有行。
+- 结账需要同时配置同一 Stripe 账号下的 secret 与 publishable key；否则非零金额购物车被支付门禁阻止。
+- 需要配送的购物车必须带运费方式；没有可用 shipping option 时无法完成。
+- 后台订单页的售后退款只记录账面；实际资金流转需要在支付面板显式 capture/refund。
+- 订单编辑不能把行数量降到已履约/已发货/已签收或已申请退货数量以下，也不能降低已 capture 金额；减少到低于已用礼品卡总额会失败（`gift_card_total_exceeded`）。
+- 礼品卡需要 `GIFT_CARD_ENCRYPTION_KEY`；完整卡密只在显式 Reveal 时显示，确认邮件不包含完整卡密。
+- 客户消费统计只统计非取消、非删除、非草稿订单；访客订单不归属客户。旧数据或缺失行需 `POST /api/customer-stats/rebuild` 校准。
+
+## 目录、搜索与元字段
+
+- 商品全文检索仅使用 D1 FTS5（porter 词干 + 末词前缀 + 本地化 bm25）；没有外部搜索、同义词或拼写容错。本地化查询在无可见匹配时才回退基础索引。
+- 搜索文档可由管理员用 `POST /api/admin/search/rebuild` 修复；重建按页分批，不是跨店原子事务，但幂等可重跑。绕过应用层的直接改库仍可能造成漂移。
+- 元对象与元字段翻译未实现；插件不能读写元字段。
+- 元字段约束：单值 ≤ 16 KiB、单 owner 活跃值 ≤ 64 KiB、单次 upsert ≤ 200 个值/128 KiB、定义路由 body ≤ 64 KiB；列表类校验上限 1000；正则未做完整 ReDoS 防护（假设由可信店铺管理员编写）。
+- 区域国家信息在新增/更新时按内置 ISO 3166 校验并填充；历史行保留旧的空字段/显示名。
+
+## Admin UI 与操作限制
+
+- 销售渠道与商品的绑定目前没有 Admin UI 入口，需要通过 Admin API 的 `salesChannelIds` 字段；未绑定到店面发布密钥渠道的商品不会出现在店面。
+- 后台没有店铺切换器；部署店铺由 bootstrap 选择最老的非删除店铺。
+- 部分列表/选择器分页或上限：分类/集合/设置自定义数据/库存按 100 条；客户与客户组按 20 条（组员选择器 10 条/页、可搜索）；商品编辑器的实体元字段定义最多加载 100 个；订单编辑的商品搜索为 `limit=10`。
+- 库存条目创建/编辑在 `/admin/inventory`，变体与库存条目的关联仍在商品编辑器内完成。
+- 订单编辑的商品选择器对跨页已选 id 保留在表单状态，但显示标签需要点击加载更多后才出现。
+- 区域/运费选项等部分配置没有完整后台管理界面，需要 API。
+- 未保存修改保护覆盖部分编辑器；嵌套/元字段与订单的某些草稿保护未纳入浏览器 E2E。
+
+## 上传与清理
+
+- 上传限制 5 MiB，只支持 PNG/JPEG/GIF/WebP/AVIF，按文件签名校验内容类型。
+- 没有 `UPLOADS` R2 绑定返回 `uploads_unavailable`。
+- 清理默认 dry-run；只有设置 `UPLOAD_CLEANUP_DRY_RUN=false` 才删除。保留被商品图片、商品/变体/库存条目缩略图与店铺 logo 引用的对象；其余在上传 24 小时后可删。
+
+## Outbox、Webhook 与邮件
+
+- 队列至少一次投递；消费者与下游必须按事件 `id` 幂等。Outbox 每次 cron 选择有限数量的店铺轮转，超出窗口的店铺会在后续轮次处理。
+- 外部 Webhook 的 URL 校验是词法的；DNS 重绑定到内网无法在 Workers 内检测，只订阅可控端点。重试最多 5 次；`410` 停用端点；通配仅支持 `["*"]`，不支持 `order.*`。
+- 本地队列/绑定是模拟的；远端部署必须创建 `edgecart-outbox` 与 `edgecart-outbox-dlq` 并单独部署 outbox Worker。
+- Outbox Worker 不会自动继承主应用的邮件密钥，需要单独配置。
+- 没有配置邮件传输时订单邮件保持 pending，认证邮件跳过；配置后不会丢历史订单邮件。
+- 邮件中的订单链接需要 `STOREFRONT_URL` 或店铺 `domain`；都没有时省略链接。
+
+## 插件平台
+
+- 插件注册表的运营模型是自托管/单运营者：店铺管理员可审核全实例使用的发布；没有独立平台管理员角色、公开市场、按发布者计费、百分比金丝雀或硬性月度配额。`PLATFORM_ADMIN_EMAILS` 未设置时注册表 API fail closed。
+- Marketplace 为基础设施阶段：契约/客户端为 workspace 私有，公开市场未发布；修改 `MARKETPLACE_ORIGIN` 在已导入 release 后被拒绝，需要手工清理旧 origin 数据。
+- 升级与回滚是带同意的完整版本切换；yanked/revoked 版本被读取栅栏阻止，但不会自动卸载已安装插件。
+- 插件 `secret` 设置用 AES-256-GCM 加密；未设置 `PLUGIN_ENCRYPTION_KEY` 时从 `TOKEN_SECRET` 派生，轮换需使用 previous key。
+- `httpFetch` 按 URL 字面量拒绝私有/回环/链路本地/元数据/unique-local/IPv4 映射地址；DNS 重绑定无法检测，`allowedHosts` 必须由你信任。
+- kernel 的 `/v1` 发布 API 自身没有限流绑定，公网部署需加 WAF/限流；请求体与插件响应有硬字节上限。
+- 异步插件 action 至少一次；插件必须去重。远程负载/渗透测试与公开发布前安全评审尚未完成。
+- 插件不能读写元字段；商家规则 DSL 是确定性规则，不支持任意商家 JavaScript 或 Durable Object facets。
+
+## 主题
+
+- 仅支持声明式主题；`sandboxed` 运行时不能安装；主题包禁止 JavaScript；`extends` 继承暂不支持。
+- 主题 v1 只有宿主内置 section 类型；不能自带 React 组件。
+- 资源与设置使用无操作的主题缓存（每次请求读取最新状态），尚未接入 KV 缓存。
+- 预览令牌 15 分钟有效；生产必须配置 `THEME_PREVIEW_SECRET`，否则签名失败。
+- `THEME_ENGINE=off` 只退回旧的 `StorefrontShell` SSR，没有客户端主题回退。
+- 主题从基线补齐未声明的模板；缺失/损坏模板时回退基线，不会让店面白屏。
+
+## 部署与环境
+
+- 插件 kernel 的 Dynamic Workers 需要 Workers Paid 计划。
+- 远端 D1 迁移与应用部署分离，必须先迁移。
+- 主应用、outbox、kernel、assets 各有独立配置与密钥；远端修改需要逐项设置。
+- 本地开发凭证放在 `.dev.vars`，全部被 gitignore；不要把真实密钥写入仓库。

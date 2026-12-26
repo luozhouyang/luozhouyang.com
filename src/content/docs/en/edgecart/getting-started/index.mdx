@@ -1,0 +1,48 @@
+---
+title: Getting started
+description: Prepare local dependencies, start EdgeCart, and get your first store, products, and storefront running.
+sidebar:
+  order: 1
+  group:
+    label: Getting started
+---
+
+This page lays out the learning path and local environment requirements. EdgeCart local development runs entirely in Cloudflare's local emulation runtime: `cf dev` provides local D1, R2, Queue, and Email bindings, so you usually do not need to log in to a Cloudflare account first.
+
+## Local prerequisites
+
+| Dependency | Requirement | Purpose |
+| --- | --- | --- |
+| Node.js | 22.12 or later (CI uses 22) | Run Vite, Drizzle, Better Auth CLI, tests |
+| pnpm | 12.31.0 (`corepack enable` matches automatically) | Workspace dependencies and scripts |
+| Chrome/Chromium | Optional | Real-browser E2E via `pnpm test:browser` |
+| Cloudflare account | Optional | Create remote D1, deploy Workers |
+| Stripe test account | Optional | Walk through storefront checkout |
+| `stripe` CLI | Optional | Forward local payment webhooks |
+
+## Learning path
+
+<CardGrid>
+  <Card title="Installation" icon="ph:download-simple" href="/en/edgecart/getting-started/installation/">
+    Run bootstrap, configure .dev.vars, and start the main app and auxiliary Workers.
+  </Card>
+  <Card title="First store and products" icon="ph:rocket-launch" href="/en/edgecart/getting-started/first-store/">
+    Create an account, initialize the deployment store, add products, and view the storefront.
+  </Card>
+  <Card title="Project structure" icon="ph:folders" href="/en/edgecart/getting-started/project-structure/">
+    Learn what goes in the apps, Workers, domain packages, and extension packages.
+  </Card>
+</CardGrid>
+
+## Shortest path
+
+```bash
+pnpm bootstrap
+cp apps/edgecart/.dev.vars.example apps/edgecart/.dev.vars
+# Set BETTER_AUTH_SECRET in apps/edgecart/.dev.vars
+pnpm dev
+```
+
+Open `http://localhost:3000`. The admin console is at `/admin`, and the API health check is at `/api/health`.
+
+Continue with [Installation](/en/edgecart/getting-started/installation/) to learn what each step does, how to start the optional Workers, and how to handle common issues.

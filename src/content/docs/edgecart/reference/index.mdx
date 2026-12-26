@@ -1,0 +1,36 @@
+---
+title: 参考
+description: EdgeCart 的命令、环境变量、API 分组、包职责、扩展契约与已知限制。
+sidebar:
+  order: 5
+  group:
+    label: 参考
+---
+
+<CardGrid>
+  <Card title="命令" icon="ph:terminal-window" href="/edgecart/reference/commands/">
+    根目录脚本、应用脚本、Worker 脚本与 CLI 用法。
+  </Card>
+  <Card title="环境变量" icon="ph:sliders" href="/edgecart/reference/environment-variables/">
+    主应用、outbox、插件 kernel 与资源 Worker 的绑定与密钥。
+  </Card>
+  <Card title="API 分组概览" icon="ph:webhooks-logo" href="/edgecart/reference/api-overview/">
+    按资源分组的 API、鉴权方式、错误结构与通用约定。
+  </Card>
+  <Card title="包职责" icon="ph:package" href="/edgecart/reference/packages/">
+    workspace 包的职责、入口与关键依赖。
+  </Card>
+  <Card title="插件 Manifest" icon="ph:puzzle-piece" href="/edgecart/reference/plugin-manifest/">
+    字段、能力、hook、限制与错误码。
+  </Card>
+  <Card title="主题包" icon="ph:palette" href="/edgecart/reference/theme-package/">
+    theme.json、模板、设置、section、槽位与包限制。
+  </Card>
+  <Card title="已知限制" icon="ph:warning" href="/edgecart/reference/known-limitations/">
+    当前实现边界与尚未完成的能力。
+  </Card>
+</CardGrid>
+
+## 源码作为最终依据
+
+本参考按当前代码状态编写。接口字段以 `packages/contract` 与 `packages/api-schemas` 为准，Worker 绑定以各 `cloudflare.config.ts` 为准，扩展契约以 `packages/plugin-sdk` 与 `packages/theme-sdk` 为准。若文档与源码不一致，以源码为准并欢迎修正文档。

@@ -1,0 +1,59 @@
+---
+title: 测试
+description: EdgeCart 测试套件的分层、运行方式与编写原则。
+sidebar:
+  order: 2
+---
+
+所有测试都使用 Cloudflare 官方 Workers Vitest 集成（`@cloudflare/vitest-plugin`）或真实 Chrome（`playwright-core`），不在 Node 中模拟 Workers API。
+
+## 套件一览
+
+| 命令 | 配置/脚本 | 范围 |
+| --- | --- | --- |
+| `pnpm test` | `vitest.unit.config.mts` | `tests/unit` 纯逻辑：金额/税舍入、定价、促销、元字段、ID、分页、ISO 3166、API 客户端、插件 manifest/块/加密、主题包与渲染器 |
+| `pnpm test:integration` | `vitest.workers.config.mts` | `tests/integration`，真实 D1 迁移、真实 HTTP 路由、队列与 cron 控制器、Stripe Webhook 验签 |
+| `pnpm test:cli` | 包内 `node --test` | `plugin-cli` 与 `theme-cli` 的 CLI 行为 |
+| `pnpm test:boundaries` | `scripts/check-package-boundaries.mjs` | theme 包不得导入 plugin 包；`infra` 不得依赖任何 `@edgecart/*` |
+| `pnpm test:storefront-ssr` | `scripts/check-storefront-ssr.mjs` | 店面 SSR 硬性约束（无客户端主题/config 回退、no-store 头、禁止 `THEME_SSR`） |
+| `pnpm test:ssr-routes` | 构建后 `vitest.ssr.config.mts` + `vitest.ssr-off.config.mts` | 对生产 Worker 构建产物做路由级 SSR：主题引擎开启与关闭两种模式 |
+| `pnpm test:browser` | `scripts/test-*-browser.mjs` | 构建后驱动真实 Chrome 跑店面与后台 E2E |
+| `pnpm test:all` | 串联以上全部 | 完整门禁 |
+
+另有 `node scripts/check-commerce-boundaries.mjs` 与 `node packages/commerce/scripts/check-exports.mjs --check`，由 CI 直接执行，分别检查领域包依赖图和 facade 导出快照。
+
+## 集成测试如何工作
+
+- `vitest.workers.config.mts` 通过 `readD1Migrations` 读取 `apps/edgecart/drizzle/migrations`，作为 `TEST_MIGRATIONS` 注入；`tests/integration/setup.ts` 在每个测试文件开始时用 `applyD1Migrations` 应用。
+- 每个测试文件拥有隔离的本地存储；文件内用例共享数据库，使用 `resetDatabase()` 在用例间清空表。
+- HTTP 测试直接 `app.request(...)` 调用真实 Hono 应用；队列与 cron 使用 `createMessageBatch`、`getQueueResult`、`createScheduledController`。
+- 测试绑定镜像生产配置：D1、R2、queue producer、模拟 `EMAIL`、限流器与必要密钥（`THEME_PREVIEW_SECRET`、`GIFT_CARD_ENCRYPTION_KEY` 等）。
+
+## 浏览器 E2E 如何工作
+
+`pnpm test:browser` 会先执行 `pnpm build`，然后：
+
+- 每个脚本创建隔离的临时 D1，应用迁移并写入种子数据；
+- 生成临时 Vite preview 配置与状态目录，剥离可选的插件 kernel service binding；
+- 在空闲端口启动 `vite preview`，用 `playwright-core` 启动本机 Chrome（可用 `CHROME_PATH` 指定）；
+- 失败条件包括页面错误、hydration 不匹配、意外控制台错误、失败的同源资源请求，以及后台对同源 `/api/*` 的意外失败响应。
+
+## 如何选择测试
+
+| 改动 | 最小验证 |
+| --- | --- |
+| 纯函数、金额/促销/定价计算 | `pnpm test` 中对应文件 |
+| API 路由、领域服务、D1 行为 | `pnpm test:integration` 中对应文件 |
+| 包依赖或导出面 | `pnpm test:boundaries` + commerce 边界/导出脚本 |
+| 店面渲染、主题加载、客户端 bundle | `pnpm test:storefront-ssr`、`pnpm build`、`pnpm test:ssr-routes` |
+| 后台/店面交互、hydration | 构建后对应 `test:browser:*` 脚本 |
+| 插件/主题 CLI | `pnpm test:cli` |
+| 绑定变更 | `cf-typegen` + `pnpm typecheck` |
+
+## 编写原则
+
+- 测试要能捕捉消费者可见的回归：API 状态码与错误 code、金额与库存变化、幂等重放、权限边界，而不是只验证“不抛异常”。
+- 每个测试自包含：不依赖其它测试留下的数据；集成测试在同一个文件内用 `resetDatabase()` 隔离。
+- 测试不访问外部网络；Stripe 使用 SDK 的签名验证与本地 fixture。
+- 浏览器 E2E 很慢，只在覆盖真实交互与 hydration 时添加，用现有脚本模式与允许列表，不要为通过而放宽失败条件。
+- 新增迁移后，CI 会用 `pnpm db:generate` + `git diff` 检查迁移是否与 schema 同步；本地提交前也执行一次。

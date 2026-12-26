@@ -1,0 +1,88 @@
+---
+title: Plugin platform
+description: Manifest, capability model, sandbox runtime, hooks, registry, and Marketplace for EdgeCart plugins.
+sidebar:
+  order: 6
+---
+
+Plugins keep untrusted code outside the main application isolate. The control plane (publishers, releases, store installations, consent, settings, KV, invocation logs, audit) is stored in the main app's D1; `apps/edgecart-plugins` is an independent Worker that holds the Dynamic Workers `LOADER` and R2 bundle storage. The main app and the outbox Worker access it through the `PLUGIN_KERNEL` service binding.
+
+## Components
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| Plugin SDK | `packages/plugin-sdk` | Manifest parsing, trust hash, hook types, Ed25519 signing, and SemVer checks |
+| Plugin runtime | `packages/plugin-runtime` | Install/upgrade/uninstall, hook dispatch, Dynamic Worker invocation, bridge, settings encryption, delivery retries |
+| Plugin registry | `packages/plugin-registry` | Publishers and API keys, release approval, usage counting, platform admin permissions |
+| Plugin blocks | `packages/plugin-blocks` | Validation and slot contracts for declarative Block Kit in the admin and storefront |
+| Plugin kernel | `apps/edgecart-plugins` | `/v1` external release API, RPC host, Dynamic Worker loading |
+| Plugin assets | `apps/edgecart-plugin-assets` | Serves plugin iframe/script/style assets from a separate origin |
+| Admin UI | `apps/edgecart/src/routes/admin/plugins*.tsx`, `plugin-registry.tsx` | Install, enable, settings, invocation logs, console, and registry management |
+
+## Manifest and capabilities
+
+The manifest is versioned JSON (`schemaVersion: 1`) declaring:
+
+- Identity and version: `id` (`publisher.slug`), `name`, `version` (SemVer), `description`, `license`, `publisher`, `engines.edgecart`.
+- Runtime: currently `sandboxed` (another `native` value remains only in types).
+- Capabilities: allowlist including `catalog:read`, `discounts:propose`, `settings`, `storage`, `admin:ui`, `storefront:ui`, `network:request`, etc.
+- Hooks: such as `cart:calculate`, `checkout:validate`, `order:created`, `admin:interaction`, `storefront:slot`.
+- Resources and limits: `allowedHosts`, `storage` collection/index definitions, `limits` (`cpuMs` 1–100, `subRequests` 0–50, `wallMs` 1–5000), `routes`, `assets`.
+- UI: `admin.pages/settings/blocks/orderPanel`, `storefront.slots`, all rendered by the host using restricted declarative blocks.
+
+The manifest is at most 64 KiB, with nesting no deeper than 20 levels and no more than 5,000 nodes. A stable trust hash is computed after parsing; installation and upgrades ask the merchant to consent to the complete capability set.
+
+## Hooks and execution semantics
+
+Hooks fall into several categories, defined in `PLUGIN_HOOK_DEFINITIONS`:
+
+| Type | Examples | Failure semantics | Budget |
+| --- | --- | --- | --- |
+| filter | `product:beforeRender`, `cart:calculate`, `order:beforeCreate` | Mostly `open`; `cart:calculate` is `closed` | 20–50ms |
+| policy | `discount:validate`, `checkout:validate`, `checkout:beforeComplete` | `closed` | 20–50ms |
+| provider | `shipping:rates` | `open` | 100ms |
+| action | `order:created`, `order:paid`, `order:fulfilled`, `order:cancelled`, `refund:created` | `retry` (async at least once) | — |
+| lifecycle | `plugin:install/activate/deactivate/upgrade/uninstall` | `closed` | — |
+| UI | `storefront:slot`, `admin:order-panel` | `omit` | — |
+| admin / storefront action | `admin:interaction`, `storefront:action` | 500ms / 50ms | Limited by budget |
+
+- Each synchronous hook allows at most 3 plugins to participate (`MAX_SYNC_PLUGINS_PER_HOOK`).
+- Synchronous call failures are handled according to the table above: `closed` blocks the operation, `open` ignores the failure and continues, and `omit` skips rendering that block.
+- Discounts/shipping returned by plugins are only **proposals**; the host re-validates amounts and cumulative caps.
+- Asynchronous actions are driven by outbox events and delivered at least once; plugins must be idempotent by `event_id`.
+
+## Sandbox bridge and security
+
+Plugins run in a Dynamic Worker and access restricted host interfaces using an invocation token:
+
+- `catalogGetProduct`, `cartGet`, `settingsGet/Set`, `storageGet/Put/Delete`, `httpFetch`
+- Hard byte limits on requests and responses (request body 64 KiB, response body 256 KiB, response headers 50 headers / 8 KiB)
+- `httpFetch` rejects private, loopback, link-local, metadata, unique-local, and IPv4-mapped addresses at the URL literal level; and only allows `allowedHosts` declared in the manifest or an explicit unrestricted capability
+- `secret` settings are stored encrypted with AES-256-GCM (`PLUGIN_ENCRYPTION_KEY`, defaulting to derivation from `TOKEN_SECRET`; supports previous key rotation), and the API is write-only with no read, never serializing secrets into the invocation context
+- `secret_headers` can map secrets to outbound request headers on specified egress hosts, so secrets never pass through plugin code
+
+## Publishing, installation, and upgrade
+
+1. At `/admin/plugin-registry` (requires `PLATFORM_ADMIN_EMAILS`), create a publisher and generate a one-time publisher API key.
+2. Use the plugin CLI to generate an Ed25519 key pair, validate the manifest, sign the bundle, and publish it to the kernel's `/v1/releases`.
+3. The operator reviews the release in the registry (approve/reject).
+4. A store admin installs at `/admin/plugins`: reviews capabilities and consents, configures settings, enables/disables, and views invocation logs and the console.
+5. Upgrades/rollbacks are also full version switches with consent; yanked/revoked releases remain blocked by the read fence.
+
+## Storefront and admin UI
+
+- Plugins cannot inject JavaScript/CSS/HTML into the admin; admin pages are host-rendered declarative blocks (tables, forms, stats, charts, actions), and interactions are answered by the plugin in the sandbox via `admin:interaction`.
+- Storefront slots are a fixed host-defined set: `product.detail.below`, `product.detail.sidebar`, `cart.footer`, `cart.empty`, `checkout.beforeSubmit`, `storefront.footer`, `storefront.chat`, `theme.home.after`.
+- External iframes must be declared in `allowedHosts`; static assets are served by the separate assets Worker with CSP.
+
+## Marketplace
+
+`/admin/marketplace` connects to the signed plugin marketplace via OAuth 2.0 Device Flow, supporting catalog browsing, preflight, downloading and installing released versions, and checking/applying updates. Preflight validates marketplace proofs, manifest/trust/bundle hashes, publisher fingerprints, publisher signatures, and `engines.edgecart`. Related configuration includes `MARKETPLACE_ORIGIN`, `MARKETPLACE_TRUSTED_KEYS`, `MARKETPLACE_TOKEN_KEY`, and `EDGECART_VERSION`.
+
+Marketplace is still at the infrastructure stage: the contract and client packages are workspace-private, and a public marketplace, per-publisher billing, percentage canary releases, and an independent platform admin role are not yet implemented.
+
+## Further reading
+
+- [Build a plugin](/en/edgecart/guides/build-a-plugin/)
+- [Plugin manifest reference](/en/edgecart/reference/plugin-manifest/)
+- [Known limitations](/en/edgecart/reference/known-limitations/)

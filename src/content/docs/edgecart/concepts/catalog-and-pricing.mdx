@@ -1,0 +1,59 @@
+---
+title: 商品与定价
+description: 商品、变体、分类集合、价格、库存、翻译与店面检索的模型。
+sidebar:
+  order: 3
+---
+
+商品目录由 `@edgecart/commerce-catalog` 拥有，价格计算与区域/货币、库存和客户组联动。店面只读取 `published` 状态的商品。
+
+## 核心对象
+
+| 对象 | 说明 |
+| --- | --- |
+| Product | 标题、handle、描述、状态（`draft` / `proposed` / `published` / `rejected`）、缩略图、媒体、标签、元字段、可折扣标记、礼品卡标记 |
+| Variant | 商品的可售单元：标题、SKU、条码、重量尺寸、是否管理库存、是否允许缺货订购、关联的选项值 |
+| Option / Option value | 商品选项（如 Size）与取值（如 M），用于组合变体 |
+| Category / Collection | 分类树与集合；分类可挂在父分类下，可设置激活与内部标记 |
+| Price list / Price | 按币种、区域、客户组等条件定价；商品变体价格从这里解析 |
+| Inventory item / Stock location | 库存条目与库存地点；变体通过关联表关联库存条目，按地点记录库存水平与预留 |
+| Metafield definition / value | 挂在商品、变体、分类、集合、订单、店铺、客户上的自定义字段 |
+| Translation | 按 locale 覆盖商品的可翻译字段；会同步影响本地化搜索文档 |
+
+## 价格解析
+
+- 所有金额都是整数最小货币单位；零小数币种（如 JPY）和三位小数币种（如 KWD）都按各自的最小单位处理。
+- `resolveStorefrontContext` 根据显式 `regionId`、否则 `currencyCode`、否则店铺默认货币构造定价上下文。
+- 店面商品响应返回 `variants[].calculatedPrice`，受区域/货币、数量（阶梯价）以及已登录客户的客户组规则影响。
+- 客户或客户组专属价格只在请求携带已登录客户会话时参与计算；访客读取对该类规则 fail closed。
+- 购物车行价格在添加/更新行、修改客户或区域时快照；之后的目录价格变更不会追溯修改已有行。
+
+## 库存与履约
+
+- 变体可设置 `manageInventory` 与 `allowBackorder`。
+- 库存按库存条目、库存地点和库存组件记录；购物车完成时产生预留，履约时消费预留并减少 `stocked_quantity`。
+- 创建履约要求已预留足够组件，除非变体不管理库存或允许缺货订购；取消未发货履约恢复库存与预留。
+- 后台的库存页面负责库存地点、库存条目与库存水平；商品编辑器负责把库存条目链接到变体。
+
+## 检索与翻译
+
+- 商品搜索是 D1 FTS5：查询会规范化成安全的 FTS 词项，使用 porter 词干（`boot` 能匹配 `boots`），最后一个词支持前缀匹配。
+- 基础搜索文档（`locale = ''`）由商品触发器维护；本地化搜索文档按 `(store_id, product_id, locale)` 存放在 `product_search_doc`、`product_search_doc_content` 和支持内容检索的 FTS5 表 `product_search_localized` 中。
+- 带 `x-medusa-locale` 或 `locale` 参数的店面搜索先查本地化索引，按 bm25 与请求排序；没有可见匹配时才回退基础索引。展示字段在匹配后还会应用翻译覆盖。
+- 新增/删除翻译会在同一 D1 batch 中重建受影响商品与 locale 的搜索文档；商品更新/恢复也会刷新本地化文档。
+- 索引漂移可由管理员调用 `POST /api/admin/search/rebuild` 修复（可只重建单个 `locale`）；重建按页处理、不是跨店原子的，但幂等，可重复执行。
+
+## 元字段
+
+- 定义按 owner type 分组，支持类型校验、选项、范围与正则等约束。
+- 单值上限 16 KiB，单 owner 活跃值上限 64 KiB，单次 upsert 最多 200 个值。
+- 目前元对象与元字段翻译未实现，插件不能读写元字段。
+
+## 后台入口
+
+- `/admin/products`、`/admin/products/<id>`：商品、变体、价格、图片、元字段。
+- `/admin/categories`：分类与集合。
+- `/admin/inventory`：库存地点与库存条目。
+- `/admin/settings/custom-data`：元字段定义。
+
+更细的字段约束与边界见[已知限制](/edgecart/reference/known-limitations/)。

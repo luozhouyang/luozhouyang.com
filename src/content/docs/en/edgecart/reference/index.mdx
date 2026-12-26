@@ -1,0 +1,36 @@
+---
+title: Reference
+description: EdgeCart commands, environment variables, API groups, package responsibilities, extension contracts, and known limitations.
+sidebar:
+  order: 5
+  group:
+    label: Reference
+---
+
+<CardGrid>
+  <Card title="Commands" icon="ph:terminal-window" href="/en/edgecart/reference/commands/">
+    Root scripts, app scripts, Worker scripts, and CLI usage.
+  </Card>
+  <Card title="Environment Variables" icon="ph:sliders" href="/en/edgecart/reference/environment-variables/">
+    Bindings and secrets for the main app, outbox, plugin kernel, and assets Worker.
+  </Card>
+  <Card title="API Groups Overview" icon="ph:webhooks-logo" href="/en/edgecart/reference/api-overview/">
+    API organized by resource, authentication methods, error shapes, and common conventions.
+  </Card>
+  <Card title="Package Responsibilities" icon="ph:package" href="/en/edgecart/reference/packages/">
+    Responsibilities, entry points, and key dependencies of workspace packages.
+  </Card>
+  <Card title="Plugin Manifest" icon="ph:puzzle-piece" href="/en/edgecart/reference/plugin-manifest/">
+    Fields, capabilities, hooks, limits, and error codes.
+  </Card>
+  <Card title="Theme Package" icon="ph:palette" href="/en/edgecart/reference/theme-package/">
+    theme.json, templates, settings, sections, slots, and package limits.
+  </Card>
+  <Card title="Known Limitations" icon="ph:warning" href="/en/edgecart/reference/known-limitations/">
+    Current implementation boundaries and capabilities not yet complete.
+  </Card>
+</CardGrid>
+
+## Source code is the final authority
+
+This reference is written against the current state of the code. Interface fields are governed by `packages/contract` and `packages/api-schemas`, Worker bindings by each `cloudflare.config.ts`, and extension contracts by `packages/plugin-sdk` and `packages/theme-sdk`. If documentation and source disagree, the source wins, and documentation fixes are welcome.

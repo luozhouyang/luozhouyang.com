@@ -1,0 +1,65 @@
+---
+title: 支付
+description: 支付集合、支付会话、授权与 capture、退款的模型，以及 Stripe 与 manual 提供方的差异。
+sidebar:
+  order: 5
+---
+
+支付能力由 `@edgecart/commerce-payments` 提供，通过 `PaymentProvider` 接口对接外部提供方。目前内置 `stripe` 与 `manual` 两种提供方。
+
+## 对象模型
+
+```text
+Cart ── PaymentCollection ── PaymentSession ── (provider) ── Payment ── Refund
+                                                                 │
+                                                                 └─ captures / refunds ledger
+```
+
+| 对象 | 说明 |
+| --- | --- |
+| Payment collection | 一次结账/订单的可支付总额与币种；金额来自购物车或订单 |
+| Payment session | 绑定一个提供方；保存 provider 返回的数据（如 Stripe PaymentIntent id 与 client_secret）与状态 |
+| Payment | 已建立的支付记录，累计 capture 与退款；引用外部提供方的 charge/intent |
+| Refund | 针对某笔支付的退款尝试，带状态与提供方引用 |
+
+所有金额为整数最小货币单位。数据库另有触发器与账本字段保证累计 capture/退款不超过已授权或已 capture 金额。
+
+## 支付流程
+
+1. 创建支付集合与支付会话，提供方创建外部 intent。
+2. 授权阶段同步提供方状态；Stripe 使用手动 capture（`capture_method: manual`），授权成功后状态为 `authorized`。
+3. 支付集合的 `authorizedAmount >= cart.total` 时购物车才能完成订单；零金额购物车例外。
+4. 后台或结账后可执行 capture（全量或允许的部分金额）。
+5. 退款可针对某笔支付执行，或由订单取消/售后流程触发。
+
+支付写操作使用幂等键：结账完成请求带 `Idempotency-Key`；capture、退款、提供方调用生成确定性 `idempotencyKey` 传给提供方。
+
+## 提供方差异
+
+| 能力 | Stripe | manual |
+| --- | --- | --- |
+| 外部支付 | 是 | 否（记录本地支付） |
+| 多次/累计 capture | 否；一个 PaymentIntent 只支持一次 capture，部分 capture 会释放剩余额度 | 是，支持累计 capture |
+| 授权后取消 | 调用 provider 取消/void | 本地状态流转 |
+| Webhook | 使用 `STRIPE_WEBHOOK_SECRET` 验签 | 需要 `PAYMENT_WEBHOOK_SECRET` |
+| 店面结账 | 需要 `STRIPE_SECRET_KEY` 与匹配账号的 `STRIPE_PUBLISHABLE_KEY` | 不用于店面 Stripe 元素 |
+
+Stripe 适配器只执行提供方调用；D1 写入、计数器、状态机和幂等重放由 `commerce-payments` 负责。
+
+## Webhook 与对账
+
+- 提供方事件入口：`POST /api/payments/webhooks/:provider`（Stripe 为 `/api/payments/webhooks/stripe`）。
+- 处理成功/失败/取消/退款等事件并更新支付与退款记录；重复投递不会重复记账。
+- 只有 `pending` 与 `requires_action` 的退款尝试会等待后续 Webhook；失败或取消的尝试作为审计行保留，不占用可退余额。
+- 超时状态可以在后台或通过提供方回查对账（`payment-reconcile` 逻辑位于领域包与路由层）。
+- 订单取消的提供方 void 带重试租约与 fencing token；已确认取消的标记避免重复 void。
+
+## 错误与状态
+
+- 支付相关失败通过共享错误结构返回，类型包括 `payment_authorization_error`（HTTP 422）、`conflict`（409）、`upstream_error`（502）等。
+- 支付余额不足、超额退款、状态不允许等由领域层拒绝，并返回稳定的 `code`。
+
+## 配置入口
+
+- Stripe：见[配置 Stripe](/edgecart/guides/configure-stripe/)。
+- 环境变量：见[环境变量](/edgecart/reference/environment-variables/)。

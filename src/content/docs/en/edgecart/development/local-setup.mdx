@@ -1,0 +1,83 @@
+---
+title: Local Development
+description: Common scripts, local processes, configuration files, and daily development workflow.
+sidebar:
+  order: 0
+---
+
+## Verify after installation
+
+```bash
+pnpm bootstrap
+cp apps/edgecart/.dev.vars.example apps/edgecart/.dev.vars
+# set BETTER_AUTH_SECRET, BETTER_AUTH_URL, TRUSTED_ORIGINS
+pnpm dev
+```
+
+For full steps and troubleshooting, see [Installation](/en/edgecart/getting-started/installation/).
+
+## Common scripts
+
+All scripts are run from the repository root.
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm bootstrap` | Install dependencies, create D1 if needed, and apply local migrations |
+| `pnpm dev` | Start the main app (`cf dev --port 3000`) and start the plugin kernel as an auxiliary Worker |
+| `pnpm build` | Build the main app and check storefront client bundle boundaries |
+| `pnpm preview` | Preview the built Worker |
+| `pnpm deploy` | Build the main app and run `cf deploy --prebuilt` |
+| `pnpm typecheck` | Type-check all domain packages, client packages, apps, outbox, and tests |
+| `pnpm test` | Unit tests (`vitest.unit.config.mts`) |
+| `pnpm test:integration` | D1/Workers integration tests (`vitest.workers.config.mts`) |
+| `pnpm test:browser` | Run storefront and admin Chrome E2E after building |
+| `pnpm test:all` | The above tests plus CLI, boundary, SSR, and browser gates |
+| `pnpm db:generate` | Generate Drizzle migrations |
+| `pnpm db:migrate:local` / `pnpm db:migrate:remote` | Apply local / remote migrations |
+| `pnpm ba:generate` | Generate the auth schema with the Better Auth CLI |
+| `pnpm stripe:listen` | Forward Stripe test events to the local machine |
+| `pnpm plugin:dev` / `pnpm plugin-assets:dev` | Start the plugin kernel / plugin assets Worker separately |
+| `pnpm --filter edgecart outbox:dev` | Start the outbox Worker |
+
+Scripts inside the main app package (`pnpm --filter edgecart <script>`) also include `cf-typegen`, `outbox:deploy`, `outbox:typegen`, etc.; see the [Commands reference](/en/edgecart/reference/commands/) for the full list.
+
+## Local processes
+
+```text
+main app edgecart        http://localhost:3000
+plugin kernel            started by pnpm dev as an auxiliary Worker
+plugin assets Worker     optional: pnpm plugin-assets:dev
+outbox Worker            optional: pnpm --filter edgecart outbox:dev
+```
+
+- The plugin kernel started by `pnpm dev` shares local D1/R2 state with the main app; calling plugins requires setting `TOKEN_SECRET`.
+- When running `pnpm plugin:dev` separately, the kernel reads `apps/edgecart-plugins/.dev.vars`, which is not shared with the main app's `.dev.vars`.
+- The outbox Worker reads its own configuration; in remote deployments its secrets are also not inherited from the main app.
+
+## Configuration files
+
+| File | Description |
+| --- | --- |
+| `apps/edgecart/.dev.vars` | Local secrets (gitignored); template is `.dev.vars.example` |
+| `apps/edgecart/cloudflare.config.ts` | Main app bindings and Worker name |
+| `apps/edgecart/vite.config.ts` | Vite, Cloudflare plugin, TanStack Start, and the auxiliary kernel Worker |
+| `apps/edgecart/workers/outbox/cloudflare.config.ts` | Outbox Worker queues, cron, and bindings |
+| `apps/edgecart-plugins/.dev.vars` | Secrets when running the kernel standalone |
+| `apps/edgecart-plugin-assets/cloudflare.config.ts` | Assets Worker R2 and CSP configuration |
+
+## Local persistent data
+
+Local D1, R2, Queue, and simulated email are persisted by the Cloudflare local runtime in the `.wrangler` / `.cloudflare` state directories (which are gitignored). The simplest way to reset local data is to delete the corresponding state directory and then re-run `pnpm --filter edgecart db:migrate:local`; before doing so, confirm there is no data you need to keep.
+
+## Type generation
+
+After modifying Worker bindings or service bindings, run:
+
+```bash
+pnpm --filter edgecart cf-typegen
+pnpm --filter @edgecart/outbox cf-typegen
+pnpm --filter @edgecart/plugin-kernel cf-typegen
+pnpm --filter @edgecart/plugin-assets cf-typegen
+```
+
+Otherwise, `Env` types may be out of sync with `cloudflare.config.ts`.

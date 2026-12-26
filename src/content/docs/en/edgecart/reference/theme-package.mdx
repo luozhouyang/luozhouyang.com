@@ -1,0 +1,110 @@
+---
+title: Theme Package
+description: theme.json fields, templates/sections/slots, settings types, package limits, and validation rules.
+sidebar:
+  order: 5
+---
+
+A theme package is a zip (or directory) containing `theme.json`, template files declared in the manifest, and CSS. Theme schema v1 supports only the declarative runtime and does not allow JavaScript or `extends` inheritance.
+
+## Manifest fields
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "theme",
+  "id": "acme.starter",
+  "name": "Acme Starter",
+  "version": "1.0.0",
+  "description": "A minimal declarative EdgeCart theme.",
+  "license": "MIT",
+  "publisher": { "id": "acme", "name": "Acme" },
+  "engines": { "edgecart": "^0.1.0" },
+  "runtime": "declarative",
+  "capabilities": [],
+  "allowedHosts": [],
+  "settings": [],
+  "templates": ["layout", "index"],
+  "slots": ["theme.home.after"],
+  "assets": { "css": "assets/theme.css", "js": null }
+}
+```
+
+| Field | Constraint |
+| --- | --- |
+| `schemaVersion` | Must be `1` |
+| `kind` | Must be `"theme"` |
+| `id` | `publisher.slug` form |
+| `name` / `version` | Non-empty string / SemVer |
+| `engines.edgecart` | Valid SemVer range; compared against `EDGECART_VERSION` on install |
+| `runtime` | `declarative` or `sandboxed`; currently only `declarative` can be installed |
+| `capabilities` | Allowed values: `catalog:read`, `cart:read`, `checkout:read`, `network:request`; declarative themes must use an empty array |
+| `allowedHosts` | Must be empty for declarative themes |
+| `extends` | The field can be parsed, but validation rejects it with `THEME_INHERITANCE_UNSUPPORTED` |
+| `settings` | Array of settings fields (see below) |
+| `templates` | Non-empty list of unique template keys |
+| `slots` | Plugin slots declared by the theme (`publisher.slug` form) |
+| `assets.css` | Must start with `assets/` and end with `.css` |
+| `assets.js` | Must be `null` |
+| `preview` | Optional; preview image path |
+| `limits` | Optional `{ cpuMs?, subRequests?, wallMs? }` (reserved for future runtime) |
+
+## Settings fields
+
+| `type` | Additional fields |
+| --- | --- |
+| `heading` | `label`; grouping only, produces no value |
+| `text`, `textarea` | `default?` string |
+| `color` | `default?` must be `#rrggbb` or `#rrggbbaa` |
+| `font`, `image` | `default?` must be a relative asset path or font id; external links and `javascript:`/`data:` are prohibited |
+| `number`, `range` | `default?`, `min?`, `max?`, `step?` (positive) |
+| `checkbox` | `default?` boolean |
+| `select` | `options: [{ label, value }]` non-empty, `default?` |
+
+Common fields: `name` matches `^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)*$` and is unique, `label` non-empty, `required?`, `description?`, `cssVar?` (matches `^--[a-z0-9-]+$`, written as the corresponding CSS custom property during rendering).
+
+## Templates
+
+- Paths are fixed as `templates/<key>.json`.
+- Allowed keys: `layout`, `index`, `product`, `collection`, `category`, `cart`, `search`, `404`, `account`, `order`. `layout` is the shared layout for every page.
+- Top-level fields are only `key` and `sections`; `key` must match the file name.
+- `sections` has at most 64 entries; `id` matches `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` and is unique within the template.
+- Section fields: `id`, `type` (lowercase dot-separated), optional `zone` (`header` / `main` / `footer`), `settings` (object, serialized ≤ 32 KiB), `blocks` (at most 64, shape `{ id, type, settings? }`, unique `id`).
+- `settings.slot` of a `plugin-slot` section must be a known slot.
+
+### Host built-in section types
+
+| Type | Allowed pages |
+| --- | --- |
+| `announcement-bar`, `site-header`, `site-footer`, `plugin-slot` | Any |
+| `hero` | `index` |
+| `product-catalog` | `index`, `search` |
+| `product-detail` | `product` |
+| `collection-products` | `collection`, `category` |
+| `cart-page` | `cart` |
+| `not-found` | `404` |
+
+### Plugin slots
+
+`product.detail.below`, `product.detail.sidebar`, `cart.footer`, `cart.empty`, `checkout.beforeSubmit`, `storefront.footer`, `storefront.chat`, `theme.home.after`.
+
+## Package limits and validation
+
+| Limit | Value |
+| --- | --- |
+| Compressed package size | 10 MiB |
+| Total uncompressed size | 50 MiB |
+| File count | 250 |
+| Single file size | 2 MiB |
+| `theme.json` size | 256 KiB |
+
+`validateThemePackage` also checks: path normalization and traversal, duplicate paths, prohibited `.js`, manifest and template schemas, CSS path existence and CSS scanning, and that referenced assets exist. Reports include `issues[{ severity, code, path?, message }]`, `hashes.manifest` / `trust` / `content`, and `summary`.
+
+## Lifecycle constraints
+
+- Each `themeId@version` has exactly one release.
+- Each store can have only one installation per `themeId` at a time; switching versions must go through an upgrade.
+- Installation first enters `pending_consent` and can be activated only after consent; upgrades/rollbacks likewise require consent.
+- Activation cancels the store's previous active installation; when no theme is active, the built-in `edgecart.baseline` is used.
+- Settings/templates support `draft` and `publish` modes; drafts can be discarded; preview tokens are valid for 15 minutes.
+- Versioned asset paths carry the release id and return `Cache-Control: public, max-age=31536000, immutable`.

@@ -1,0 +1,38 @@
+---
+title: Guides
+description: Actionable steps for configuring external services, extending plugins and themes, deploying, and operating EdgeCart.
+sidebar:
+  order: 3
+  group:
+    label: Guides
+---
+
+These pages are organized by goal: each step explains which files or environment variables to change, which commands to run, and how to confirm the result.
+
+<CardGrid>
+  <Card title="Configure Stripe" icon="ph:credit-card" href="/en/edgecart/guides/configure-stripe/">
+    Set up test keys, forward webhooks, and complete a test payment locally.
+  </Card>
+  <Card title="Configure Email" icon="ph:envelope" href="/en/edgecart/guides/configure-email/">
+    SMTP and Cloudflare Email Sending precedence, sender domains, and outbox Worker configuration.
+  </Card>
+  <Card title="Build a Plugin" icon="ph:puzzle-piece" href="/en/edgecart/guides/build-a-plugin/">
+    Take the example Loyalty plugin through signing, publishing, approval, installation, and verification.
+  </Card>
+  <Card title="Build a Theme" icon="ph:palette" href="/en/edgecart/guides/build-a-theme/">
+    Modify a declarative theme, validate and pack it, then upload, preview, and activate it.
+  </Card>
+  <Card title="Deploy to Cloudflare" icon="ph:cloud-arrow-up" href="/en/edgecart/guides/deploy-to-cloudflare/">
+    Create resources, configure secrets, apply remote migrations, and deploy Workers in the correct order.
+  </Card>
+  <Card title="Operations" icon="ph:wrench" href="/en/edgecart/guides/operations/">
+    Database migrations, search rebuilds, upload cleanup, plugin upgrades and rollbacks, and troubleshooting.
+  </Card>
+</CardGrid>
+
+## General Principles
+
+- Local configuration goes in `apps/edgecart/.dev.vars` (the outbox, plugin kernel, and plugin assets Worker each have their own `.dev.vars`).
+- Remote secrets are configured through Cloudflare secret management; do not commit them to the repository.
+- Commands involving payments, plugins, themes, and deployment are run from the repository root unless a page explicitly says to run them in a subdirectory.
+- After any change, at least run `pnpm typecheck`; for runtime changes, run the corresponding tests (see [Testing](/en/edgecart/development/testing/)).

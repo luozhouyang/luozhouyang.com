@@ -1,0 +1,68 @@
+---
+title: 多店模型
+description: EdgeCart 如何用 store_id、成员角色、x-store-id 和发布密钥隔离数据与凭据。
+sidebar:
+  order: 2
+---
+
+EdgeCart 的数据模型从第一天起就是多店的：几乎所有业务表都有 `store_id`，查询按店铺过滤。但管理后台默认面向**单店部署**，省去了租户选择器。
+
+## 所有业务行都带 store_id
+
+商品、订单、客户、插件安装、主题安装、审计日志、outbox 事件等都按 `store_id` 划分。API 中间件总会解析出当前店铺并写入上下文；领域函数也要求传入 `storeId`，不会做跨店查询。
+
+## 部署店铺与第一个用户
+
+后台通过 `POST /api/stores/bootstrap` 解析部署店铺：
+
+1. 查找最老的非删除店铺（`findDeploymentStore`）。
+2. 如果不存在，为当前已验证用户创建“My Store”（USD、en-US、UTC，handle `my-store`），并建立 `store_member` 的 `owner` 记录。
+3. 如果已存在且当前用户是成员，返回店铺与角色。
+4. 如果已存在但当前用户不是成员，返回 `403 store_membership_required`，提示联系店主，而不是静默创建第二家店。
+
+并发首次访问由 handle 唯一约束兜底：竞争失败的一方重新读取胜出的店铺。
+
+## 成员角色
+
+`store_member` 保存 `(store_id, user_id, role)`。角色从低到高为 `viewer`、`admin`、`owner`。多数读取要求 `viewer`，写入要求 `admin`，删除店铺、管理成员等要求 `owner`。
+
+跨店访问返回 404 而不是 403，避免向非成员泄露店铺是否存在；数据库层也按 `store_id` 过滤。
+
+## Admin API 的鉴权
+
+Admin API 请求必须同时满足：
+
+- 请求带有 Better Auth 会话 Cookie（`requireSession`）。
+- 通过 `x-store-id` 请求头指定店铺（部分路由用 `:id` 参数），且当前用户是该店铺成员（`requireStore`）。
+
+Cookie 写请求还要过 CSRF 校验：如果请求带 Cookie 且带 `Origin`，`Origin` 必须在 `TRUSTED_ORIGINS` 中或与请求同源。无 Cookie 的 API 调用不受此限制。
+
+## Storefront API 的鉴权
+
+店面不使用后台会话，而是使用**发布密钥**（publishable API key）：
+
+- 请求携带 `x-publishable-api-key: pk_...`。
+- `requirePublishableKey` 校验 key 有效后解析出 `storeId` 与允许的销售渠道 ID 列表；不会回落到后台会话。
+- 商品必须属于至少一个允许的销售渠道且状态为 `published` 才对店面可见；渠道范围为空时 fail closed，什么也不返回。
+- 读取 `GET /api/storefront-config` 不需要发布密钥，因为浏览器需要先拿到 key。它只返回店铺公开资料、默认区域/货币、支持语言和公开的发布密钥；如果店铺有 owner 但还没有可用的发布密钥，会幂等创建一个绑定 `Default` 销售渠道的密钥。
+
+`GET /api/storefront-config` 也可以通过 `?handle=` 指定店铺；否则解析部署中最老的活跃店铺（或在有 Host 时按店铺域名匹配）。
+
+## API key 类型
+
+| 类型 | 前缀 | 用途 | 存储 |
+| --- | --- | --- | --- |
+| `publishable` | `pk_` | 店面公开凭据，与传统后的 sales channel 绑定 | 哈希用于校验，明文 public token 保存供店面 bootstrap 下发 |
+| `secret` | `sk_` | 服务端调用 | 只保存哈希与脱敏尾号，明文只在创建时返回一次 |
+
+## 默认店铺选择
+
+单店部署的店面默认解析最老的活跃店铺。部署多个活跃店铺时，必须通过 `?handle=` 或域名来确定目标，否则 `storefront-config` 返回 `store_not_configured`。
+
+## 相关限制
+
+- 当前后台没有店铺切换器；`/admin/stores` 渲染店铺设置。
+- 销售渠道与商品的绑定需要走 Admin API 的 `salesChannelIds` 字段；Admin UI 尚未提供入口。
+- 插件注册表等平台级操作使用单独的 `PLATFORM_ADMIN_EMAILS` 白名单，而不是店铺角色；未配置时 fail closed。
+
+参见[API 分组概览](/edgecart/reference/api-overview/)与[已知限制](/edgecart/reference/known-limitations/)。

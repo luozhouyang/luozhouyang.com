@@ -1,0 +1,48 @@
+---
+title: 快速开始
+description: 准备本地依赖，启动 EdgeCart，并跑通第一家店、商品与店面。
+sidebar:
+  order: 1
+  group:
+    label: 快速开始
+---
+
+本页给出学习路径与本地环境要求。EdgeCart 的本地开发完全运行在 Cloudflare 的本地模拟运行时中：`cf dev` 会提供本地 D1、R2、Queue 与 Email 绑定，通常不需要先登录 Cloudflare 账号。
+
+## 本地前置条件
+
+| 依赖 | 要求 | 用途 |
+| --- | --- | --- |
+| Node.js | 22.12 或更高（CI 使用 22） | 运行 Vite、Drizzle、Better Auth CLI、测试 |
+| pnpm | 12.31.0（`corepack enable` 可自动匹配） | workspace 依赖与脚本 |
+| Chrome/Chromium | 可选 | `pnpm test:browser` 的真实浏览器 E2E |
+| Cloudflare 账号 | 可选 | 创建远端 D1、部署 Worker |
+| Stripe 测试账号 | 可选 | 走通店面结账流程 |
+| `stripe` CLI | 可选 | 转发本地支付 Webhook |
+
+## 学习路径
+
+<CardGrid>
+  <Card title="安装" icon="ph:download-simple" href="/edgecart/getting-started/installation/">
+    执行 bootstrap、配置 .dev.vars，并启动主应用与辅助 Worker。
+  </Card>
+  <Card title="第一个店铺与商品" icon="ph:rocket-launch" href="/edgecart/getting-started/first-store/">
+    创建账号、初始化部署店铺、添加商品并查看店面。
+  </Card>
+  <Card title="项目结构" icon="ph:folders" href="/edgecart/getting-started/project-structure/">
+    了解应用、Worker、领域包与扩展包放什么。
+  </Card>
+</CardGrid>
+
+## 最短路径
+
+```bash
+pnpm bootstrap
+cp apps/edgecart/.dev.vars.example apps/edgecart/.dev.vars
+# 在 apps/edgecart/.dev.vars 中设置 BETTER_AUTH_SECRET
+pnpm dev
+```
+
+打开 `http://localhost:3000`。管理后台在 `/admin`，API 健康检查在 `/api/health`。
+
+继续阅读[安装](/edgecart/getting-started/installation/)了解每一步的作用、可选 Worker 的启动方式以及常见问题。

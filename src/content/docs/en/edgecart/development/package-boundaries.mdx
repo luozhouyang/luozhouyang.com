@@ -1,0 +1,68 @@
+---
+title: Package Boundaries
+description: Domain dependency allowlists, extension package isolation, and hard client bundle and SSR constraints.
+sidebar:
+  order: 4
+---
+
+EdgeCart turns architectural constraints into CI failures through a set of scripts, rather than relying on code review memory.
+
+## Commerce domain dependency graph
+
+`scripts/check-commerce-boundaries.mjs` checks `packages/commerce-*`:
+
+- Each package's `@edgecart/*` dependencies must match the allowlist.
+- Deep imports from other packages (such as `../commerce-core/src/...`) are forbidden; you must go through the package entry point.
+- Relative imports must not escape the current package directory.
+- Third-party dependencies must be declared in the package's own `package.json`.
+- Circular dependencies within packages are not allowed.
+- The facade `@edgecart/commerce` may contain only re-exports.
+
+The allowlist corresponds to the directions in the graph:
+
+```text
+commerce-core   → contract
+commerce-sales  → api-schemas, core, contract
+commerce-catalog→ api-schemas, core, contract
+commerce-observability → api-schemas, core, contract
+commerce-cart   → api-schemas, core, catalog, sales, contract
+commerce-storefront → core, catalog, sales, contract
+commerce-orders → api-schemas, core, cart, observability, contract
+commerce-payments → api-schemas, core, cart, observability, orders, contract
+commerce-order-changes → api-schemas, core, catalog, sales, observability, payments, contract
+```
+
+The facade export surface is verified by `packages/commerce/scripts/check-exports.mjs`.
+
+## Extension package isolation
+
+`scripts/check-package-boundaries.mjs` checks:
+
+- `packages/theme-*` must not import `@edgecart/plugin*`.
+- `packages/infra` must not depend on any `@edgecart/*` package.
+
+## Storefront SSR and bundle constraints
+
+- `scripts/check-storefront-ssr.mjs` prevents client-side theme/config fallbacks: `THEME_SSR` and `useSWR`/`fetchStorefrontConfig` may not enter themes or the storefront provider; the storefront layout must read bootstrap on the server; and bootstrap and headers must set `Cache-Control: no-store`.
+- `scripts/check-storefront-bundle.mjs` scans client JS assets after building and fails if server-side symbols such as `THEME_PREVIEW_SECRET`, `resolveStorefrontConfig`, `authenticatePublishableKey`, `theme_installation`, or `drizzle-orm` appear.
+- The server-side `THEME_ENGINE=off` switch is covered by `tests/ssr/engine-off`.
+
+## Build and type checking
+
+The root script `pnpm typecheck` type-checks domain packages, plugins, themes, clients, apps, outbox, and tests separately; `pnpm build` runs the main app build and bundle boundary check.
+
+## When adding dependencies
+
+1. Confirm a new dependency edge is genuinely needed, rather than the code being in the wrong package.
+2. Update the allowlist script and the [Packages reference](/en/edgecart/reference/packages/) together.
+3. Run:
+
+   ```bash
+   node scripts/check-commerce-boundaries.mjs
+   node packages/commerce/scripts/check-exports.mjs --check
+   pnpm test:boundaries
+   pnpm test:storefront-ssr
+   pnpm typecheck
+   ```
+
+4. When adding a package, also update the package glob in `pnpm-workspace.yaml` (`packages/*` already covers it) and the related type-check scripts.

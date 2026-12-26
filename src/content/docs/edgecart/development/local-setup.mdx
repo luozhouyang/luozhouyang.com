@@ -1,0 +1,83 @@
+---
+title: 本地开发
+description: 常用脚本、本地进程、配置文件和日常开发流程。
+sidebar:
+  order: 0
+---
+
+## 安装后确认
+
+```bash
+pnpm bootstrap
+cp apps/edgecart/.dev.vars.example apps/edgecart/.dev.vars
+# 设置 BETTER_AUTH_SECRET、BETTER_AUTH_URL、TRUSTED_ORIGINS
+pnpm dev
+```
+
+完整步骤与故障见[安装](/edgecart/getting-started/installation/)。
+
+## 常用脚本
+
+所有脚本都从仓库根目录运行。
+
+| 命令 | 作用 |
+| --- | --- |
+| `pnpm bootstrap` | 安装依赖、按需创建 D1、应用本地迁移 |
+| `pnpm dev` | 启动主应用（`cf dev --port 3000`），同时以辅助 Worker 启动插件 kernel |
+| `pnpm build` | 构建主应用并检查店面客户端 bundle 边界 |
+| `pnpm preview` | 预览构建后的 Worker |
+| `pnpm deploy` | 构建主应用并 `cf deploy --prebuilt` |
+| `pnpm typecheck` | 所有领域包、客户端包、应用、outbox 与测试的类型检查 |
+| `pnpm test` | 单元测试（`vitest.unit.config.mts`） |
+| `pnpm test:integration` | D1/Workers 集成测试（`vitest.workers.config.mts`） |
+| `pnpm test:browser` | 构建后运行店面与后台 Chrome E2E |
+| `pnpm test:all` | 上述测试加 CLI、边界、SSR 与浏览器门禁 |
+| `pnpm db:generate` | Drizzle 生成迁移 |
+| `pnpm db:migrate:local` / `pnpm db:migrate:remote` | 应用本地 / 远端迁移 |
+| `pnpm ba:generate` | Better Auth CLI 生成认证 schema |
+| `pnpm stripe:listen` | 转发 Stripe 测试事件到本机 |
+| `pnpm plugin:dev` / `pnpm plugin-assets:dev` | 单独启动插件 kernel / 插件资源 Worker |
+| `pnpm --filter edgecart outbox:dev` | 启动 outbox Worker |
+
+主应用包内的脚本（`pnpm --filter edgecart <script>`）还有 `cf-typegen`、`outbox:deploy`、`outbox:typegen` 等，完整列表见[命令参考](/edgecart/reference/commands/)。
+
+## 本地进程
+
+```text
+主应用 edgecart        http://localhost:3000
+插件 kernel            由 pnpm dev 作为 auxiliary Worker 启动
+插件资源 Worker        可选：pnpm plugin-assets:dev
+Outbox Worker          可选：pnpm --filter edgecart outbox:dev
+```
+
+- `pnpm dev` 启动的插件 kernel 与主应用共享本地 D1/R2 状态；调用插件需要设置 `TOKEN_SECRET`。
+- 单独运行 `pnpm plugin:dev` 时，kernel 读取 `apps/edgecart-plugins/.dev.vars`，与主应用 `.dev.vars` 不共享。
+- Outbox Worker 读取自己的配置；远端部署时它的密钥也不会从主应用继承。
+
+## 配置文件
+
+| 文件 | 说明 |
+| --- | --- |
+| `apps/edgecart/.dev.vars` | 本地密钥（gitignored），模板为 `.dev.vars.example` |
+| `apps/edgecart/cloudflare.config.ts` | 主应用绑定与 Worker 名称 |
+| `apps/edgecart/vite.config.ts` | Vite、Cloudflare 插件、TanStack Start、辅助 kernel Worker |
+| `apps/edgecart/workers/outbox/cloudflare.config.ts` | Outbox Worker 的队列、cron 与绑定 |
+| `apps/edgecart-plugins/.dev.vars` | 独立运行 kernel 时的密钥 |
+| `apps/edgecart-plugin-assets/cloudflare.config.ts` | 资源 Worker 的 R2 与 CSP 配置 |
+
+## 本地持久化数据
+
+本地 D1、R2、Queue 与模拟邮件由 Cloudflare 本地运行时持久化在 `.wrangler` / `.cloudflare` 状态目录中（已被 gitignore）。重置本地数据最简单的方式是删除对应状态目录后重新执行 `pnpm --filter edgecart db:migrate:local`；执行前确认没有需要保留的数据。
+
+## 类型生成
+
+修改了 Worker 绑定或服务绑定后，运行：
+
+```bash
+pnpm --filter edgecart cf-typegen
+pnpm --filter @edgecart/outbox cf-typegen
+pnpm --filter @edgecart/plugin-kernel cf-typegen
+pnpm --filter @edgecart/plugin-assets cf-typegen
+```
+
+否则 `Env` 类型可能与 `cloudflare.config.ts` 不同步。

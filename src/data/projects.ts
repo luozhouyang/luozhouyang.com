@@ -73,6 +73,16 @@ const presentation: Record<string, ProjectPresentation> = {
     year: 2025,
     language: 'Go',
   },
+  edgecart: {
+    kicker: 'COMMERCE // CLOUDFLARE',
+    topics: ['ecommerce', 'cloudflare', 'typescript', 'plugins'],
+    accent: '#F59EC0',
+    glyph: 'E',
+    shape: 'angular',
+    rockScale: 1.08,
+    year: 2026,
+    language: 'TypeScript',
+  },
   fastcart: {
     kicker: 'COMMERCE // RUST',
     topics: ['ecommerce', 'rust', 'react', 'self-hosted'],

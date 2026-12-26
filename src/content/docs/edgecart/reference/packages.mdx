@@ -1,0 +1,79 @@
+---
+title: 包职责
+description: EdgeCart workspace 中各包、Worker 与示例的职责和关键依赖。
+sidebar:
+  order: 3
+---
+
+版本均为 `0.1.0`（`@edgecart/marketplace-contract` 为 `1.0.0`）。除特别说明外，包是 workspace 私有，直接消费 `src/index.ts`，不发布 npm。
+
+## 应用与 Worker
+
+| 包 | 位置 | 职责 |
+| --- | --- | --- |
+| `edgecart` | `apps/edgecart` | 主应用：店面 SSR、管理后台、Hono API、Better Auth、D1 schema 迁移 |
+| `@edgecart/outbox` | `apps/edgecart/workers/outbox` | 事务性 outbox 排空、队列消费、Webhook/邮件/插件 action、清理与 Marketplace 更新 |
+| `@edgecart/plugin-kernel` | `apps/edgecart-plugins` | 插件发布控制面、`/v1` 发布 API、Dynamic Workers 宿主 RPC |
+| `@edgecart/plugin-assets` | `apps/edgecart-plugin-assets` | 从 R2 提供插件静态资源并设置安全响应头/CSP |
+
+## Commerce
+
+| 包 | 职责 | 依赖（`@edgecart/*`） |
+| --- | --- | --- |
+| `@edgecart/commerce` | 兼容 facade，只做 re-export | 九个 commerce 包 |
+| `@edgecart/commerce-core` | schema、行类型、DTO 映射、数据库、错误、支付契约、通用工具 | `contract` |
+| `@edgecart/commerce-sales` | 店铺、货币、区域、渠道、API key、客户、分组、分段、税、促销 | `api-schemas`、`core`、`contract` |
+| `@edgecart/commerce-catalog` | 商品、变体、分类、集合、价格、库存、翻译、检索、元字段 | `api-schemas`、`core`、`contract` |
+| `@edgecart/commerce-observability` | 审计、outbox、Webhook、邮件投递与清理 | `api-schemas`、`core`、`contract` |
+| `@edgecart/commerce-cart` | 购物车、合计、促销、礼品卡抵扣、完成 | `api-schemas`、`core`、`catalog`、`sales`、`contract` |
+| `@edgecart/commerce-storefront` | 店面配置解析与店面只读查询 | `core`、`catalog`、`sales`、`contract` |
+| `@edgecart/commerce-orders` | 订单、草稿、编辑、履约、手动支付 | `api-schemas`、`core`、`cart`、`observability`、`contract` |
+| `@edgecart/commerce-payments` | 支付集合/会话、capture/退款、Webhook 与对账 | `api-schemas`、`core`、`cart`、`observability`、`orders`、`contract` |
+| `@edgecart/commerce-order-changes` | 退货、索赔、换货 | `api-schemas`、`core`、`catalog`、`sales`、`observability`、`payments`、`contract` |
+
+依赖方向由 `scripts/check-commerce-boundaries.mjs` 强制。
+
+## 契约、校验与客户端
+
+| 包 | 职责 | 依赖 |
+| --- | --- | --- |
+| `@edgecart/contract` | 零依赖 API DTO、状态联合与运行时枚举数组 | 无 |
+| `@edgecart/api-schemas` | Zod 请求体校验 | `core`、`contract` |
+| `@edgecart/admin-api` | 框架无关 Admin API 客户端（含图片上传） | `contract` |
+| `@edgecart/storefront-api` | Storefront API 客户端与配置 bootstrap | `contract` |
+| `@edgecart/infra` | 无内部依赖的通用工具：哈希、稳定序列化、SemVer、字节/资源限制等 | 无 |
+
+## 插件
+
+| 包 | 职责 | 依赖 |
+| --- | --- | --- |
+| `@edgecart/plugin-sdk` | manifest 解析、信任哈希、hook 类型与数据视图、SemVer 兼容、Ed25519 签名 | `contract`、`infra` |
+| `@edgecart/plugin-blocks` | 声明式 Block Kit 解析、设置字段、后台页面与店面槽位契约 | `contract`、`plugin-sdk` |
+| `@edgecart/plugin-runtime` | 安装生命周期、hook 分发、Dynamic Worker 调用、bridge、设置加密、投递重试 | `cart`、`catalog`、`core`、`contract`、`infra`、`plugin-blocks`、`plugin-sdk` |
+| `@edgecart/plugin-registry` | 发布者/API key、发布审批、用量计数与限流 | `core`、`contract`、`plugin-sdk` |
+| `@edgecart/plugin-cli` | 插件 CLI：`keygen`、`validate`、`publish` | `plugin-sdk` |
+
+## 主题
+
+| 包 | 职责 | 依赖 |
+| --- | --- | --- |
+| `@edgecart/theme-sdk` | manifest/模板/设置解析、常量、信任哈希、错误类型 | `infra` |
+| `@edgecart/theme-package` | zip 读取、路径安全、CSS 扫描、包限制、校验报告 | `infra`、`theme-sdk` |
+| `@edgecart/theme-renderer` | 模板、section 与文档的 React 渲染器、注册表、错误边界、tokens | `theme-sdk` |
+| `@edgecart/theme-runtime` | 发布、安装、同意、升级/回滚、激活、草稿/发布、预览、资产与解析 | `core`、`infra`、`theme-package`、`theme-sdk` |
+| `@edgecart/theme-cli` | 主题 CLI：`validate`、`pack` | `infra`、`theme-package`、`theme-sdk` |
+
+## Marketplace 与商家规则
+
+| 包 | 职责 | 依赖 |
+| --- | --- | --- |
+| `@edgecart/marketplace-contract` | 插件 manifest/签名重导出、发布证明、透明检查点、行情线 DTO、SemVer 兼容；可 `build` 独立 dist | `contract`、`plugin-sdk` |
+| `@edgecart/marketplace-api` | Marketplace `/api/v1` 客户端（Device Flow、目录、预检、下载、更新等） | `contract`、`marketplace-contract` |
+| `@edgecart/merchant-rules` | 确定性商家规则 DSL：校验与求值 | `api-schemas`、`cart`、`core`、`contract` |
+
+## 示例
+
+| 路径 | 说明 |
+| --- | --- |
+| `examples/plugins/loyalty` | 最小沙箱插件：`cart:calculate` 折扣提议、设置字段、后台 callout 块 |
+| `examples/themes/starter` | 最小声明式主题：layout + index 模板、CSS 与设置示例 |

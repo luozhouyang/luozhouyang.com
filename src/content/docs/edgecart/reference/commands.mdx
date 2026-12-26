@@ -1,0 +1,104 @@
+---
+title: 命令
+description: EdgeCart 仓库的根脚本、应用脚本、Worker 脚本与扩展 CLI 用法。
+sidebar:
+  order: 0
+---
+
+以下命令默认在仓库根目录执行。
+
+## 根目录脚本
+
+| 命令 | 实际行为 |
+| --- | --- |
+| `pnpm bootstrap` | `bash scripts/setup-local.sh`：安装依赖、按需创建 D1、应用本地迁移 |
+| `pnpm dev` | `pnpm --filter edgecart dev` → `cf dev --port 3000`（附带辅助 kernel Worker） |
+| `pnpm build` | 构建主应用并运行 `check-storefront-bundle.mjs` |
+| `pnpm preview` | 预览主应用构建 |
+| `pnpm deploy` | 构建主应用并 `cf deploy --prebuilt` |
+| `pnpm typecheck` | 所有包、Worker、应用与测试的 `tsc --noEmit` |
+| `pnpm test` | 单元测试（`vitest.unit.config.mts`） |
+| `pnpm test:cli` | 插件 CLI 与主题 CLI 的 `node --test` |
+| `pnpm test:integration` | 集成测试（`vitest.workers.config.mts`） |
+| `pnpm test:boundaries` | `scripts/check-package-boundaries.mjs` |
+| `pnpm test:storefront-ssr` | `scripts/check-storefront-ssr.mjs` |
+| `pnpm test:ssr-routes` | 构建后运行主题开启/关闭两套 SSR 路由测试 |
+| `pnpm test:browser` | 构建后运行店面与后台 Chrome E2E |
+| `pnpm test:browser:storefront` / `:admin` | 只跑其中一套浏览器测试 |
+| `pnpm test:all` | 依次运行上述测试与边界/SSR/浏览器门禁 |
+| `pnpm ba:generate` | Better Auth CLI 生成 `betterauth.ts` schema |
+| `pnpm db:generate` | Drizzle 生成迁移 |
+| `pnpm db:migrate:local` / `db:migrate:remote` | 应用本地 / 远端 D1 迁移 |
+| `pnpm stripe:listen` | Stripe CLI 转发支付/退款事件到本地 webhook |
+| `pnpm theme:validate` / `theme:pack` | 调用主题 CLI（参数需追加在命令后） |
+| `pnpm plugin:dev` / `plugin:dry-run` | 运行 / dry-run 插件 kernel |
+| `pnpm plugin-assets:dev` / `plugin-assets:dry-run` | 运行 / dry-run 插件资源 Worker |
+| `pnpm typecheck:tests` | 先为应用与 kernel 生成类型，再检查测试类型 |
+
+## 主应用脚本
+
+用 `pnpm --filter edgecart <script>` 调用：
+
+| 脚本 | 作用 |
+| --- | --- |
+| `dev` | `cf dev --port 3000` |
+| `build` | `cf build` + 客户端 bundle 检查 |
+| `preview` | `vite preview` |
+| `deploy` | 构建后 `cf deploy --prebuilt` |
+| `typecheck` | 生成 Workers 类型并 `tsc --noEmit` |
+| `cf-typegen` | 生成绑定类型 |
+| `ba:generate` | 生成 Better Auth schema |
+| `db:generate` | Drizzle 生成迁移 |
+| `db:migrate:local` / `db:migrate:remote` | 通过 `scripts/cf-d1.mjs` 应用迁移 |
+| `outbox:dev` / `outbox:deploy` / `outbox:typegen` | 操作 outbox Worker |
+
+## Worker 脚本
+
+| 包 | 命令示例 |
+| --- | --- |
+| `@edgecart/outbox` | `pnpm --filter @edgecart/outbox <script>`：`dev`、`build`、`deploy`、`dry-run`、`typecheck` |
+| `@edgecart/plugin-kernel` | `pnpm --filter @edgecart/plugin-kernel <script>`：`dev`、`build`、`deploy`、`dry-run`、`typecheck` |
+| `@edgecart/plugin-assets` | `pnpm --filter @edgecart/plugin-assets <script>`：`dev`、`build`、`deploy`、`dry-run`、`typecheck` |
+
+## 插件 CLI
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs <command>
+```
+
+| 命令 | 说明 |
+| --- | --- |
+| `keygen [--out key.json]` | 生成 Ed25519 密钥对（公钥 SPKI base64，私钥 PKCS8 base64）；写文件时权限为 `0600` |
+| `validate <manifest.json>` | 解析 manifest，输出 id、version 与 trust hash |
+| `publish <manifest.json> <bundle.js> --endpoint <url> --api-key <key> --private-key <base64>` | 签名并 POST 到 `<endpoint>/v1/releases`；endpoint 必须 HTTPS（localhost 例外），bundle 上限 10 MiB |
+
+## 主题 CLI
+
+```bash
+node --experimental-strip-types packages/theme-cli/bin/edgecart-theme.mjs <command>
+```
+
+| 命令 | 说明 |
+| --- | --- |
+| `validate <path> [--registry registry.json]` | 校验目录或 zip 的包结构、manifest、模板与 CSS；可对照宿主的 section/槽位注册表 |
+| `pack <dir> -o <out.zip>` | 打包目录并重新读取校验路径安全 |
+
+根脚本快捷方式：
+
+```bash
+pnpm theme:validate examples/themes/starter
+pnpm theme:pack examples/themes/starter -o /tmp/theme.zip
+```
+
+## 常用 cf 操作
+
+```bash
+# 查看/生成绑定类型
+pnpm --filter edgecart cf-typegen
+
+# 本地 D1 查询示例（database id 取自 cloudflare.config.ts）
+pnpm --filter edgecart exec cf d1 raw <database-id> --local --sql "SELECT 1;"
+
+# 主应用 dry-run 部署
+pnpm --filter edgecart exec cf deploy --prebuilt --dry-run
+```

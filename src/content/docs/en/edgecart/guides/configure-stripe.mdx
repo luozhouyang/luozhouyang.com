@@ -1,0 +1,74 @@
+---
+title: Configure Stripe
+description: Enable Stripe test payments locally, forward webhooks, and complete a test checkout.
+sidebar:
+  order: 0
+---
+
+Storefront checkout uses the Stripe Payment Element. Without both `STRIPE_SECRET_KEY` and a `STRIPE_PUBLISHABLE_KEY` from the same account configured, non-zero carts are blocked by the payment gate; zero-amount carts can still complete.
+
+## 1. Prepare test keys
+
+Get the following from the Stripe Dashboard (test mode):
+
+- Secret key → `STRIPE_SECRET_KEY`
+- Publishable key → `STRIPE_PUBLISHABLE_KEY` (must come from the same Stripe account as the secret)
+
+Write them to `apps/edgecart/.dev.vars`:
+
+```dotenv
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PUBLISHABLE_KEY=pk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+```
+
+## 2. Forward webhooks locally
+
+Install the [Stripe CLI](https://docs.stripe.com/stripe-cli) and log in:
+
+```bash
+stripe login
+pnpm stripe:listen
+```
+
+`pnpm stripe:listen` forwards the following events to `http://localhost:3000/api/payments/webhooks/stripe`:
+
+- `payment_intent.amount_capturable_updated`
+- `payment_intent.succeeded`
+- `payment_intent.payment_failed`
+- `payment_intent.canceled`
+- `refund.created`
+- `refund.updated`
+- `refund.failed`
+
+The command prints a signing secret for this session (`whsec_...`). Put it into `STRIPE_WEBHOOK_SECRET` in `.dev.vars`, then restart `pnpm dev`.
+
+<Aside type="note" title="Webhook signing secret">
+  The signing secret may differ each time `stripe listen` restarts; keep the listen process running during local debugging, or update `.dev.vars` after restarting it.
+</Aside>
+
+## 3. Complete a test checkout
+
+1. Confirm the product is `published`, has a variant with a price, and is bound to a sales channel published to the storefront (see [Create Your First Store](/en/edgecart/getting-started/first-store/)).
+2. Open the product at `http://localhost:3000/` and add it to the cart.
+3. Go to `/checkout` and fill in the contact and address; if products require shipping, first configure available shipping options in the admin at `/admin/fulfillment`.
+4. In the Payment Element, use a Stripe test card such as `4242 4242 4242 4242`, with any future expiry and CVC.
+5. After checkout succeeds, `/api/payments/webhooks/stripe` receives the authorization success event, and the order appears in `/admin/orders`.
+
+<Aside type="caution" title="Products that require shipping">
+  As long as the cart contains a line item with `requiresShipping`, checkout must include a shipping method; if no available shipping option is configured, cart completion is rejected.
+</Aside>
+
+## 4. Verification and troubleshooting
+
+- `GET /api/health` checks the app and database.
+- In the admin orders page, confirm the payment collection is authorized; when capture is required, perform capture in the payment panel.
+- In the browser Network panel, inspect the responses from `/api/store/checkout`, `/api/store/payment-sessions/*/authorize`, and `/api/store/carts/:id/complete`.
+- The `stripe listen` terminal should receive events and this app should return 202; `duplicate: true` in the response for repeated events is normal idempotency.
+- If checkout reports missing payment configuration, confirm both keys are set and restart the dev server.
+
+## Limitations
+
+- A single Stripe PaymentIntent supports only one capture; a partial capture releases the remaining capturable amount. For multiple partial captures, use the `manual` provider (admin manual payments).
+- Refunds can also be initiated from the admin payment panel; after-sales refund records only change the books and require an explicit refund in the payment panel.
+- `PAYMENT_WEBHOOK_SECRET` is for the `manual` provider's webhook and is unrelated to Stripe.

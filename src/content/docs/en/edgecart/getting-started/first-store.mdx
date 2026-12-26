@@ -1,0 +1,68 @@
+---
+title: Create your first store
+description: Sign up, initialize the deployment store, create inventory and products, and view the result on the storefront.
+sidebar:
+  order: 1
+---
+
+After completing [Installation](/en/edgecart/getting-started/installation/), follow these steps to go from an empty database to an accessible store.
+
+## 1. Sign up and verify your account
+
+Open `http://localhost:3000/signup` to create an account. Better Auth requires email verification; when no real mail channel is available locally, the verification link is printed in the `pnpm dev` terminal output:
+
+```text
+[local email] Verify email: http://localhost:3000/api/auth/verify-email?token=...
+```
+
+Open that link to finish verification, then log in.
+
+<Aside type="note" title="When SMTP is configured">
+  If `.dev.vars` sets `SMTP_HOST`, `SMTP_USER`, and `SMTP_PASS`, verification emails are actually sent through SMTP, and the terminal only records the send result.
+</Aside>
+
+## 2. Let the admin initialize the deployment store
+
+Open `http://localhost:3000/admin`. The first verified user to enter the admin console lazily creates the deployment store:
+
+- Name: `My Store`
+- Handle: `my-store`
+- Default currency: `USD`
+- Default region locale: `en-US`
+- Timezone: `UTC`
+
+The creator becomes the store's `owner`. When other signed-in users later enter the admin console, they only see data if they have been added as store members; otherwise they receive a "store membership required" message.
+
+## 3. Create inventory entries
+
+Product variants in the admin console are associated with inventory through inventory items; the product editor only links existing inventory items to variants. First open `/admin/inventory`:
+
+1. Create a Stock location.
+2. Create an Inventory item under that location, enabling or disabling `requiresShipping` as needed.
+3. Note the inventory location and inventory item details; you will need them in the next step.
+
+## 4. Create a product and publish it
+
+1. Open `/admin/products`, enter a title, select the `published` status, and click **Create product**.
+2. Open the product detail page, add a default variant in the variants section, and fill in the SKU and price (currency and amount, for example `usd` / `25`).
+3. On the same page, link the Inventory item from the previous step to the variant.
+4. Optionally upload product images, set categories and collections, and edit metafields.
+5. Save the product and confirm its status is `published`.
+
+<Aside type="note" title="Amount units">
+  Amounts in the API are always integer minor currency units: `2500` means `$25.00`. Admin forms convert according to the UI currency.
+</Aside>
+
+## 5. Open the storefront
+
+Visit `http://localhost:3000/`. The storefront resolves the active store of the current deployment; on the first request, if the store does not yet have a usable storefront publishable key, one is created automatically and bound to the `Default` sales channel, so no manual API key configuration is needed.
+
+<Aside type="caution" title="Sales channel visibility">
+  Storefront reads are filtered by the sales channels bound to the publishable key, and a product must belong to at least one of those channels. **The Admin UI currently has no entry point for binding sales channels**: products created through the admin console have no channel association by default and only appear on the storefront after calling the Admin API `POST /api/products/:id` with `salesChannelIds`. For endpoint details, see [API groups overview](/en/edgecart/reference/api-overview/) and [Known limitations](/en/edgecart/reference/known-limitations/).
+</Aside>
+
+## Next steps
+
+- Need to place an order and test payments? Follow [Configure Stripe](/en/edgecart/guides/configure-stripe/) to set up test keys, webhooks, and local forwarding.
+- Want to understand how requests flow? Read [System architecture](/en/edgecart/concepts/architecture/).
+- Need to change code? Start with [Local development](/en/edgecart/development/local-setup/) and [Testing](/en/edgecart/development/testing/).

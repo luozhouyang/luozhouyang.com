@@ -1,0 +1,51 @@
+---
+title: Observability and async delivery
+description: Request logs, auditing, the transactional outbox, external webhooks, email, and cleanup jobs.
+sidebar:
+  order: 8
+---
+
+EdgeCart separates "respond immediately" from "later side effects": business writes and outbox events are committed in the same batch of D1 statements, and HTTP responses do not wait for email, external webhooks, or asynchronous plugin actions.
+
+## Request layer
+
+- The global middleware `requestObservability` correlates requests with a request ID and records request logs; `auditMutations` writes `audit_log` rows for admin write operations.
+- Query audit logs: `GET /api/audit-logs`; view outbox events: `GET /api/outbox-events`.
+- Cloudflare Worker observability is enabled; locally you can inspect logs through the `pnpm dev` terminal and Cloudflare's local tools.
+
+## Transactional outbox
+
+Events produced by business changes (such as `order.created`, `payment.captured`, `fulfillment.*`, `order_change.confirmed`, `gift_card.issued`, `store_locale.created`) are stored in the `outbox_event` table, written in the same D1 batch as business state.
+
+- Manually trigger a drain: `POST /api/outbox-events/drain`; if the `OUTBOX_QUEUE` binding is present, events are published to the queue, otherwise they are only marked as processed.
+- The per-minute cron in `apps/edgecart/workers/outbox` selects stores with pending events and publishes them to the `edgecart-outbox` queue; the queue consumer validates and acks messages, and malformed messages go to `edgecart-outbox-dlq`.
+- Leases last 5 minutes; queue semantics are at least once, so consumers and downstream systems must be idempotent by event `id`.
+- Processed/failed events are cleaned up in batches after 30 days.
+
+## External webhooks
+
+Stores can subscribe to events through `POST /api/webhook-endpoints` (exact event names or `["*"]`; wildcard patterns such as `order.*` are not supported). Each endpoint matching an event produces a `webhook_delivery` row:
+
+- Requests carry the header `x-edgecart-signature: t=<unix>,v1=<HMAC-SHA256(t + "." + body)>`; the signing secret is returned in full only at creation and rotation.
+- Non-2xx responses and network errors are retried with exponential backoff, up to 5 times; `410 Gone` disables the endpoint.
+- Endpoint URLs are lexically validated, rejecting localhost, private/local suffixes, and private IP literals; DNS rebinding cannot be detected inside Workers.
+- Delivery records: `GET /api/webhook-deliveries`; failed records are retained for troubleshooting and cleaned up after 30 days.
+
+## Email
+
+- Order confirmation emails are triggered by the `order.created` event, with only one `email_delivery` per order/template, sent by the outbox tick; failures are retried with backoff and never block checkout.
+- Better Auth verification/password reset emails are sent from the main app.
+- Transport order: when `SMTP_HOST` + `SMTP_USER` + `SMTP_PASS` are configured, SMTP (nodemailer) is used; otherwise Cloudflare Email Sending (the `EMAIL` binding) is used; when neither is configured, rows are logged and retained as pending, or auth emails are skipped.
+- The sender address uses `EMAIL_FROM` or `SMTP_USER`; the local auth URL falls back to `noreply@example.com` when unset.
+- The local `send_email` binding is simulated; auth links are also printed to the terminal as `[local email] ...`.
+
+## Upload cleanup and plugin delivery
+
+- Uploaded objects are recorded in `upload_object`; cleanup keeps objects still referenced by product images, product/variant/inventory item thumbnails, or store logos, and the rest become deletable 24 hours after upload.
+- By default, when `UPLOAD_CLEANUP_DRY_RUN` is not `false`, cleanup only counts without deleting; once set to `false`, the outbox cron and the admin "clean now" action execute it.
+- Plugin asynchronous action deliveries are recorded in `plugin_delivery`, with leases and exponential backoff, up to 5 attempts, and cleanup after 30 days; also at least once.
+
+## Related entry points
+
+- [Deploy to Cloudflare](/en/edgecart/guides/deploy-to-cloudflare/)
+- [Operations tasks](/en/edgecart/guides/operations/)

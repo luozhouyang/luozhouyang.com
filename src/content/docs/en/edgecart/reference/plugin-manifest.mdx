@@ -1,0 +1,138 @@
+---
+title: Plugin Manifest
+description: Plugin manifest fields, capabilities, hooks, execution limits, error codes, and validation constraints.
+sidebar:
+  order: 4
+---
+
+The manifest is parsed and strictly validated by `parsePluginManifest` in `@edgecart/plugin-sdk`; unknown fields fail immediately. The validated contract (capabilities, allowedHosts, storage, hooks, routes, admin, storefront, limits) together determines the trust hash.
+
+## Minimal example
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "acme.loyalty",
+  "name": "Loyalty Discount",
+  "version": "1.0.0",
+  "description": "Applies a merchant-configured order discount.",
+  "license": "MIT",
+  "runtime": "sandboxed",
+  "capabilities": ["discounts:propose", "settings", "admin:ui"],
+  "hooks": ["cart:calculate"],
+  "allowedHosts": [],
+  "storage": {},
+  "limits": { "cpuMs": 20, "wallMs": 500 },
+  "admin": {
+    "settings": [
+      {
+        "name": "percent",
+        "label": "Discount percent",
+        "type": "number",
+        "required": true,
+        "min": 1,
+        "max": 50,
+        "default": 5
+      }
+    ],
+    "blocks": [{ "type": "callout", "tone": "info", "text": "…" }]
+  }
+}
+```
+
+## Top-level fields
+
+| Field | Constraint |
+| --- | --- |
+| `schemaVersion` | Must be `1` |
+| `id` | `publisher.slug` form (`^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$`) |
+| `name` | Non-empty string |
+| `version` | SemVer |
+| `description` / `license` | Optional strings |
+| `publisher` | `{ id, name, url?, security? }` |
+| `engines.edgecart` | Optional SemVer range |
+| `runtime` | Currently `sandboxed` (`native` is also retained in the type) |
+| `capabilities` | Array from the capability allowlist |
+| `hooks` | Array of subscribed hook names |
+| `allowedHosts` | Hostnames allowed for egress (supports `*.example.com` wildcards); no external requests when undeclared |
+| `storage` | Collection name → `{ indexes?: string[][], uniqueIndexes?: string[][] }`; collection names match `^[a-z][a-z0-9_]*$` |
+| `routes` | Path → `{ permission?, public? }` |
+| `limits` | `{ cpuMs?, subRequests?, wallMs? }` |
+| `admin` | `{ pages?, settings?, blocks?, orderPanel? }` |
+| `storefront` | `{ slots?: { [slot]: Block[] } }` |
+| `assets` | `{ entry?, basePath? }` |
+
+Validation caps: manifest ≤ 64 KiB, JSON nesting ≤ 20 levels, value nodes ≤ 5,000, capabilities ≤ 50, hooks ≤ 50, `allowedHosts` ≤ 50.
+
+## Capabilities
+
+```
+catalog:read        catalog:write       cart:read          cart:write
+checkout:read       checkout:validate   orders:read        orders:write
+customers:read      customers:pii       discounts:propose  shipping:rates:propose
+payments:read       payments:charge     inventory:read     inventory:write
+email:send          network:request     network:request:unrestricted
+storage             settings            admin:ui           storefront:ui
+hooks.policy:register  webhooks:receive  jobs:schedule
+```
+
+- `discounts:propose` only allows proposing adjustments; the host validates the final amounts.
+- `customers:pii` controls whether PII such as addresses enters plugin-visible views.
+- `network:request:unrestricted` relaxes the `allowedHosts` restriction but still rejects internal/metadata addresses based on the URL literal.
+- Subscribing to a hook requires the corresponding capability (see the table below; lifecycle hooks require no data capability).
+
+## Hooks
+
+| Hook | Type | Failure semantics | Budget | Required capability |
+| --- | --- | --- | --- | --- |
+| `product:beforeRender` | filter | open | 20ms | `catalog:read` |
+| `cart:beforeAddLine` | filter | open | 20ms | `cart:write` |
+| `cart:beforeUpdateLine` | filter | open | 20ms | `cart:write` |
+| `cart:calculate` | filter | closed | 50ms | `discounts:propose` |
+| `discount:validate` | policy | closed | 20ms | `discounts:propose` |
+| `shipping:rates` | provider | open | 100ms | `shipping:rates:propose` |
+| `checkout:validate` | policy | closed | 50ms | `checkout:validate` |
+| `checkout:beforeComplete` | policy | closed | 50ms | `checkout:validate` |
+| `order:beforeCreate` | filter | closed | 50ms | `orders:write` |
+| `order:created` | action | retry | — | `orders:read` |
+| `order:paid` | action | retry | — | `orders:read` |
+| `order:fulfilled` | action | retry | — | `orders:read` |
+| `order:cancelled` | action | retry | — | `orders:read` |
+| `refund:created` | action | retry | — | `payments:read` |
+| `storefront:slot` | ui | omit | — | `storefront:ui` |
+| `storefront:action` | filter | closed | 50ms | `storefront:ui` |
+| `admin:interaction` | admin | open | 500ms | `admin:ui` |
+| `admin:order-panel` | ui | omit | — | `admin:ui` |
+| `plugin:install/activate/deactivate/uninstall/upgrade` | lifecycle | closed | — | None |
+
+Additional notes:
+
+- `open`: a plugin failure is ignored and the main flow continues; `closed`: failure fails the current operation; `omit`: do not render the corresponding block; `retry`: asynchronously retried by the outbox.
+- Each synchronous hook is called by at most 3 enabled plugins (`MAX_SYNC_PLUGINS_PER_HOOK`), executed in installation order.
+- Asynchronous actions are at least once; plugins must deduplicate by event `id`.
+- `limits` valid ranges: `cpuMs` 1–100, `subRequests` 0–50, `wallMs` 1–5000; the actual wall budget for a hook is the smaller of the declared value and the hook budget.
+
+## Storefront and Admin UI
+
+- Storefront slots are limited to: `product.detail.below`, `product.detail.sidebar`, `cart.footer`, `cart.empty`, `checkout.beforeSubmit`, `storefront.footer`, `storefront.chat`, `theme.home.after`.
+- Admin pages declare `{ path, label, icon? }` in `admin.pages`; the host renders them via Block Kit, and interactions are handled by the plugin inside the sandbox via `admin:interaction`.
+- Iframe targets must be explicitly declared in `allowedHosts` or covered by the unrestricted network capability; assets are served by the plugin assets Worker on a separate origin.
+
+## Execution error codes
+
+```
+HOOK_NOT_IMPLEMENTED  PLUGIN_ERROR        INVALID_RESPONSE     CAPABILITY_DENIED
+TOKEN_EXPIRED         TOKEN_INVALID       INSTALL_INACTIVE     PLUGIN_MISMATCH
+RATE_LIMITED
+```
+
+Hard request/response limits (bridge): request body 64 KiB, response body 256 KiB, response headers 50 total/8 KiB combined; hook invocation payload limit 512 KiB; a single `cart:calculate` allows at most 100 adjustments, `code` ≤ 100 characters, `message` ≤ 500 characters.
+
+## Validation and publishing
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs validate \
+  examples/plugins/loyalty/manifest.json
+```
+
+`validate` prints `id`, `version`, and `trust_hash`. Changing the manifest, capabilities, or `limits` changes the trust hash and requires the merchant to consent again.

@@ -1,0 +1,78 @@
+---
+title: Debugging
+description: Use logs, request IDs, the local Explorer, D1 queries, and tests to diagnose EdgeCart issues.
+sidebar:
+  order: 1
+---
+
+EdgeCart requests span SSR, the Hono API, D1, and background Workers, so first determine which layer the problem is on, then choose the tool.
+
+## Layer 1: logs and request IDs
+
+- The `pnpm dev` terminal shows Worker `console` output, including uncaught exceptions, email links, and plugin kernel logs.
+- `/api/*` passes through the `requestObservability` middleware, which generates or reuses a request ID; together with request logs you can trace database operations and outbox writes within a single request.
+- Error responses uniformly return `{ type, message, code? }`; `CommerceError` carries `type` and an optional `code`, and unknown exceptions return `unknown_error` (500).
+- When status is unclear, start with `GET /api/health`.
+
+## Layer 2: browser and network
+
+- The storefront is server-rendered plus client-side data loading. For page shell or theme rendering errors, look at the terminal and the page error boundary; for product and cart data, look at `/api/store/*` requests in the browser Network panel.
+- Confirm requests carry `x-publishable-api-key` (storefront) or `x-store-id` plus the session cookie (admin).
+- A 404 may not mean the route is missing, but that the resource is invisible: for example, the product is not `published` or not in a sales channel bound to the publishable key.
+- Unhandled errors in the admin UI appear as toasts/notices; check the API error logs in the terminal at the same time.
+
+## Layer 3: local Cloudflare runtime
+
+- `cf dev` provides the local Explorer (`/cdn-cgi/local/explorer`), which you can use to view local bindings, simulate email, and manually trigger Worker scheduled/queue handlers (such as the outbox cron).
+- Simulated emails are not actually sent, and authentication email links are also printed in the terminal: `[local email] Verify email: ...`.
+- Local D1 can be queried with the `cf` CLI (the invocation pattern used by repository scripts):
+
+  ```bash
+  pnpm --filter edgecart exec cf d1 raw <database-id> --local --sql "SELECT id, name, status FROM store;"
+  ```
+
+  `<database-id>` comes from the `DB` binding in `apps/edgecart/cloudflare.config.ts`; `scripts/cf-d1.mjs` reads the same configuration.
+
+## Layer 4: focused tests
+
+Tests run in real `workerd`, which makes isolating a problem easier than reproducing it by hand:
+
+```bash
+# a single unit test
+pnpm exec vitest run --config vitest.unit.config.mts tests/unit/pricing-rules.test.ts
+
+# a single integration test (real D1 migrations and HTTP app)
+pnpm exec vitest run --config vitest.workers.config.mts tests/integration/payment-flow.test.ts
+
+# browser E2E requires building first
+pnpm build
+CHROME_PATH=/path/to/chrome pnpm test:browser:storefront
+```
+
+- The integration test's `app.request()` does not populate `c.env`; code reads bindings via the module scope of `cloudflare:workers`; follow the existing helpers (`tests/integration/helpers.ts`, `auth-helpers.ts`) when writing tests.
+- Each integration test file uses isolated storage and applies all migrations before starting; refer to `resetDatabase()` when you need a clean state.
+- When browser tests fail, they preserve console errors, hydration mismatches, and failed resource request output; look at the first error in the script logs.
+
+## Troubleshooting entry points by subsystem
+
+| Subsystem | Where to look |
+| --- | --- |
+| Auth/session | `apps/edgecart/src/lib/auth.ts`; `/login`, `/signup`, `/verify-email`; browser cookies; `BETTER_AUTH_URL` and `TRUSTED_ORIGINS` |
+| Store membership | The role returned by `POST /api/stores/bootstrap`; the `store_member` table; non-members should receive `store_membership_required` |
+| Payments | Payment collection/session status; `stripe listen` output; `/api/payments/webhooks/stripe` logs; `payment` and refund records |
+| Outbox/Webhooks | `GET /api/outbox-events`, `GET /api/webhook-deliveries`; manual `POST /api/outbox-events/drain`; outbox Worker logs |
+| Search | Whether the product is `published` and in the channel; the locale parameter; `POST /api/admin/search/rebuild` |
+| Plugins | `/admin/plugins/<installId>` invocation logs; kernel terminal logs; manifest validation output; whether the `PLUGIN_KERNEL` binding is available |
+| Themes | `/admin/themes` validation report; `GET /api/storefront/theme`; `THEME_ENGINE`; `THEME_PREVIEW_SECRET`; baseline fallback notice |
+| Client bundle | `check-storefront-bundle.mjs` in `pnpm build`; server-side symbols indicate a server module was imported |
+
+## After changing bindings or schema
+
+```bash
+pnpm --filter edgecart cf-typegen
+pnpm db:generate
+pnpm db:migrate:local
+pnpm typecheck
+```
+
+Start the dev server only after type generation, migrations, and type checking all pass, to avoid mistaking configuration issues for business issues.

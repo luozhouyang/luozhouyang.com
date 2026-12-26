@@ -1,0 +1,91 @@
+---
+title: 系统架构
+description: EdgeCart 的单 Worker 主应用、辅助 Worker、存储绑定与请求流转。
+sidebar:
+  order: 0
+---
+
+EdgeCart 的主应用是**一个 Cloudflare Worker**，在同一个运行时里提供店铺前台（TanStack Start SSR）、管理后台（React SPA 式路由）与 Commerce API（Hono）。其他 Worker 是可选的配套组件，不是启动前提。
+
+## 拓扑
+
+<pre class="mermaid">{`
+flowchart TB
+  Browser["浏览器 / API 客户端"] --> App["edgecart 主 Worker"]
+
+  subgraph AppSurfaces["主 Worker 内部"]
+    App --> SSR["/ 与 /admin：TanStack Start + React"]
+    App --> API["/api/*：Hono"]
+    API --> Auth["Better Auth 会话"]
+    API --> Domain["Commerce 领域服务"]
+  end
+
+  App --> D1[("D1：业务、认证、插件控制面数据")]
+  App --> R2U[("R2：上传图片")]
+  App --> R2T[("R2：主题包与资产")]
+  App --> Queue[("Queue：edgecart-outbox")]
+  App --> Mail["Email Sending 绑定"]
+  App -. "service binding" .-> Kernel["edgecart-plugins kernel"]
+  Queue --> Outbox["edgecart-outbox Worker（cron + consumer）"]
+  Outbox --> Kernel
+  Kernel --> R2B[("R2：插件 bundle")]
+  Kernel --> Loader["Dynamic Workers Loader"]
+  Assets["edgecart-plugin-assets Worker"] --> R2A[("R2：插件静态资源")]
+`}</pre>
+
+| 组件 | 代码位置 | 拥有 | 关键绑定 |
+| --- | --- | --- | --- |
+| 主应用 | `apps/edgecart` | 前台、后台、API、Commerce 写入、认证 | `DB`、`UPLOADS`、`THEMES`、`OUTBOX_QUEUE`、`EMAIL`、`PLUGIN_KERNEL`、限流器 |
+| Outbox Worker | `apps/edgecart/workers/outbox` | 每分钟排空事件、投递 Webhook/邮件/插件 action、上传清理 | 同一个 `DB`、`OUTBOX_QUEUE`、`EMAIL`、`PLUGIN_KERNEL` |
+| 插件 kernel | `apps/edgecart-plugins` | 插件发布、安装控制面 RPC、沙箱调用 | `DB`、`PLUGIN_BUNDLES`、`LOADER`、`TOKEN_SECRET` |
+| 插件资源 Worker | `apps/edgecart-plugin-assets` | 插件 iframe/脚本静态资源 | `ASSETS`、`STOREFRONT_ORIGINS` |
+
+## 请求入口
+
+### 店铺前台：`/`
+
+`/`、`/products/$handle`、`/collections/$handle`、`/categories/$handle`、`/cart`、`/checkout`、`/account`、`/order/$id` 等路由由 `src/routes/_storefront.tsx` 统一包裹。
+
+1. 根布局在 `beforeLoad` 中调用 `getStorefrontBootstrap`，在服务端解析当前店铺、发布密钥、主题与 locale。
+2. 发布密钥来自无鉴权的 `GET /api/storefront-config`：它返回店铺资料、默认区域/货币、支持的语言和最新可用的 publishable token（没有时由拥有 owner 的店铺自动创建）。
+3. 页面壳与主题模板在服务端渲染；需要数据的部分（商品列表、搜索、购物车等）由客户端通过 `/api/store/*` 加载，并携带 `x-publishable-api-key`。
+4. 客户端 bundle 不允许包含服务端专用模块；`scripts/check-storefront-bundle.mjs` 在构建后检查产物。
+
+### 管理后台：`/admin`
+
+`/admin` 路由在 `beforeLoad` 中读取会话，未登录会跳转 `/login`。布局挂载时调用 `POST /api/stores/bootstrap` 获取/初始化部署店铺，随后所有页面都使用 `x-store-id` 调用 Admin API。
+
+### API：`/api/*`
+
+`src/routes/api/$.ts` 把所有方法转交给 `src/server/app.ts` 中的 Hono 应用。全局中间件顺序：
+
+1. CORS（只回显 `TRUSTED_ORIGINS` 中的 origin）
+2. 请求可观测性与请求 ID
+3. 带 Cookie 的跨站写请求校验（Origin 必须在受信列表或同源）
+4. 变更审计与幂等处理（`Idempotency-Key`）
+5. 限流（`/store/*`、`/marketplace/*`、`/storefront-config` 等）
+6. 字段选择（`fields` 参数允许裁剪返回字段）
+
+错误统一映射为 `{ "type", "message", "code?" }`，状态码由错误类型决定（例如 `invalid_data` 400、`unauthorized` 401、`conflict` 409）。
+
+## 存储与绑定
+
+| 绑定 | 类型 | 用途 |
+| --- | --- | --- |
+| `DB` | D1 | Commerce 数据、Better Auth 表、插件/主题控制面、审计与 outbox |
+| `UPLOADS` | R2 | 商品/店铺图片上传，按 `stores/<storeId>/<uuid>.<ext>` 存放 |
+| `THEMES` | R2 | 主题 zip 包与版本化静态资产 |
+| `OUTBOX_QUEUE` | Queue | 事务性 outbox 事件的队列生产者 |
+| `EMAIL` | `send_email` | Cloudflare Email Sending，本地模拟 |
+| `PLUGIN_KERNEL` | Service binding | 调用插件 kernel 的 RPC（安装、调用 hook、发布审批等） |
+| 限流器 | Rate limiting | 基础与严格两档，用于登录、上传、Marketplace 等 |
+
+D1 没有交互式事务，因此需要原子性的多表写入使用 `db.batch([...])`。业务状态与 outbox 事件、审计记录通常在同一次 batch 中提交。
+
+## 请求与后台任务的分界
+
+- **同步路径**：鉴权、校验、领域写入、同一批次的 outbox 事件，然后返回响应。
+- **异步路径**：outbox Worker 的每分钟 cron 将待处理事件发送到队列；队列消费者记录事件，并驱动外部 webhook、订单确认邮件、插件 action hook、礼品卡发放/对账、市场更新检查与上传清理。
+- **队列语义是至少一次**：下游必须按事件 `id` 幂等；租约与重试在 outbox Worker 内处理。
+
+详见[可观测性](/edgecart/concepts/observability/)。

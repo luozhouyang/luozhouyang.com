@@ -1,0 +1,59 @@
+---
+title: EdgeCart
+description: A single-Worker e-commerce backend and storefront on Cloudflare, extensible with plugins, themes, and merchant rules.
+sidebar:
+  label: Introduction
+  order: 0
+---
+
+**EdgeCart** is an e-commerce platform running on Cloudflare: a single Worker serves the storefront, admin console, and Commerce API. It uses TanStack Start for server-side rendering, Hono for `/api/*`, Better Auth for account sessions, D1 + Drizzle for business data, R2 for uploaded files and theme packages, and Stripe for payments.
+
+The project also includes a plugin platform and a declarative theme system: plugins run in a sandbox on a separate Worker and extend the admin and storefront through declarative Block Kit; themes consist of JSON templates and CSS, interpreted by the host renderer. Merchants can also configure discounts and checkout blocks with a deterministic rules DSL.
+
+<Aside type="tip" title="First time here?">
+  Start with [Installation](/en/edgecart/getting-started/installation/) to launch the full stack locally, then follow [Create your first store](/en/edgecart/getting-started/first-store/) to get products and a storefront running.
+</Aside>
+
+## What you can do
+
+- **Run your store in one place.** Manage products, categories, inventory, customers, promotions, taxes, shipping, orders, fulfillment, returns and exchanges, and gift cards.
+- **A storefront out of the box.** Server-rendered products, categories, collections, cart, Stripe checkout, customer accounts, and guest order pages.
+- **Single-store by default, multi-store ready.** Data is isolated by `store_id`; the Admin API selects a store with `x-store-id`; on a default deployment, the first user to enter the admin becomes the store owner.
+- **Secure extension.** Plugins are loaded in separate Workers through Dynamic Workers and are granted capabilities by manifest; theme packages only allow declarative templates and CSS.
+- **Cloudflare-first deployment.** The main app, outbox Worker, plugin kernel, and plugin assets Worker each have explicit bindings and a deployment order.
+
+## Platform components
+
+| Part | Location | Purpose |
+| --- | --- | --- |
+| Main app | `apps/edgecart` | Storefront `/`, admin `/admin`, API `/api/*` |
+| Outbox Worker | `apps/edgecart/workers/outbox` | Drains outbound events every minute, sends webhooks and order emails, cleans up orphaned uploads |
+| Plugin kernel | `apps/edgecart-plugins` | Plugin release/install control plane and Dynamic Workers sandbox host |
+| Plugin assets Worker | `apps/edgecart-plugin-assets` | Serves static assets for plugin iframes from R2 |
+| Domain packages | `packages/commerce-*` | Modules for products, cart, orders, payments, promotions, customers, observability, and more |
+| Contracts and clients | `packages/contract`, `packages/admin-api`, `packages/storefront-api` | Shared DTOs, Admin API client, Storefront API client |
+| Extension runtime | `packages/plugin-*`, `packages/theme-*`, `packages/merchant-rules` | Plugins, themes, and merchant rules |
+
+## Explore the docs
+
+<CardGrid>
+  <Card title="Installation" icon="ph:download-simple" href="/en/edgecart/getting-started/installation/">
+    Prepare Node, pnpm, D1, and local environment variables, then start the main app and auxiliary Workers.
+  </Card>
+  <Card title="Core concepts" icon="ph:cube" href="/en/edgecart/concepts/">
+    Understand the single-Worker architecture, domain modules, multi-store model, plugins, and themes.
+  </Card>
+  <Card title="Guides" icon="ph:compass" href="/en/edgecart/guides/">
+    Configure Stripe, email, plugins, and themes, and deploy to Cloudflare.
+  </Card>
+  <Card title="Developer handbook" icon="ph:code" href="/en/edgecart/development/">
+    Local debugging, test layers, D1 migrations, package boundaries, and CI.
+  </Card>
+  <Card title="Reference" icon="ph:book-open-text" href="/en/edgecart/reference/">
+    Commands, environment variables, API groups, manifests, and current limitations.
+  </Card>
+</CardGrid>
+
+## Current status
+
+EdgeCart is still in an early stage (`0.1.0`). Several capabilities have clear boundaries: for example, Stripe supports only one capture per PaymentIntent, the plugin registry is hosted by operators themselves, and theme v1 only supports the declarative runtime. Read [Known limitations](/en/edgecart/reference/known-limitations/) before you start.

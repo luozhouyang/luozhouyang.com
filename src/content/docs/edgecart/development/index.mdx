@@ -1,0 +1,47 @@
+---
+title: 开发者手册
+description: 本地开发、调试、测试、数据库迁移、包边界与 CI 的日常工作流。
+sidebar:
+  order: 4
+  group:
+    label: 开发者手册
+---
+
+这一节面向修改 EdgeCart 代码或排查运行问题的开发者。建议先读完[项目结构](/edgecart/getting-started/project-structure/)与[系统架构](/edgecart/concepts/architecture/)。
+
+<CardGrid>
+  <Card title="本地开发" icon="ph:terminal-window" href="/edgecart/development/local-setup/">
+    常用脚本、端口、辅助 Worker 与本地配置位置。
+  </Card>
+  <Card title="调试" icon="ph:bug" href="/edgecart/development/debugging/">
+    日志、请求链路、本地 D1、Worker 与测试的定位手段。
+  </Card>
+  <Card title="测试" icon="ph:test-tube" href="/edgecart/development/testing/">
+    unit、integration、SSR、browser、CLI 与边界检查的分工。
+  </Card>
+  <Card title="数据库与迁移" icon="ph:database" href="/edgecart/development/database-and-migrations/">
+    Drizzle、Better Auth schema 与本地/远端迁移流程。
+  </Card>
+  <Card title="包边界" icon="ph:shield-check" href="/edgecart/development/package-boundaries/">
+    领域依赖白名单、主题/插件隔离与客户端 bundle 检查。
+  </Card>
+  <Card title="CI 与发布" icon="ph:git-branch" href="/edgecart/development/ci-and-release/">
+    GitHub Actions 的检查顺序、部署 dry-run 与本地复现。
+  </Card>
+</CardGrid>
+
+## 提交前最小检查
+
+```bash
+pnpm typecheck
+pnpm test
+```
+
+如果改动了包依赖关系、店面代码或数据库 schema，再运行对应门禁：
+
+```bash
+pnpm test:boundaries
+pnpm test:storefront-ssr
+pnpm test:integration
+pnpm db:generate   # 修改 schema 后，并检查迁移 diff
+```

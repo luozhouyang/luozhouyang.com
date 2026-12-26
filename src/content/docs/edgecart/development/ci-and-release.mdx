@@ -1,0 +1,68 @@
+---
+title: CI 与发布
+description: GitHub Actions 的检查顺序、本地复现方式，以及发布产物与部署衔接。
+sidebar:
+  order: 5
+---
+
+`.github/workflows/ci.yml` 在 push 到 `main` 与所有 pull request 上运行，使用 Node 22 与 pnpm 12.31.0，超时 20 分钟，并发按分支取消除最新之外的运行。
+
+## CI 步骤
+
+1. `pnpm install --frozen-lockfile`
+2. `node scripts/check-commerce-boundaries.mjs`
+3. `node packages/commerce/scripts/check-exports.mjs --check`
+4. `pnpm typecheck`
+5. `pnpm --filter @edgecart/marketplace-contract build`（验证独立 dist 产物）
+6. `pnpm --filter @edgecart/outbox dry-run`（outbox Worker 部署 dry-run）
+7. `pnpm test`（单元）
+8. `pnpm test:integration`（D1 集成）
+9. `pnpm db:generate` 后 `git diff --exit-code -- apps/edgecart/drizzle`（迁移漂移）
+10. `pnpm build`
+11. `pnpm --filter edgecart exec cf deploy --prebuilt --dry-run`（主 Worker 部署 dry-run）
+12. Storefront/边界门禁：
+    - `pnpm test:cli`
+    - `pnpm test:boundaries`
+    - `pnpm test:storefront-ssr`
+    - `pnpm test:ssr-routes`
+    - `pnpm test:browser`
+
+## 本地复现
+
+依赖安装完成后，可以按同样顺序执行：
+
+```bash
+node scripts/check-commerce-boundaries.mjs
+node packages/commerce/scripts/check-exports.mjs --check
+pnpm typecheck
+pnpm --filter @edgecart/marketplace-contract build
+pnpm --filter @edgecart/outbox dry-run
+pnpm test
+pnpm test:integration
+pnpm db:generate && git diff --exit-code -- apps/edgecart/drizzle
+pnpm build
+pnpm --filter edgecart exec cf deploy --prebuilt --dry-run
+pnpm test:all
+```
+
+日常开发不必每次跑完整套件；按[测试](/edgecart/development/testing/)中的映射选择最小覆盖。提交前至少跑与改动相关的测试、`pnpm typecheck`，修改 schema 时记得检查迁移 diff。
+
+## 浏览器测试环境
+
+CI 的 Ubuntu runner 需要可用的 Chrome。本机执行 `pnpm test:browser` 时需要已安装的 Chrome/Chromium；可用 `CHROME_PATH` 指定路径。脚本会自行准备隔离的 D1、预览配置与端口，不依赖本地 `.dev.vars`。
+
+## 发布与部署
+
+- 主应用：根目录 `pnpm deploy` 等价于 `pnpm --filter edgecart deploy`，先构建并检查 bundle，再 `cf deploy --prebuilt`。
+- outbox：`pnpm --filter @edgecart/outbox deploy`。
+- 插件 kernel：`pnpm --filter @edgecart/plugin-kernel deploy`。
+- 插件资源 Worker：`pnpm --filter @edgecart/plugin-assets deploy`。
+- 插件/主题 CLI 与 marketplace 包不发布到 npm（目前为 workspace 私有）；`@edgecart/marketplace-contract` 可单独 `build` 产出可 vendoring 的 `dist/`。
+
+完整的资源创建、密钥配置、部署顺序与 Marketplace origin 约束见[部署到 Cloudflare](/edgecart/guides/deploy-to-cloudflare/)。
+
+## 版本与契约变更
+
+- API 面向的类型与枚举在 `@edgecart/contract`；破坏性修改需要同时更新 `@edgecart/api-schemas`、服务端路由、`@edgecart/admin-api`、`@edgecart/storefront-api` 与相关测试。
+- Commerce facade 导出面变化要使 `check-exports` 快照同步。
+- 插件/主题 manifest 的变更涉及信任哈希与已发布版本；不要静默修改已有 schema 语义，新增字段保持向后兼容或提升版本。

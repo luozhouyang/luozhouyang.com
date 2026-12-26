@@ -1,0 +1,94 @@
+---
+title: Project structure
+description: Responsibilities of the apps, Workers, domain packages, and extension packages in the EdgeCart monorepo.
+sidebar:
+  order: 2
+---
+
+The repository uses a pnpm workspace, with shared dependency versions declared in the `catalog` of the root `pnpm-workspace.yaml`.
+
+## Top-level directories
+
+```text
+apps/
+  edgecart/                 Main app: storefront, admin, API
+  edgecart/workers/outbox/  Transactional outbox and queue consumer Worker
+  edgecart-plugins/         Plugin kernel Worker
+  edgecart-plugin-assets/   Plugin static assets Worker
+packages/
+  commerce-*                Domain modules (9 packages) and compatibility facade
+  contract/                 API DTOs and runtime enums
+  api-schemas/              Zod request validation
+  admin-api/                Admin API client
+  storefront-api/           Storefront API client
+  plugin-*                  Plugin SDK, runtime, registry, Block Kit, CLI
+  theme-*                   Theme SDK, package validation, renderer, runtime, CLI
+  marketplace-*             Marketplace contracts and client
+  merchant-rules/           Merchant rules DSL
+  infra/                    General utilities with no internal dependencies (hashing, SemVer, rate limiting, etc.)
+examples/
+  plugins/loyalty/          Sandboxed plugin example
+  themes/starter/           Declarative theme example
+scripts/                    Local bootstrap, boundary checks, browser E2E, etc.
+tests/                      unit / integration / ssr tests
+```
+
+## Inside the main app
+
+```text
+apps/edgecart/src/
+  routes/
+    _storefront/            Storefront pages (SSR)
+    admin/                  Admin console pages
+    api/$.ts                All /api/* requests are passed to Hono
+    login.tsx etc.          Account pages
+  server/
+    app.ts                  Hono route assembly, CORS, middleware, error mapping
+    <domain>.ts             Product, cart, order, payment, and other routes
+    middlewares/            Sessions, store membership, publishable keys, rate limiting, observability
+    payment-providers/      Stripe and manual adapters
+    marketplace/            Marketplace connection and sync
+  components/
+    storefront/theme/       Storefront theme rendering and built-in sections
+    admin/ etc.             Admin components
+  lib/                      Auth client, email, theme baseline, Storefront data loading
+  workers/outbox/           Outbox Worker inside the main app repository
+  drizzle/migrations/       D1 migrations
+```
+
+## Package dependency direction
+
+The Commerce domain packages form a directed acyclic graph, enforced by `scripts/check-commerce-boundaries.mjs`:
+
+```text
+contract
+  └─ commerce-core
+       ├─ commerce-sales
+       ├─ commerce-catalog
+       ├─ commerce-observability
+       ├─ commerce-cart          (catalog + sales)
+       ├─ commerce-storefront    (catalog + sales)
+       ├─ commerce-orders        (cart + observability)
+       ├─ commerce-payments      (cart + orders + observability)
+       └─ commerce-order-changes (catalog + sales + observability + payments)
+```
+
+`packages/commerce` is a compatibility facade that only keeps re-exports; new code should prefer importing from the narrowest domain package. For the full responsibility table, see [Packages reference](/en/edgecart/reference/packages/).
+
+## Key configuration files
+
+| File | Purpose |
+| --- | --- |
+| `apps/edgecart/cloudflare.config.ts` | Main app Worker bindings: D1, R2, Queue, Email, Rate Limit, plugin kernel service binding |
+| `apps/edgecart/vite.config.ts` | Vite + Cloudflare plugin + TanStack Start; mounts the plugin kernel auxiliary Worker in dev |
+| `apps/edgecart/drizzle.config.ts` | Drizzle schema path and migration output directory |
+| `apps/edgecart/better-auth.config.ts` | Configuration used by the Better Auth CLI when generating schema (CLI only) |
+| `apps/edgecart/workers/outbox/cloudflare.config.ts` | Outbox Worker queues, cron, and bindings |
+| `apps/edgecart-plugins/worker-config.ts` | Shared binding configuration for the plugin kernel |
+| `apps/edgecart-plugin-assets/cloudflare.config.ts` | R2 and CSP origin configuration for the plugin assets Worker |
+
+## Next steps
+
+- [System architecture](/en/edgecart/concepts/architecture/)
+- [Commerce modules](/en/edgecart/concepts/commerce-modules/)
+- [Packages reference](/en/edgecart/reference/packages/)

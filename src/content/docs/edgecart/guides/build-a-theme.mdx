@@ -1,0 +1,71 @@
+---
+title: 构建主题
+description: 修改声明式主题、校验打包、上传到后台并预览激活。
+sidebar:
+  order: 3
+---
+
+从示例主题 [`examples/themes/starter`](https://github.com/luozhouyang/edgecart/tree/main/examples/themes/starter) 开始最快：它只有 `theme.json`、两个模板和一个 CSS 文件，不包含 JavaScript。
+
+## 1. 主题包结构
+
+```text
+theme.json                清单：id、版本、引擎范围、设置、模板、槽位、资源
+templates/layout.json     header/footer 等共享 section
+templates/index.json      首页 section（hero、product-catalog、plugin-slot 等）
+assets/theme.css          主题样式（只允许相对资源）
+```
+
+编辑要点：
+
+- `theme.json` 的 `templates` 必须列出包内每个模板 key。
+- section 的 `type` 必须是宿主注册的名字；`plugin-slot` 的 `settings.slot` 必须是已知槽位。
+- 设置字段可映射 `cssVar`，渲染时由宿主写入 CSS 变量。
+- `assets.js` 必须为 `null`；主题 v1 禁止 `.js` 文件与 `extends` 继承。
+- 主题包限制：压缩 10 MiB、解压 50 MiB、250 个文件、单文件 2 MiB、`theme.json` 256 KiB。
+
+## 2. 本地校验与打包
+
+```bash
+pnpm theme:validate examples/themes/starter
+pnpm theme:pack examples/themes/starter -o /tmp/acme-starter.zip
+pnpm theme:validate /tmp/acme-starter.zip
+```
+
+带宿主注册表校验 section 与槽位名称：
+
+```bash
+pnpm theme:validate examples/themes/starter --registry registry.json
+```
+
+`registry.json` 形如：
+
+```json
+{
+  "sections": ["hero", "product-catalog", "plugin-slot"],
+  "slots": ["theme.home.after"]
+}
+```
+
+## 3. 上传、安装与激活
+
+1. 确保 `apps/edgecart/.dev.vars` 设置了 `THEME_PREVIEW_SECRET`（本地开发/测试未设置时使用开发回退值，生产必须显式配置）。
+2. 打开 `/admin/themes`，上传 `/tmp/acme-starter.zip`。
+3. 若校验通过，release 创建成功；点击安装、同意能力（声明式主题无运行时能力），再激活。
+4. 访问 `/` 查看新主题；出错时店面会回退内置 `edgecart.baseline` 并显示提示条。
+
+## 4. 自定义与草稿预览
+
+- 在后台编辑设置或模板时选择保存为草稿；草稿通过 `PATCH /api/themes/:installationId/settings` 或 `PUT /api/themes/:installationId/templates` 的 `mode: "draft"` 写入。
+- 使用预览按钮（`POST /api/themes/:installationId/preview?mode=draft`）获得 15 分钟令牌，店面通过 `?themePreview=<token>` 渲染；预览令牌也会写入 HttpOnly cookie 并从地址栏移除。
+- 确认无误后发布草稿，或删除草稿。
+- `DELETE /api/themes/:installationId` 卸载主题；当前激活主题被卸载后回到基线。
+
+## 5. 渲染排查
+
+- 检查 `/api/storefront/theme` 返回的主题来源、模板与设置。
+- 主题包校验错误以 `ThemeValidationReport` 返回（HTTP 422），包含 code、path 与 message。
+- 主题资产地址带 release id，可长期缓存；修改主题必须发布新版本号，不能覆盖同一版本。
+- 服务端设置 `THEME_ENGINE=off` 会关闭主题引擎，退回旧的 `StorefrontShell` SSR 渲染（无客户端回退）。
+
+更细的 schema 见[主题包参考](/edgecart/reference/theme-package/)。

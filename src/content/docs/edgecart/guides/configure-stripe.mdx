@@ -1,0 +1,74 @@
+---
+title: 配置 Stripe
+description: 在本地启用 Stripe 测试支付，转发 Webhook，并完成一次测试结账。
+sidebar:
+  order: 0
+---
+
+店面结账使用 Stripe Payment Element。没有同时配置 `STRIPE_SECRET_KEY` 与同账号的 `STRIPE_PUBLISHABLE_KEY` 时，非零金额购物车会被支付门禁拦截；零金额购物车仍可完成。
+
+## 1. 准备测试密钥
+
+在 Stripe Dashboard（测试模式）获取：
+
+- Secret key → `STRIPE_SECRET_KEY`
+- Publishable key → `STRIPE_PUBLISHABLE_KEY`（必须与 secret 来自同一个 Stripe 账号）
+
+写入 `apps/edgecart/.dev.vars`：
+
+```dotenv
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PUBLISHABLE_KEY=pk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+```
+
+## 2. 本地转发 Webhook
+
+安装 [Stripe CLI](https://docs.stripe.com/stripe-cli) 并登录：
+
+```bash
+stripe login
+pnpm stripe:listen
+```
+
+`pnpm stripe:listen` 转发以下事件到 `http://localhost:3000/api/payments/webhooks/stripe`：
+
+- `payment_intent.amount_capturable_updated`
+- `payment_intent.succeeded`
+- `payment_intent.payment_failed`
+- `payment_intent.canceled`
+- `refund.created`
+- `refund.updated`
+- `refund.failed`
+
+命令会打印本次会话的签名密钥（`whsec_...`）。把它写入 `.dev.vars` 的 `STRIPE_WEBHOOK_SECRET`，然后重启 `pnpm dev`。
+
+<Aside type="note" title="Webhook 签名密钥">
+  每次 `stripe listen` 重新启动得到的签名密钥可能不同；本地调试时保持 listen 进程运行，或在重启后同步更新 `.dev.vars`。
+</Aside>
+
+## 3. 完成一次测试结账
+
+1. 确认商品为 `published`、有带价格的变体，并已绑定到店面发布的销售渠道（见[创建第一家店](/edgecart/getting-started/first-store/)）。
+2. 在 `http://localhost:3000/` 打开商品并加入购物车。
+3. 进入 `/checkout`，填写联系人与地址；如商品需要配送，先在后台 `/admin/fulfillment` 配置可用的运费选项。
+4. 在 Payment Element 使用 Stripe 测试卡，例如 `4242 4242 4242 4242`，任意未来有效期和 CVC。
+5. 结账成功后，`/api/payments/webhooks/stripe` 接收授权成功事件，订单出现在 `/admin/orders`。
+
+<Aside type="caution" title="需要配送的商品">
+  只要购物车包含 `requiresShipping` 的行项目，结账必须带运费方式；没有配置可用的 shipping option 时，购物车完成会被拒绝。
+</Aside>
+
+## 4. 验证与排查
+
+- `GET /api/health` 检查应用与数据库。
+- 后台订单页确认支付集合已授权；需要 capture 时在支付面板执行 capture。
+- 浏览器 Network 面板检查 `/api/store/checkout`、`/api/store/payment-sessions/*/authorize` 和 `/api/store/carts/:id/complete` 的响应。
+- `stripe listen` 终端应收到事件且本应用返回 202；重复事件响应中 `duplicate: true` 属于正常幂等。
+- 如果结账提示缺少支付配置，确认两个 key 都已设置并重启开发服务器。
+
+## 限制
+
+- Stripe 的一个 PaymentIntent 只支持一次 capture；部分 capture 会释放剩余可捕金额。需要多次部分 capture 时使用 `manual` 提供方（后台手动支付）。
+- 退款也可以通过后台支付面板发起；售后退款记录只改账面，需在支付面板显式退款。
+- `PAYMENT_WEBHOOK_SECRET` 用于 `manual` 提供方的 webhook，与 Stripe 无关。

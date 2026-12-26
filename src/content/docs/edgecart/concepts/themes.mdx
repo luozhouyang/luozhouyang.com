@@ -1,0 +1,75 @@
+---
+title: 主题系统
+description: 声明式主题的清单、模板、section、设置、校验、安装、预览与激活。
+sidebar:
+  order: 7
+---
+
+EdgeCart 的店面渲染由主题驱动。当前 schema v1 只支持**声明式主题**：一个 zip 包，包含 `theme.json`、`templates/*.json` 与 `assets/*.css`，不包含可执行 JavaScript。
+
+## 运行时结构
+
+| 组件 | 位置 | 职责 |
+| --- | --- | --- |
+| Theme SDK | `packages/theme-sdk` | Manifest 与模板解析、设置 schema、信任哈希、错误类型 |
+| Theme package | `packages/theme-package` | zip 读取、路径安全、包限制、CSS 扫描、内容哈希与校验报告 |
+| Theme renderer | `packages/theme-renderer` | React 端模板/section 渲染、设置值转为 CSS 变量、错误边界 |
+| Theme runtime | `packages/theme-runtime` | 发布、安装、同意、升级/回滚、激活、草稿/发布设置、预览令牌、资产读取 |
+| Theme CLI | `packages/theme-cli` | `validate` 与 `pack` |
+| 内置主题 | `apps/edgecart/src/lib/theme/baseline-*` | `edgecart.baseline`，作为默认与回退主题 |
+| 后台 UI | `apps/edgecart/src/routes/admin/themes*.tsx` | 上传、安装、预览、自定义设置/模板、激活 |
+
+## 主题包
+
+```text
+theme.json              清单
+templates/layout.json   每页共享的 header/footer section
+templates/index.json    首页 section：hero、product-catalog、plugin-slot 等
+templates/<page>.json   其他已声明页面模板
+assets/theme.css        主题样式（只允许相对资源）
+```
+
+- 模板 key：`layout`、`index`、`product`、`collection`、`category`、`cart`、`search`、`404`、`account`、`order`。
+- `layout` 内的 section 可声明 `zone: "header" | "main" | "footer"`。
+- 每个 section 有 `id`、`type`、可选 `zone`、`settings`、`blocks`。
+- 宿主内置的 section 类型：`announcement-bar`、`site-header`、`site-footer`、`plugin-slot`、`hero`、`product-catalog`、`product-detail`、`collection-products`、`cart-page`、`not-found`。
+- 主题设置支持分层 `name`、`type`（如 color、select、checkbox 等）、默认值、`cssVar` 映射与选项。声明为 `cssVar` 的设置会在渲染时写入 CSS 自定义属性。
+- 主题可通过 `slots` 声明使用的店面插件槽位；`plugin-slot` section 的 `settings.slot` 必须是已知槽位。
+
+## 校验与限制
+
+`validateThemePackage` 检查：
+
+- 路径安全、重复路径、禁止 `.js` 文件。
+- 包大小上限：压缩 10 MiB、解压 50 MiB、250 个文件、单文件 2 MiB、`theme.json` 256 KiB。
+- manifest 字段、`schemaVersion: 1`、`kind: "theme"`、SemVer、`engines.edgecart` 范围、模板列表、CSS 路径。
+- 当前不支持 `extends`（继承会报错）。
+- CSS 扫描会检查危险内容与资源引用。
+- 传入 `knownSectionTypes` / `knownSlots` 时，未知 section 类型或槽位会报错（上传到应用时使用宿主注册表）。
+
+## 生命周期
+
+1. **上传**：`POST /api/themes/upload` 接收 zip，校验通过后在 `THEMES` R2 存储 bundle 与逐文件资产，并写入 release（每个 `themeId@version` 唯一）。
+2. **安装**：`POST /api/themes/:releaseId/install` 创建 `pending_consent` 安装；每个店铺同一主题同时只能有一个版本。
+3. **同意**：`POST /api/themes/:installationId/consent` 记录能力同意。
+4. **激活**：`POST /api/themes/:installationId/activate` 将该安装设为店铺当前主题；`deactivate` 回到内置基线。
+5. **升级/回滚**：`POST /api/themes/:installationId/upgrade`（指定新 releaseId）或 `rollback`；也走同意约束。
+6. **设置与模板**：`PATCH .../settings` 与 `PUT .../templates` 支持 `mode: "draft"` 或 `"publish"`；草稿不对外生效，可 `DELETE .../draft` 丢弃。
+7. **预览**：`POST .../preview?mode=draft|published` 返回短期（15 分钟）令牌；店面用 `?themePreview=<token>` 或 cookie 渲染指定安装。令牌校验失败会清理 cookie。
+8. **卸载**：`DELETE /api/themes/:installationId`；当前激活主题会被处理。
+
+## 店面渲染
+
+`_storefront.tsx` 在服务端获取主题 bootstrap：
+
+- 没有激活主题时使用内置 `edgecart.baseline`。
+- 激活主题缺少某个模板时，用基线的对应模板补齐。
+- 主题包异常或加载失败时回退基线并显示提示条。
+- 主题资产通过 `/api/storefront/themes/:releaseId/assets/*` 提供，版本化路径带一年 immutable 缓存。
+- 服务端开关 `THEME_ENGINE=off` 会退回旧的 `StorefrontShell` SSR 渲染，没有客户端主题回退。
+
+## 进一步阅读
+
+- [构建主题](/edgecart/guides/build-a-theme/)
+- [主题包参考](/edgecart/reference/theme-package/)
+- [已知限制](/edgecart/reference/known-limitations/)

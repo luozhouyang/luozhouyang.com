@@ -1,0 +1,68 @@
+---
+title: 创建第一家店
+description: 注册账号、初始化部署店铺、创建库存与商品，并在店铺前台查看结果。
+sidebar:
+  order: 1
+---
+
+完成[安装](/edgecart/getting-started/installation/)后，按下面的步骤从空数据库走到可访问的店铺。
+
+## 1. 注册并验证账号
+
+打开 `http://localhost:3000/signup` 创建账号。Better Auth 要求邮箱验证；本地没有真实邮件通道时，验证链接会打印在 `pnpm dev` 的终端输出中：
+
+```text
+[local email] Verify email: http://localhost:3000/api/auth/verify-email?token=...
+```
+
+打开该链接完成验证，然后登录。
+
+<Aside type="note" title="配置了 SMTP 时">
+  如果 `.dev.vars` 设置了 `SMTP_HOST`、`SMTP_USER`、`SMTP_PASS`，验证邮件会通过 SMTP 真实发送，终端只会记录发送结果。
+</Aside>
+
+## 2. 让后台初始化部署店铺
+
+打开 `http://localhost:3000/admin`。第一个进入管理后台的已验证用户会懒创建部署店铺：
+
+- 名称：`My Store`
+- handle：`my-store`
+- 默认货币：`USD`
+- 默认区域语言：`en-US`
+- 时区：`UTC`
+
+创建者成为该店铺的 `owner`。之后其他已登录用户进入后台时，只有被加入店铺成员才会看到数据，否则会收到“需要店铺成员权限”的提示。
+
+## 3. 创建库存条目
+
+管理后台的商品变体通过库存条目关联库存；商品编辑器只负责把已有库存条目链接到变体。先打开 `/admin/inventory`：
+
+1. 创建一个 Stock location（库存地点）。
+2. 在该地点下创建一个 Inventory item，按需关闭或开启 `requiresShipping`。
+3. 记录库存地点与库存条目的信息，下一步会用到。
+
+## 4. 创建商品并发布
+
+1. 打开 `/admin/products`，填写标题并选择状态 `published`，点击 **Create product**。
+2. 进入商品详情页，在变体区域添加默认变体，并填写 SKU 与价格（货币与金额，例如 `usd` / `25`）。
+3. 在同一页面把上一步的 Inventory item 链接到变体。
+4. 可按需上传商品图片、设置分类与集合、编辑元字段。
+5. 保存商品，确认状态为 `published`。
+
+<Aside type="note" title="金额单位">
+  API 中的金额始终是整数最小货币单位：`2500` 表示 `$25.00`。后台表单会按界面币种做换算。
+</Aside>
+
+## 5. 打开店铺前台
+
+访问 `http://localhost:3000/`。店铺前台会解析当前部署的活跃店铺；第一请求时如果店铺还没有可用的 storefront publishable key，会自动创建一个并绑定 `Default` 销售渠道，无需手动配置 API key。
+
+<Aside type="caution" title="销售渠道可见性">
+  Storefront 读取按发布密钥绑定的销售渠道过滤，商品必须至少属于其中一个渠道。**当前 Admin UI 没有提供销售渠道绑定入口**：通过后台创建的商品默认没有渠道关联，需要调用 Admin API `POST /api/products/:id` 并传入 `salesChannelIds` 后才会出现在店面。接口细节见[API 分组概览](/edgecart/reference/api-overview/)与[已知限制](/edgecart/reference/known-limitations/)。
+</Aside>
+
+## 下一步
+
+- 需要下单与测试支付？按[配置 Stripe](/edgecart/guides/configure-stripe/)设置测试密钥、Webhook 与本地转发。
+- 想了解请求如何流转？阅读[系统架构](/edgecart/concepts/architecture/)。
+- 需要改代码？从[本地开发](/edgecart/development/local-setup/)和[测试](/edgecart/development/testing/)开始。

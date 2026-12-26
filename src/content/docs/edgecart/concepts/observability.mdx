@@ -1,0 +1,51 @@
+---
+title: 可观测性与异步投递
+description: 请求日志、审计、事务性 outbox、外部 Webhook、邮件与清理任务。
+sidebar:
+  order: 8
+---
+
+EdgeCart 把“立即响应”和“后续副作用”分开：业务写入与 outbox 事件在同一批 D1 语句中提交，HTTP 响应不等待邮件、外部 Webhook 或插件异步动作。
+
+## 请求层
+
+- 全局中间件 `requestObservability` 为请求关联请求 ID 并记录请求日志；`auditMutations` 为后台写操作写入 `audit_log`。
+- 查询审计日志：`GET /api/audit-logs`；查看 outbox 事件：`GET /api/outbox-events`。
+- Cloudflare Worker 开启了 observability；本地可通过 `pnpm dev` 终端与 Cloudflare 本地工具查看日志。
+
+## 事务性 Outbox
+
+业务变更产生的事件（如 `order.created`、`payment.captured`、`fulfillment.*`、`order_change.confirmed`、`gift_card.issued`、`store_locale.created`）保存在 `outbox_event` 表中，与业务状态在同一 D1 batch 写入。
+
+- 手动触发排空：`POST /api/outbox-events/drain`；此时若有 `OUTBOX_QUEUE` 绑定会把事件发到队列，否则只标记为 processed。
+- `apps/edgecart/workers/outbox` 每分钟 cron 选择有待处理事件的店铺，把事件发布到 `edgecart-outbox` 队列；队列消费者校验消息并 ack，畸形消息进入 `edgecart-outbox-dlq`。
+- 租约 5 分钟；队列语义至少一次，消费者与下游必须按事件 `id` 幂等。
+- 已处理/失败的事件在 30 天后分批清理。
+
+## 外部 Webhook
+
+店铺可通过 `POST /api/webhook-endpoints` 订阅事件（精确事件名或 `["*"]`；不支持 `order.*` 这类通配模式）。每个事件匹配的端点会生成 `webhook_delivery` 行：
+
+- 请求头带 `x-edgecart-signature: t=<unix>,v1=<HMAC-SHA256(t + "." + body)>`，签名密钥只在创建与轮换时完整返回。
+- 非 2xx 与网络错误指数退避重试，最多 5 次；`410 Gone` 会停用端点。
+- 端点 URL 做词法校验，拒绝 localhost、私有/本地后缀与私有 IP 字面量；DNS 重绑定无法在 Workers 内检测。
+- 投递记录：`GET /api/webhook-deliveries`；失败的记录保留用于排查，30 天后清理。
+
+## 邮件
+
+- 订单确认邮件由 `order.created` 事件触发，每个订单/模板只有一条 `email_delivery`，由 outbox tick 发送；失败重试并退避，不阻塞结账。
+- Better Auth 的验证/重置密码邮件从主应用发送。
+- 传输顺序：配置了 `SMTP_HOST` + `SMTP_USER` + `SMTP_PASS` 时使用 SMTP（nodemailer）；否则使用 Cloudflare Email Sending（`EMAIL` 绑定）；两者都未配置时记录并保留待发送行，或跳过认证邮件。
+- 发件地址取 `EMAIL_FROM` 或 `SMTP_USER`；本地认证 URL 在未设置时回退到 `noreply@example.com`。
+- 本地 `send_email` 绑定是模拟的；认证链接会额外打印 `[local email] ...` 到终端。
+
+## 上传清理与插件投递
+
+- 上传对象记录在 `upload_object`；清理保留仍被商品图片、商品/变体/库存条目缩略图或店铺 logo 引用的对象，其余在上传 24 小时后可删除。
+- 默认 `UPLOAD_CLEANUP_DRY_RUN` 不是 `false` 时只统计不删除；设为 `false` 后由 outbox cron 与后台“立即清理”执行。
+- 插件的异步 action 投递记录在 `plugin_delivery`，带租约与指数退避，最多 5 次，30 天后清理；同样至少一次。
+
+## 相关入口
+
+- [部署到 Cloudflare](/edgecart/guides/deploy-to-cloudflare/)
+- [运维任务](/edgecart/guides/operations/)

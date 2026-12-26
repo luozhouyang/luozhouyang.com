@@ -1,0 +1,70 @@
+---
+title: 数据库与迁移
+description: D1 schema 的来源、Drizzle 与 Better Auth 迁移生成，以及本地/远端应用方式。
+sidebar:
+  order: 3
+---
+
+Commerce 数据、Better Auth 表以及插件/主题控制面都存放在同一个 D1 数据库中。Schema 定义位于 `packages/commerce-core/src/schemas`，迁移文件位于 `apps/edgecart/drizzle/migrations`。
+
+## Schema 来源
+
+- Drizzle schema：`packages/commerce-core/src/schemas/*.ts`
+- Better Auth schema：`packages/commerce-core/src/schemas/betterauth.ts`，由 Better Auth CLI 生成
+- 迁移输出：`apps/edgecart/drizzle/migrations`（含 `meta/` 快照）
+
+`apps/edgecart/drizzle.config.ts` 指向 `../../packages/commerce-core/src/schemas`，dialect 为 `sqlite`。
+
+## 常见流程
+
+### 修改业务 schema
+
+```bash
+pnpm db:generate          # 生成新的 SQL 迁移与 meta 快照
+pnpm db:migrate:local     # 应用到本地 D1
+```
+
+检查生成的 SQL 是否与预期一致，再提交迁移文件。CI 会运行 `pnpm db:generate` 并检查 `apps/edgecart/drizzle` 是否有未提交 diff。
+
+### 修改 Better Auth 配置
+
+运行时认证在 `apps/edgecart/src/lib/auth.ts`；CLI 生成 schema 使用 `apps/edgecart/better-auth.config.ts`。
+
+```bash
+pnpm ba:generate          # 更新 packages/commerce-core/src/schemas/betterauth.ts
+pnpm db:generate
+pnpm db:migrate:local
+```
+
+Better Auth CLI 使用内存中的 better-sqlite3 做内省，不访问真实 D1。仓库将 `better-sqlite3` 固定在 13.x 以兼容 Node 26；`ba:generate` 来自 `auth@1.7` 包。
+
+### 应用到远端
+
+```bash
+pnpm db:migrate:remote
+```
+
+在部署读取新 schema 的 Worker 之前执行。
+
+## D1 约束与写法
+
+- **没有交互式事务。** 需要原子性的多表写入使用 `db.batch([...])`；业务状态、outbox 事件、审计记录通常放在同一批。
+- **部分唯一索引按 `deleted_at is null`。** 软删除后 handle/SKU 等可以复用。
+- **全文检索。** 基础文档由商品触发器维护；本地化文档在应用 batch 中重建。FTS5 是内容less/内容表组合，详见迁移与 commerce-catalog。
+- **种子数据。** `9999_seed_currencies.sql` 预置货币。
+- 多个 Worker 共享同一个 D1：主应用、outbox、插件 kernel。它们的配置必须指向同一个数据库 id。
+
+## 迁移相关测试
+
+- `tests/integration/migration-invariants.test.ts` 等测试在真实 D1 上运行全部迁移并验证不变量。
+- 集成测试每次文件级应用全部迁移，因此新增迁移会被所有集成测试执行。
+- 迁移应当幂等且向后兼容（旧代码可能短暂运行在新 schema 上），需要回填时用 additive/upsert 方式。
+
+## 类型生成
+
+修改 D1 绑定或服务绑定后：
+
+```bash
+pnpm --filter edgecart cf-typegen
+pnpm typecheck
+```

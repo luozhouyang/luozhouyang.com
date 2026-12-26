@@ -1,0 +1,93 @@
+---
+title: Deploy to Cloudflare
+description: Prepare remote resources, secrets, and database migrations, and deploy each Worker in the correct order.
+sidebar:
+  order: 4
+---
+
+EdgeCart consists of multiple Workers: the main app `edgecart`, `edgecart-outbox`, the plugin kernel `edgecart-plugins`, and the plugin assets Worker `edgecart-plugin-assets`. They share the same remote D1 but each has its own bindings and secrets.
+
+## 1. Prerequisites
+
+- A Cloudflare account and a logged-in `cf` CLI (the repository declares configuration through `cf/config`, and scripts use `pnpm --filter <pkg> exec cf ...`).
+- The plugin kernel uses Dynamic Workers and requires the Workers Paid plan.
+- A purchased domain with DNS/custom domain configured (if needed).
+
+## 2. Create remote resources
+
+```bash
+# Create D1 if it does not exist, and write the id back to apps/edgecart/cloudflare.config.ts (and other Worker configs)
+pnpm --filter edgecart exec cf d1 create --name edgecart
+
+# R2 buckets
+pnpm --filter edgecart exec cf r2 buckets create --name edgecart-uploads
+pnpm --filter edgecart exec cf r2 buckets create --name edgecart-themes
+pnpm --filter edgecart exec cf r2 buckets create --name edgecart-plugin-bundles
+pnpm --filter edgecart exec cf r2 buckets create --name edgecart-plugin-assets
+
+# Queues and dead-letter queue
+pnpm --filter edgecart exec cf queues create --queue-name edgecart-outbox
+pnpm --filter edgecart exec cf queues create --queue-name edgecart-outbox-dlq
+```
+
+The repository's `cloudflare.config.ts` already includes the D1 id and binding declarations; if you switch to your own D1, make sure the `DB` id is identical in all three places: `apps/edgecart/cloudflare.config.ts`, `apps/edgecart-plugins/worker-config.ts`, and `apps/edgecart/workers/outbox/cloudflare.config.ts`.
+
+## 3. Apply remote migrations
+
+```bash
+pnpm db:migrate:remote
+```
+
+Run this before deploying any Worker that reads the new schema.
+
+## 4. Configure production secrets
+
+The main app `edgecart` requires at least:
+
+- `BETTER_AUTH_SECRET` (strong random), `BETTER_AUTH_URL` (public address), `TRUSTED_ORIGINS` (comma-separated storefront origins)
+- `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` (if payments are needed)
+- `EMAIL_FROM` or `SMTP_*` (if email is needed)
+- `GIFT_CARD_ENCRYPTION_KEY` (required when selling gift cards) and optional `*_PREVIOUS` rotation keys
+- `THEME_PREVIEW_SECRET` (must be set in production)
+- `PLATFORM_ADMIN_EMAILS` (emails for administering the plugin registry)
+- `PLUGIN_ASSETS_ORIGIN` (if plugin iframe assets are enabled)
+- When Marketplace is enabled: `MARKETPLACE_ORIGIN`, `MARKETPLACE_TRUSTED_KEYS`, `MARKETPLACE_TOKEN_KEY`, `EDGECART_VERSION`
+- Optional `THEME_ENGINE`, `UPLOAD_CLEANUP_DRY_RUN=false`
+
+The outbox Worker needs its own `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, email configuration, gift card encryption key, Marketplace variables, and plugin kernel binding. The plugin kernel needs `TOKEN_SECRET`, with optional `PLUGIN_ENCRYPTION_KEY` and `PLUGIN_ENCRYPTION_KEY_PREVIOUS`. The plugin assets Worker needs `STOREFRONT_ORIGINS` (comma-separated list of storefront origins allowed to embed its iframe).
+
+Secrets can be set through the Cloudflare Dashboard or the `cf` CLI, for example:
+
+```bash
+pnpm --filter edgecart exec cf workers secrets update STRIPE_SECRET_KEY --worker edgecart
+```
+
+Each Worker's secrets are updated separately and are not shared automatically.
+
+## 5. Deployment order
+
+1. **Main app and outbox Worker**: `pnpm deploy` (main app `build` + `cf deploy --prebuilt`) and `pnpm --filter @edgecart/outbox deploy`.
+2. **Plugin kernel**: `pnpm --filter @edgecart/plugin-kernel deploy` (requires completed D1 migrations and secrets).
+3. **Plugin assets Worker**: `pnpm --filter @edgecart/plugin-assets deploy`.
+4. **Marketplace service** (if used): deploy according to the Marketplace's own workflow.
+
+This order ensures the old main app does not call the new kernel without the app-side read fence. When the plugin platform is enabled, it is recommended to pause plugin installations and updates during kernel upgrades.
+
+<Aside type="caution" title="Marketplace origin cannot be changed arbitrarily">
+  Once a store has imported a release from a Marketplace, changing `MARKETPLACE_ORIGIN` is rejected with `marketplace_origin_changed`; uninstalling the plugin does not delete the release row, so the change remains blocked. Manual cleanup of release records from the old origin is required.
+</Aside>
+
+## 6. Post-deployment checks
+
+- Visit `/api/health` to confirm database connectivity.
+- Open `/` to confirm the storefront and theme load; sign in at `/admin` and initialize the store.
+- Check the outbox: trigger `POST /api/outbox-events/drain` or wait one minute for cron, and observe the queue and outbox Worker logs.
+- If plugins are enabled: confirm platform admin permissions at `/admin/plugin-registry`, and check the kernel's `/` health response.
+- If Stripe is configured: confirm in the Dashboard that the webhook points to `/api/payments/webhooks/stripe` and the signing secret matches.
+
+## Known deployment considerations
+
+- Upload cleanup defaults to dry-run; after confirming behavior, set `UPLOAD_CLEANUP_DRY_RUN=false`.
+- The outbox queue and DLQ must be created before deploying the outbox Worker.
+- The plugin kernel's `/v1` publish API has no rate-limiting binding of its own; public deployments should place WAF/rate-limiting rules in front of it.
+- Plugin registry administration uses `PLATFORM_ADMIN_EMAILS`; when unset, the related endpoints fail closed.

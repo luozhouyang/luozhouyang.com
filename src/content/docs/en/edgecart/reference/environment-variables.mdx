@@ -1,0 +1,103 @@
+---
+title: Environment Variables
+description: Bindings, secrets, local defaults, and requiredness for each Worker.
+sidebar:
+  order: 1
+---
+
+EdgeCart configuration comes from each Worker's `cloudflare.config.ts` and secrets/`.dev.vars`. Local templates are `apps/edgecart/.dev.vars.example` and `apps/edgecart-plugins/.dev.vars.example`. Secrets are not shared automatically between the main app, outbox, and kernel.
+
+## Main app (`edgecart`)
+
+### Authentication and origins
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `BETTER_AUTH_SECRET` | Yes | Better Auth session/token signing secret; generate locally with `openssl rand -base64 32` |
+| `BETTER_AUTH_URL` | Yes | External app address; locally `http://localhost:3000` |
+| `TRUSTED_ORIGINS` | Required in production | Comma-separated trusted browser origins, used for CORS, Better Auth, and cookie-writing request CSRF checks; when unset, falls back to `http://localhost:3000` and the upstream demo origin |
+| `GITHUB_CLIENT_ID/SECRET`, `GOOGLE_CLIENT_ID/SECRET` | Reserved | Declared in bindings, but social login is not enabled in the current runtime auth configuration |
+
+### Payments
+
+| Variable | Description |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | Required to enable the Stripe adapter and storefront checkout |
+| `STRIPE_PUBLISHABLE_KEY` | Must be from the same account as the secret, otherwise order creation is blocked by the payment gate; zero-amount carts are exempt |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signature verification |
+| `PAYMENT_WEBHOOK_SECRET` | `manual` provider webhook: `POST /api/payments/webhooks/:provider` requires `x-webhook-secret` |
+
+### Email
+
+| Variable | Description |
+| --- | --- |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` | SMTP is preferred when all three of `HOST`/`USER`/`PASS` have values |
+| `EMAIL_FROM` | Sender address; falls back to `SMTP_USER`, and local auth emails fall back to `noreply@example.com` |
+| `STOREFRONT_URL` | Origin for order email links; otherwise the store's `domain` is used |
+
+### Plugins and Marketplace
+
+| Variable | Description |
+| --- | --- |
+| `TOKEN_SECRET` | Required when running the kernel as an auxiliary Worker locally, for plugin invocation token signing (configured on the kernel in production) |
+| `PLUGIN_ASSETS_ORIGIN` | Plugin static assets Worker origin |
+| `PLATFORM_ADMIN_EMAILS` | Comma-separated emails allowed to access `/api/plugin-registry/*`. When unset, the registry API fails closed |
+| `MARKETPLACE_ORIGIN` | Marketplace service origin (default `http://localhost:8787`) |
+| `MARKETPLACE_TRUSTED_KEYS` | JSON object: `kid -> base64 SPKI`; preflight/checkpoints fail when empty |
+| `MARKETPLACE_TOKEN_KEY` / `MARKETPLACE_TOKEN_KEY_PREVIOUS` | Keys for encrypting stored Marketplace access/refresh tokens |
+| `EDGECART_VERSION` | Version advertised externally and used in compatibility checks (default `0.1.0`) |
+
+### Other
+
+| Variable | Description |
+| --- | --- |
+| `GIFT_CARD_ENCRYPTION_KEY` / `GIFT_CARD_ENCRYPTION_KEY_PREVIOUS` | Gift card code encryption keys; required when selling gift cards, previous is used for rotation |
+| `THEME_PREVIEW_SECRET` | Theme preview token signing secret; must be set in production, local development/tests fall back to a fixed development value when missing |
+| `THEME_ENGINE` | Set to `off` to disable the theme engine and fall back to the old `StorefrontShell` SSR |
+| `UPLOAD_CLEANUP_DRY_RUN` | When not `false`, upload cleanup only counts and does not delete |
+
+## Main app bindings
+
+| Binding | Type | Description |
+| --- | --- | --- |
+| `DB` | D1 | Primary database |
+| `UPLOADS`, `THEMES` | R2 | Images and theme packages/assets |
+| `OUTBOX_QUEUE` | Queue | Event producer |
+| `EMAIL` | `send_email` | Cloudflare Email Sending |
+| `PLUGIN_KERNEL` | Service binding | Plugin kernel RPC |
+| `EDGECART_ADMIN_BASIC_RATELIMITER` / `EDGECART_ADMIN_STRICT_RATELIMITER` | Rate limit | Basic and strict rate limiting |
+
+## Outbox Worker (`edgecart-outbox`)
+
+Uses its own environment configuration and does not inherit main app secrets. Declares:
+
+- `DB`, `UPLOADS`, `OUTBOX_QUEUE`, `EMAIL`, `PLUGIN_KERNEL`
+- `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `STOREFRONT_URL`
+- Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, `EMAIL_FROM`
+- `GIFT_CARD_ENCRYPTION_KEY`, `GIFT_CARD_ENCRYPTION_KEY_PREVIOUS`
+- `MARKETPLACE_ORIGIN`, `MARKETPLACE_TRUSTED_KEYS`, `MARKETPLACE_TOKEN_KEY`, `MARKETPLACE_TOKEN_KEY_PREVIOUS`, `EDGECART_VERSION`
+- `UPLOAD_CLEANUP_DRY_RUN` is read by the Worker (supplied as an environment variable/binding at deployment)
+
+## Plugin kernel (`edgecart-plugins`)
+
+| Variable/binding | Description |
+| --- | --- |
+| `TOKEN_SECRET` | Required; invocation token signing and verification |
+| `PLUGIN_ENCRYPTION_KEY` / `PLUGIN_ENCRYPTION_KEY_PREVIOUS` | Optional; AES key dedicated to settings encryption and the previous key for rotation. Derived from `TOKEN_SECRET` when unset |
+| `DB`, `PLUGIN_BUNDLES`, `LOADER`, `PLUGIN_COMPATIBILITY_DATE` | Database, bundle bucket, Dynamic Workers Loader, compatibility date |
+| `MARKETPLACE_TRUSTED_KEYS`, `EDGECART_VERSION` | Marketplace compatibility/trust configuration |
+
+## Plugin assets Worker (`edgecart-plugin-assets`)
+
+| Variable/binding | Description |
+| --- | --- |
+| `ASSETS` | R2 assets bucket |
+| `STOREFRONT_ORIGINS` | Storefront origins allowed to embed the iframe, comma-separated or `'self'` (default `'self'`); emitted in the HTML `frame-ancestors` CSP |
+
+## Local variable file locations
+
+- Main app: `apps/edgecart/.dev.vars` (template `.dev.vars.example`)
+- Standalone plugin kernel: `apps/edgecart-plugins/.dev.vars` (template `.dev.vars.example`)
+- Outbox and plugin assets Worker: per their own `cloudflare.config.ts` declarations; create the corresponding `.dev.vars` as needed when running `cf dev` locally
+
+All `.dev.vars` files are ignored by `.gitignore`.

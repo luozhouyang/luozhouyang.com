@@ -1,0 +1,73 @@
+---
+title: 配置邮件
+description: 选择 SMTP 或 Cloudflare Email Sending，配置发件地址、订单确认邮件与 outbox Worker。
+sidebar:
+  order: 1
+---
+
+EdgeCart 有两类邮件：Better Auth 的验证/重置密码邮件由主应用发送；订单确认邮件由 outbox Worker 在 `order.created` 事件上发送。两者共用同一套传输选择逻辑，但**密钥不共享**：outbox Worker 需要单独配置。
+
+## 传输优先级
+
+1. **SMTP**：`SMTP_HOST`、`SMTP_USER`、`SMTP_PASS` 都非空时使用 nodemailer；端口取 `SMTP_PORT`（默认 465），`SMTP_SECURE=true` 时启用 TLS。
+2. **Cloudflare Email Sending**：否则如果存在 `EMAIL` 绑定且能确定发件地址，则通过 `send_email` 发送。
+3. **都未配置**：认证邮件记录警告并跳过；订单邮件保留在 `email_delivery` 表中等待后续配置。
+
+发件地址取 `EMAIL_FROM`，否则取 `SMTP_USER`。本地认证 URL 在两者都为空时回退到 `noreply@example.com`；部署环境必须配置真实发件地址。
+
+## 本地开发
+
+默认不需要任何邮件配置：
+
+- `cf dev` 模拟 `EMAIL` 绑定，不会真正投递。
+- Better Auth 邮件还会在终端打印 `[local email] Verify email: <url>` / `[local email] Reset password: <url>`，可直接用链接完成流程。
+- 本地模拟发送的邮件可在 Cloudflare 本地工具 `/cdn-cgi/local/explorer` 查看。
+
+如果本地想验证真实 SMTP，把 `SMTP_*` 写入 `apps/edgecart/.dev.vars`。
+
+## 生产配置
+
+### 方案 A：Cloudflare Email Sending
+
+1. 为发件域名完成 onboarding（README 记录的命令）：
+
+   ```bash
+   pnpm --filter edgecart exec cf email-sending subdomains create --name yourdomain.com
+   ```
+
+2. 在 Worker 配置中 `EMAIL` 绑定已声明（主应用与 outbox Worker 均有）。
+3. 设置 `EMAIL_FROM=orders@yourdomain.com`（主应用和 outbox Worker 都要）。
+4. 也可设置 `STOREFRONT_URL` 作为邮件中订单链接的 origin；未设置时使用店铺的 `domain`，两者都没有时邮件不包含链接。
+
+### 方案 B：SMTP
+
+在主应用 Worker 与 outbox Worker 上分别设置：
+
+```text
+SMTP_HOST
+SMTP_PORT
+SMTP_USER
+SMTP_PASS
+SMTP_SECURE
+EMAIL_FROM
+```
+
+SMTP 配置优先于 Email Sending。不同 Worker 的密钥需要分别更新，例如 README 中的形式：
+
+```bash
+pnpm --filter edgecart exec cf workers secrets update SMTP_PASS --worker <worker-name>
+```
+
+具体 Worker 名称以 `cloudflare.config.ts` 为准：`edgecart`、`edgecart-outbox`。
+
+## 订单确认邮件
+
+- `order.created` 被排空时，为订单创建一条 `email_delivery`（每个订单与模板唯一），随后由 outbox Worker 同一次 tick 发送。
+- 无邮箱、`no_notification` 或已删除订单会标记为 `skipped`；失败指数退避重试，5 次后标记 `failed`；已发送/失败/跳过的记录 30 天后清理。
+- 邮件包含订单行、合计、配送地址和 `/order/:id` 链接；访客令牌放在 URL fragment 中，不会发送到服务端。
+
+## 验证
+
+- 注册账号触发验证邮件：本地看终端链接；SMTP 看收件箱。
+- 将订单事件排空：`POST /api/outbox-events/drain`，或运行 outbox Worker 的 cron；然后查询邮件投递状态或在日志中查找 `email.deliver.*`。
+- 如果 outbox 日志出现 `email.deliver.skipped`，说明 outbox Worker 没有配置任何传输。

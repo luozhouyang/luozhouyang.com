@@ -1,0 +1,67 @@
+---
+title: Carts and orders
+description: The full lifecycle from cart and checkout to orders, fulfillment, and after-sales changes.
+sidebar:
+  order: 4
+---
+
+The order pipeline spans four packages: `commerce-cart`, `commerce-orders`, `commerce-payments`, and `commerce-order-changes`. They share the same D1 data and are composed through explicit function calls rather than a message bus.
+
+## Cart
+
+- The storefront cart ID is stored in browser `sessionStorage`; on the first add it is created through `POST /api/store/carts`, carrying the default region or currency.
+- Line items snapshot the unit price when added or updated; changing the customer or region also re-snapshots prices.
+- Cart reads dynamically calculate promotions, taxes, shipping, and totals; amounts are always calculated on the server.
+- Each line item allows at most 10,000 units; items that require shipping must select a shipping option at checkout or are rejected (digital goods and gift cards are excepted).
+- Promotions are calculated at read time (buy-get first, then code-based and automatic promotions handled separately by type); the tax base subtracts discounts first; checkout atomically increments promotion and campaign budgets.
+- Draft orders and order edits use hidden carts, which are never exposed to the Storefront API.
+
+## Checkout
+
+1. The storefront collects contact and address details and fetches `GET /api/store/shipping-options?cartId=...`.
+2. It creates or refreshes a payment collection, then mounts the Stripe Payment Element using the payment session's `client_secret`.
+3. After the payment collection is authorized (`authorizedAmount >= cart.total`), it calls `POST /api/store/carts/:id/complete` with a stable `Idempotency-Key` to create the order.
+4. Zero-amount carts can skip the payment gate and complete directly.
+5. Guest orders can only be read at `/order/:id` using the `guestToken` returned in the completion response; customers with a verified email can claim a guest order to their own account.
+
+## Orders
+
+Orders store snapshots of address, currency, line item prices, taxes, and discounts. The order list supports filtering by status, payment status, and fulfillment status. The admin order page covers:
+
+- Payments: capture (full or partial), refund, cancel an uncaptured order, manual payment.
+- Fulfillment: create fulfillment → record tracking numbers and ship → mark delivered; can cancel before shipping. Supports partial and multiple fulfillments.
+- After-sales: staging and confirmation of returns, claims, and exchanges.
+
+Order status, payment status, and fulfillment status are separately derived fields, not a single state machine covering every flow.
+
+## Draft orders and order edits
+
+- Draft orders are created and edited only in the admin console; they support setting the customer/email, region, address, shipping, promotions, and line items, and are then converted to regular orders through the conversion endpoint.
+- Order edits work on a working cart: a line quantity cannot be reduced below the quantity already fulfilled/shipped/delivered or requested for return, and the captured amount cannot be reduced.
+- Order line unit prices and applied promotion snapshots are preserved by default unless an edit action explicitly removes them.
+- Address and shipping changes are staged first and take effect after confirmation; existing fulfillments keep the original address snapshot.
+- Confirming an edit that reduces the total below the gift card amount already used fails with `conflict / gift_card_total_exceeded`; the gift card must be adjusted first.
+
+## Returns, claims, and exchanges
+
+`commerce-order-changes` manages three kinds of order changes:
+
+- **Return**: return goods and record the received quantity and refund amount.
+- **Claim**: claims for damaged or missing items and similar issues.
+- **Exchange**: exchange goods.
+
+After creation they are pending; they can be received, refunded, or cancelled. Refunds here only record ledger changes; actually returning money through the payment channel requires explicitly executing capture/refund in the payments panel. Manual after-sales refunds reduce customer net spend statistics but do not consume the payment record's refundable balance.
+
+## Gift cards
+
+- Can be sold as products (`isGiftcard`), issued at checkout, and reconciled in the completion/refund flow.
+- Purchased card codes are stored encrypted; only the explicit "show code" action decrypts them, and confirmation emails do not include the full code.
+- After redemption into a cart, a gift card offsets the amount as a payment method; order edits cannot reduce the order amount below the total gift card amount already applied.
+- Encryption depends on `GIFT_CARD_ENCRYPTION_KEY` (with `GIFT_CARD_ENCRYPTION_KEY_PREVIOUS` available for rotation); selling gift cards fails when it is not configured.
+
+## Related APIs
+
+- Storefront: `/api/store/carts/*`, `/api/store/orders/:id`, `/api/store/payment-sessions/:id/authorize`
+- Admin: `/api/orders*`, `/api/orders/drafts*`, `/api/order-edits/*`, `/api/order-changes/*`, `/api/fulfillment-sets*`, `/api/returns/*`
+
+For the complete grouping, see [API groups overview](/en/edgecart/reference/api-overview/).

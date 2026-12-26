@@ -1,0 +1,78 @@
+---
+title: 调试
+description: 利用日志、请求 ID、本地 Explorer、D1 查询和测试定位 EdgeCart 问题。
+sidebar:
+  order: 1
+---
+
+EdgeCart 的请求跨越 SSR、Hono API、D1 与后台 Worker，先判断问题发生在哪一层再选工具。
+
+## 第一层：日志与请求 ID
+
+- `pnpm dev` 的终端显示 Worker 的 `console` 输出，包括未捕获异常、邮件链接与插件 kernel 日志。
+- `/api/*` 经过 `requestObservability` 中间件，会生成/沿用请求 ID；结合请求日志可以追踪一次请求中的数据库操作和 outbox 写入。
+- 错误响应统一返回 `{ type, message, code? }`；`CommerceError` 会带 `type` 与可选 `code`，未知异常返回 `unknown_error`（500）。
+- 状态难以判断时，先调用 `GET /api/health`。
+
+## 第二层：浏览器与网络
+
+- 店铺前台是服务端渲染 + 客户端数据加载。页面壳或主题渲染错误看终端与页面错误边界；商品、购物车数据看浏览器 Network 面板中的 `/api/store/*` 请求。
+- 确认请求携带了 `x-publishable-api-key`（店面）或 `x-store-id` + 会话 Cookie（后台）。
+- 404 可能不是路由不存在，而是资源不可见：例如商品不是 `published` 或不在发布密钥绑定的销售渠道内。
+- 管理后台的未处理错误会以 toast/提示呈现；可同时查看终端中的 API 错误日志。
+
+## 第三层：本地 Cloudflare 运行时
+
+- `cf dev` 提供本地 Explorer（`/cdn-cgi/local/explorer`），可用于查看本地绑定、模拟邮件，并手动触发 Worker 的 scheduled/queue 处理器（例如 outbox cron）。
+- 模拟的邮件不会真正发送，认证邮件的链接还会打印在终端：`[local email] Verify email: ...`。
+- 本地 D1 可用 `cf` CLI 查询（仓库脚本中的调用方式）：
+
+  ```bash
+  pnpm --filter edgecart exec cf d1 raw <database-id> --local --sql "SELECT id, name, status FROM store;"
+  ```
+
+  `<database-id>` 取自 `apps/edgecart/cloudflare.config.ts` 中的 `DB` 绑定；`scripts/cf-d1.mjs` 读取同一配置。
+
+## 第四层：聚焦测试
+
+测试运行在真实 `workerd` 中，比手工复现更容易隔离问题：
+
+```bash
+# 单个单元测试
+pnpm exec vitest run --config vitest.unit.config.mts tests/unit/pricing-rules.test.ts
+
+# 单个集成测试（真实 D1 迁移与 HTTP 应用）
+pnpm exec vitest run --config vitest.workers.config.mts tests/integration/payment-flow.test.ts
+
+# 浏览器 E2E 需要先构建
+pnpm build
+CHROME_PATH=/path/to/chrome pnpm test:browser:storefront
+```
+
+- 集成测试的 `app.request()` 不会填充 `c.env`，代码通过 `cloudflare:workers` 的模块作用域读取绑定；写测试时沿用现有 helper（`tests/integration/helpers.ts`、`auth-helpers.ts`）。
+- 每个集成测试文件使用独立存储并在开始前应用全部迁移；需要干净状态时参考 `resetDatabase()`。
+- 浏览器测试失败时会保留控制台错误、hydration 不匹配和失败资源请求的输出，先看脚本日志中的第一个错误。
+
+## 特定子系统的排查入口
+
+| 子系统 | 观察点 |
+| --- | --- |
+| 鉴权/会话 | `apps/edgecart/src/lib/auth.ts`；`/login`、`/signup`、`/verify-email`；浏览器 Cookie；`BETTER_AUTH_URL` 与 `TRUSTED_ORIGINS` |
+| 店铺成员 | `POST /api/stores/bootstrap` 返回的角色；`store_member` 表；非成员应返回 `store_membership_required` |
+| 支付 | 支付集合/会话状态；`stripe listen` 输出；`/api/payments/webhooks/stripe` 日志；`payment` 与退款记录 |
+| Outbox/Webhook | `GET /api/outbox-events`、`GET /api/webhook-deliveries`；手动 `POST /api/outbox-events/drain`；outbox Worker 日志 |
+| 搜索 | 商品是否 `published` 且属于渠道；locale 参数；`POST /api/admin/search/rebuild` |
+| 插件 | `/admin/plugins/<installId>` 调用日志；kernel 终端日志；manifest 校验输出；`PLUGIN_KERNEL` 绑定是否可用 |
+| 主题 | `/admin/themes` 校验报告；`GET /api/storefront/theme`；`THEME_ENGINE`；`THEME_PREVIEW_SECRET`；基线回退提示 |
+| 客户端 bundle | `pnpm build` 中的 `check-storefront-bundle.mjs`；出现服务端符号说明导入了服务端模块 |
+
+## 修改绑定或 schema 后
+
+```bash
+pnpm --filter edgecart cf-typegen
+pnpm db:generate
+pnpm db:migrate:local
+pnpm typecheck
+```
+
+生成类型、迁移与类型检查都通过后再启动开发服务器，避免把配置问题误判为业务问题。

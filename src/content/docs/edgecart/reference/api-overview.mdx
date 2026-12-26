@@ -1,0 +1,116 @@
+---
+title: API 分组概览
+description: 按资源域概览 EdgeCart 的 HTTP API、鉴权、错误结构与通用约定。
+sidebar:
+  order: 2
+---
+
+这是 API 分组概览，不逐一列出全部路由。路由注册以 [`apps/edgecart/src/server/app.ts`](https://github.com/luozhouyang/edgecart/blob/main/apps/edgecart/src/server/app.ts) 为准，请求/响应类型以 `packages/contract` 与 `packages/api-schemas` 为准。
+
+## 通用约定
+
+| 约定 | 说明 |
+| --- | --- |
+| 基础路径 | 所有 API 在 `/api` 下 |
+| 管理鉴权 | Better Auth 会话（Cookie）+ `x-store-id` 头；部分店铺路由用 `:id` |
+| 店面鉴权 | `x-publishable-api-key` 头；不回落后台会话 |
+| 金额 | 整数最小货币单位 |
+| 分页/排序 | `limit`、`offset`、`order`；各资源允许的排序字段受白名单限制 |
+| 字段选择 | `fields` 查询参数可裁剪返回字段，路由定义允许的字段集合 |
+| 幂等 | 管理写请求支持 `Idempotency-Key`；结账完成也要求/使用稳定幂等键 |
+| 本地化 | `x-medusa-locale` 头或 `locale` 查询参数覆盖读取语言 |
+| 金额/折扣安全 | 服务端计算合计；插件折扣与规则只作为提议再由宿主校验 |
+
+错误体：
+
+```json
+{ "type": "invalid_data", "message": "…", "code": "optional_code" }
+```
+
+常见 `type` 与状态：`invalid_data` 400、`unauthorized` 401、`not_found` 404、`conflict` 409、`duplicate_error` 422、`payment_authorization_error` 422、`upstream_error` 502、`unknown_error`/`database_error` 500。`not_allowed` 默认 400，个别路由（如缺少平台管理员权限、缺少店铺成员）返回 403。
+
+## 账号与店铺
+
+| 前缀 | 鉴权 | 作用 |
+| --- | --- | --- |
+| `/api/auth/*` | Better Auth 流程 | 注册、登录、邮箱验证、重置密码、会话（Better Auth 处理器） |
+| `/api/stores` | 会话 | 列出用户可见店铺；创建店铺 |
+| `/api/stores/bootstrap` | 会话 | 单店部署初始化：解析或懒创建部署店铺，返回店铺与角色 |
+| `/api/stores/:id` | 会话 + 成员角色 | 读取、更新（admin）、删除（owner） |
+| `/api/dashboard` | 会话 + `x-store-id` | 后台首页指标 |
+| `/api/health` | 无 | 健康检查（含 D1 连通性） |
+
+## 目录与库存（Admin）
+
+| 前缀 | 作用 |
+| --- | --- |
+| `/api/products`、`/api/products/:id`、`/api/products/:id/restore`、`/api/products/:id/variants/*` | 商品、变体、恢复、变体价格与库存关联 |
+| `/api/categories`、`/api/collections` | 分类树与集合 |
+| `/api/price-lists`、`/api/prices` | 价格表与定价 |
+| `/api/stock-locations`、`/api/inventory-items`、`/api/reservations` | 库存地点、条目、地点库存水平与预留 |
+| `/api/translations` | 翻译维护（会重建本地化搜索文档） |
+| `/api/metafield-definitions`、`/api/metafields` | 元字段定义与值 |
+| `/api/uploads`、`/api/uploads/:storeId/:file` | 上传图片（上限 5 MiB，校验文件签名）与读取 |
+| `/api/admin/search/rebuild` | 重建搜索索引（可选 `{"locale":"fr"}`） |
+
+## 销售、客户与促销
+
+| 前缀 | 作用 |
+| --- | --- |
+| `/api/regions`、`/api/currencies` | 区域/国家与货币 |
+| `/api/sales-channels`、`/api/api-keys`、`/api/store-locales` | 销售渠道、发布/密钥管理、店铺语言 |
+| `/api/customers`、`/api/customer-groups`、`/api/customer-segments`、`/api/customer-stats/rebuild` | 客户、分组、动态分段与统计重建 |
+| `/api/tax-regions`、`/api/tax-rates`、`/api/tax-rate-rules` | 税率配置 |
+| `/api/campaigns`、`/api/promotions`、`/api/promotion-rules` | 活动与促销 |
+| `/api/merchant-rules`、`/api/merchant-rules/simulate` | 商家规则版本、激活与购物车模拟 |
+
+## 购物车、订单与售后
+
+| 前缀 | 作用 |
+| --- | --- |
+| `/api/store/carts`、`/api/store/carts/:id/*` | 店面购物车：行项目、运费、促销、客户、完成 |
+| `/api/store/orders/:id`、`/api/store/orders/:id/claim` | 访客/客户订单读取与认领 |
+| `/api/orders`、`/api/orders/:id/*` | 后台订单读取、取消、归档、手动支付、履约、退货/索赔/换货入口 |
+| `/api/orders/drafts*` | 草稿订单与转换 |
+| `/api/orders/:id/edits`、`/api/order-edits/*` | 订单编辑 |
+| `/api/fulfillment-sets`、`/api/service-zones`、`/api/shipping-profiles`、`/api/shipping-option-types`、`/api/shipping-options` | 运费与配送配置 |
+| `/api/fulfillments`、`/api/returns`、`/api/claims`、`/api/exchanges`、`/api/order-changes` | 履约与售后变更 |
+
+## 支付与礼品卡
+
+| 前缀 | 作用 |
+| --- | --- |
+| `/api/payment-collections`、`/api/payments`、`/api/payments/:id/capture`、`/api/payments/:id/refund` | 后台支付集合、支付记录、capture/退款 |
+| `/api/store/payment-collections`、`/api/store/payment-sessions/:id/authorize` | 店面支付集合/会话与授权 |
+| `/api/store/payment-providers` | 店面可用支付提供方 |
+| `/api/payments/webhooks/:provider` | 提供方 Webhook（Stripe 验签；其他走 `x-webhook-secret`） |
+| `/api/gift-cards` | 礼品卡管理、显示/禁用/重生成等 |
+
+## 店面读取与主题
+
+| 前缀 | 鉴权 | 作用 |
+| --- | --- | --- |
+| `/api/storefront-config` | 公开 | 店铺资料、默认区域/货币、语言、发布密钥 |
+| `/api/storefront/theme` | 公开 | 当前生效主题（支持预览令牌，no-store） |
+| `/api/storefront/themes/:releaseId/assets/*` | 公开 | 版本化主题资产 |
+| `/api/store/products`、`/api/store/products/:id` | 发布密钥 | 已发布且渠道可见的商品，含计算价格 |
+| `/api/store/categories`、`/api/store/collections`、`/api/store/regions` | 发布密钥 | 店面目录与区域 |
+| `/api/store/storefront`、`/api/store/customer*` | 发布密钥（客户会话可选） | 店面快照与客户账户 |
+| `/api/store/carts/*`、`/api/store/orders/:id` | 发布密钥 | 购物车与订单 |
+| `/api/themes*` | 会话 + `x-store-id`（admin） | 主题上传、安装、同意、激活、设置/模板、预览、卸载 |
+
+## 插件、Marketplace 与可观测性
+
+| 前缀 | 鉴权 | 作用 |
+| --- | --- | --- |
+| `/api/plugins`、`/api/plugins/installs/*` | 会话 + 店铺 admin | 列出/安装/启用/设置/卸载、调用日志、插件控制台 |
+| `/api/plugin-registry/*` | 会话 + `PLATFORM_ADMIN_EMAILS` | 发布者/密钥、发布审核、升级/回滚、用量 |
+| `/api/marketplace/*` | 会话 + 店铺 admin | 连接、目录、预检、安装、更新检查 |
+| `/api/audit-logs`、`/api/outbox-events`、`/api/outbox-events/drain` | 会话 + `x-store-id` | 审计与 outbox 检查/排空 |
+| `/api/webhook-endpoints`、`/api/webhook-deliveries` | 会话 + `x-store-id` | 外部 Webhook 订阅与投递记录 |
+
+## 客户端入口
+
+- Admin 客户端：`@edgecart/admin-api`（`createAdminApi`、各资源方法、`createAdminRequest` 逃生口）。
+- Storefront 客户端：`@edgecart/storefront-api`（`fetchStorefrontConfig`、`createStorefrontApi`、`createStorefrontRequest`）。
+- 两个客户端都在请求失败时抛出带 `status`/`type`/`code` 的错误类型。

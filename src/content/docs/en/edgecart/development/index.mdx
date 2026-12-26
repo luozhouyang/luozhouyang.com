@@ -1,0 +1,47 @@
+---
+title: Developer Handbook
+description: Daily workflows for local development, debugging, testing, database migrations, package boundaries, and CI.
+sidebar:
+  order: 4
+  group:
+    label: Developer Handbook
+---
+
+This section is for developers modifying EdgeCart code or troubleshooting runtime issues. We recommend reading [Project Structure](/en/edgecart/getting-started/project-structure/) and [Architecture](/en/edgecart/concepts/architecture/) first.
+
+<CardGrid>
+  <Card title="Local Development" icon="ph:terminal-window" href="/en/edgecart/development/local-setup/">
+    Common scripts, ports, auxiliary Workers, and local configuration locations.
+  </Card>
+  <Card title="Debugging" icon="ph:bug" href="/en/edgecart/development/debugging/">
+    Logs, request tracing, local D1, Workers, and testing as diagnostic tools.
+  </Card>
+  <Card title="Testing" icon="ph:test-tube" href="/en/edgecart/development/testing/">
+    The roles of unit, integration, SSR, browser, CLI, and boundary checks.
+  </Card>
+  <Card title="Database and Migrations" icon="ph:database" href="/en/edgecart/development/database-and-migrations/">
+    Drizzle, the Better Auth schema, and local/remote migration workflows.
+  </Card>
+  <Card title="Package Boundaries" icon="ph:shield-check" href="/en/edgecart/development/package-boundaries/">
+    Domain dependency allowlists, theme/plugin isolation, and client bundle checks.
+  </Card>
+  <Card title="CI and Release" icon="ph:git-branch" href="/en/edgecart/development/ci-and-release/">
+    GitHub Actions check order, deployment dry-runs, and local reproduction.
+  </Card>
+</CardGrid>
+
+## Minimum checks before committing
+
+```bash
+pnpm typecheck
+pnpm test
+```
+
+If you changed package dependencies, storefront code, or the database schema, also run the corresponding gates:
+
+```bash
+pnpm test:boundaries
+pnpm test:storefront-ssr
+pnpm test:integration
+pnpm db:generate   # after modifying the schema, and check the migration diff
+```

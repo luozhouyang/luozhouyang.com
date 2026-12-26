@@ -1,0 +1,67 @@
+---
+title: 购物车与订单
+description: 从购物车、结账到订单、履约和售后变更的完整生命周期。
+sidebar:
+  order: 4
+---
+
+订单链路跨越 `commerce-cart`、`commerce-orders`、`commerce-payments` 与 `commerce-order-changes` 四个包。它们共享同一份 D1 数据，通过显式函数调用组合，而不是消息总线编排。
+
+## 购物车
+
+- 店面购物车 ID 保存在浏览器 `sessionStorage`；首次加购时通过 `POST /api/store/carts` 创建，并带上默认区域或币种。
+- 行项目在添加/更新时快照单价；修改客户或区域也会重新快照价格。
+- 购物车读取时动态计算促销、税费、运费和总额；金额始终在服务端计算。
+- 每个行项目最多 10,000 件；需要配送的商品在结账时必须选择运费方式，否则拒绝（纯数字商品与礼品卡除外）。
+- 促销在读取时计算（buy-get 优先，然后按类型分别处理 code 与自动促销），税基先扣减折扣；结账时以原子方式递增促销与活动预算。
+- 草稿订单与订单编辑使用隐藏购物车，永远不会暴露给 Storefront API。
+
+## 结账
+
+1. 前台收集联系人与地址，获取 `GET /api/store/shipping-options?cartId=...`。
+2. 创建或刷新支付集合，再用支付会话的 `client_secret` 挂载 Stripe Payment Element。
+3. 支付集合完成授权（`authorizedAmount >= cart.total`）后，调用 `POST /api/store/carts/:id/complete`，并携带稳定的 `Idempotency-Key` 创建订单。
+4. 零金额购物车可以跳过支付门禁直接完成。
+5. 访客订单只能用完成响应返回的 `guestToken` 在 `/order/:id` 读取；已验证邮箱的客户可以把访客订单 claim 到自己的账户。
+
+## 订单
+
+订单保存地址、币种、行项目价格、税费与折扣快照。订单列表支持按状态、支付状态、履约状态筛选。后台订单页覆盖：
+
+- 支付：capture（全量或部分）、refund、取消未 capture 的订单、手动支付。
+- 履约：创建履约 → 记录运单号并发货 → 签收；发货前可取消。支持部分与多次履约。
+- 售后：退货、索赔、换货的暂存与确认。
+
+订单状态、支付状态与履约状态是分别推导的字段，不靠单一状态机覆盖全部流程。
+
+## 草稿订单与订单编辑
+
+- 草稿订单只在后台创建与编辑，支持设置客户/邮箱、区域、地址、运费、促销与行项目，再通过兑换接口转为正式订单。
+- 订单编辑基于工作购物车：不能把某行数量降到已履约/发货/签收或已申请退货的数量以下，也不能把已 capture 金额降低。
+- 默认保留订单行单价与已应用的促销快照，除非编辑动作显式移除。
+- 地址与运费修改先暂存，确认后才生效；已有履约保留原始地址快照。
+- 确认减少金额的编辑时如果低于已用礼品卡金额，会以 `conflict / gift_card_total_exceeded` 失败，需要先调整礼品卡。
+
+## 退货、索赔与换货
+
+`commerce-order-changes` 管理三类订单变更：
+
+- **Return**：退货并记录接收数量与退款金额。
+- **Claim**：破损/缺件等索赔。
+- **Exchange**：换货。
+
+创建后状态为待处理；可以接收、退款或取消。这里的退款只记录账面变更；真正把钱从支付渠道退回要在支付面板显式执行 capture/refund。手动售后退款会减少客户净消费统计，但不会消耗支付记录的退款余额。
+
+## 礼品卡
+
+- 可作为商品售卖（`isGiftcard`），结账时发行并在完成/退款链路中对账。
+- 购买后的卡密加密存储；只有显式“显示卡密”动作才解密，确认邮件不会包含完整卡密。
+- 兑换到购物车后作为支付方式抵扣；订单编辑不能把订单金额改到低于已带礼品卡总额。
+- 加密依赖 `GIFT_CARD_ENCRYPTION_KEY`（可配 `GIFT_CARD_ENCRYPTION_KEY_PREVIOUS` 轮换）；未配置时销售礼品卡会失败。
+
+## 相关 API
+
+- 店面：`/api/store/carts/*`、`/api/store/orders/:id`、`/api/store/payment-sessions/:id/authorize`
+- 后台：`/api/orders*`、`/api/orders/drafts*`、`/api/order-edits/*`、`/api/order-changes/*`、`/api/fulfillment-sets*`、`/api/returns/*`
+
+完整分组见[API 分组概览](/edgecart/reference/api-overview/)。

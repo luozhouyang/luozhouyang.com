@@ -1,0 +1,68 @@
+---
+title: 包边界
+description: 领域依赖白名单、扩展包隔离、客户端 bundle 与 SSR 硬约束。
+sidebar:
+  order: 4
+---
+
+EdgeCart 用几组脚本把架构约束变成 CI 失败，而不是靠 code review 记忆。
+
+## Commerce 领域依赖图
+
+`scripts/check-commerce-boundaries.mjs` 检查 `packages/commerce-*`：
+
+- 每个包的 `@edgecart/*` 依赖必须与白名单一致。
+- 禁止从其它包深路径导入（如 `../commerce-core/src/...`），必须走包入口。
+- 相对导入不能跨出当前包目录。
+- 第三方依赖必须在包自己的 `package.json` 声明。
+- 包内不允许循环依赖。
+- facade `@edgecart/commerce` 只能包含 re-export。
+
+白名单对应图中的方向：
+
+```text
+commerce-core   → contract
+commerce-sales  → api-schemas, core, contract
+commerce-catalog→ api-schemas, core, contract
+commerce-observability → api-schemas, core, contract
+commerce-cart   → api-schemas, core, catalog, sales, contract
+commerce-storefront → core, catalog, sales, contract
+commerce-orders → api-schemas, core, cart, observability, contract
+commerce-payments → api-schemas, core, cart, observability, orders, contract
+commerce-order-changes → api-schemas, core, catalog, sales, observability, payments, contract
+```
+
+facade 导出面由 `packages/commerce/scripts/check-exports.mjs` 校验。
+
+## 扩展包隔离
+
+`scripts/check-package-boundaries.mjs` 检查：
+
+- `packages/theme-*` 不得导入 `@edgecart/plugin*`。
+- `packages/infra` 不得依赖任何 `@edgecart/*` 包。
+
+## Storefront SSR 与 bundle 约束
+
+- `scripts/check-storefront-ssr.mjs` 阻止客户端主题/config 回退：禁止 `THEME_SSR`、`useSWR`/`fetchStorefrontConfig` 进入主题或店面 provider，要求店面布局在服务端读取 bootstrap，并要求 bootstrap 与 headers 设置 `Cache-Control: no-store`。
+- `scripts/check-storefront-bundle.mjs` 在构建后扫描客户端 JS 资产，若出现 `THEME_PREVIEW_SECRET`、`resolveStorefrontConfig`、`authenticatePublishableKey`、`theme_installation`、`drizzle-orm` 等服务端符号则失败。
+- 服务端 `THEME_ENGINE=off` 开关由 `tests/ssr/engine-off` 覆盖。
+
+## 构建与类型检查
+
+根脚本 `pnpm typecheck` 会对领域包、插件、主题、客户端、应用、outbox 与测试分别执行类型检查；`pnpm build` 运行主应用构建及 bundle 边界检查。
+
+## 扩展依赖时
+
+1. 确认真实需要新依赖边，而不是把代码放错包。
+2. 同步更新白名单脚本与[包参考](/edgecart/reference/packages/)。
+3. 运行：
+
+   ```bash
+   node scripts/check-commerce-boundaries.mjs
+   node packages/commerce/scripts/check-exports.mjs --check
+   pnpm test:boundaries
+   pnpm test:storefront-ssr
+   pnpm typecheck
+   ```
+
+4. 新增包时同时更新 `pnpm-workspace.yaml` 的包匹配（`packages/*` 已覆盖）与相关类型检查脚本。

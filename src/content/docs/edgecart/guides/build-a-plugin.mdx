@@ -1,0 +1,95 @@
+---
+title: 构建插件
+description: 从示例插件开始，校验、签名、发布、审批并安装到店铺。
+sidebar:
+  order: 2
+---
+
+仓库自带一个最小沙箱插件 [`examples/plugins/loyalty`](https://github.com/luozhouyang/edgecart/tree/main/examples/plugins/loyalty)，它在 `cart:calculate` 中按商家配置的比例提议订单折扣。完整流程如下。
+
+## 1. 理解 manifest 与 bundle
+
+- `manifest.json`：声明 id、版本、能力、hook、设置字段、后台块和资源限制。
+- `backend.js`：导出一个默认对象，实现 `async fetch(request)`；kernel 发送 `HookInvocation`，插件返回 `{ ok: true, value }` 或 `{ ok: false, error }`。
+
+Loyalty 示例声明了 `discounts:propose`、`settings`、`admin:ui` 能力与 `cart:calculate` hook。插件只提议折扣，金额合法性、累计上限与最终合计由宿主重新计算和校验。
+
+## 2. 校验 manifest
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs validate \
+  examples/plugins/loyalty/manifest.json
+```
+
+输出包含 `id`、`version` 与 `trust_hash`。任何未知字段、非法能力、hook 与能力不匹配都会失败。
+
+## 3. 准备本地 kernel 与注册表
+
+本地开发时 `pnpm dev` 会把插件 kernel 作为主应用的辅助 Worker 启动，共享本地 D1/R2。确保 `apps/edgecart/.dev.vars` 中设置了：
+
+```dotenv
+TOKEN_SECRET=<openssl rand -hex 32>
+PLATFORM_ADMIN_EMAILS=you@example.com
+```
+
+`PLATFORM_ADMIN_EMAILS` 中的邮箱登录后可以访问 `/admin/plugin-registry`。如果单独调试 kernel：
+
+```bash
+cp apps/edgecart-plugins/.dev.vars.example apps/edgecart-plugins/.dev.vars
+# 填写 TOKEN_SECRET
+pnpm plugin:dev
+```
+
+单独运行 kernel 时使用它打印的本地地址作为 CLI 的 `--endpoint`。
+
+## 4. 创建发布者与密钥
+
+1. 进入 `/admin/plugin-registry`，创建发布者并复制一次性显示的 API key。
+2. 在本地生成 Ed25519 签名密钥对（私钥只保存在本地，CLI 用 `0600` 权限写文件）：
+
+   ```bash
+   node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs keygen \
+     --out loyalty-key.json
+   ```
+
+3. 把 `publicKey` 填到发布者公钥配置（见注册表页面），保存 API key 与私钥。
+
+## 5. 发布并审批
+
+```bash
+node --experimental-strip-types packages/plugin-cli/bin/edgecart-plugin.mjs publish \
+  examples/plugins/loyalty/manifest.json \
+  examples/plugins/loyalty/backend.js \
+  --endpoint http://localhost:8787 \
+  --api-key ec_sk_... \
+  --private-key "$(jq -r .private_key loyalty-key.json)"
+```
+
+- bundle 上限 10 MiB；CLI 用 Ed25519 对 `id@version`、trust hash、bundle SHA-256 签名后发送到 `/v1/releases`。
+- 发布后进入待审核状态；在 `/admin/plugin-registry` 批准（或拒绝）该发布。
+- kernel 接受发布时会校验 R2 对象大小与 SHA-256。
+
+<Aside type="note" title="端口只是示例">
+  `--endpoint` 必须是 HTTPS，除非目标是 localhost / 127.0.0.1。使用 `pnpm dev` 时请以实际可访问的 kernel 地址为准；仅在需要隔离调试时使用 `pnpm plugin:dev`。
+</Aside>
+
+## 6. 安装与验证
+
+1. 进入 `/admin/plugins`，选择已批准的 release，核对能力并同意安装。
+2. 设置 `percent`，启用安装。
+3. 在店面把商品加入购物车，确认购物车折扣出现；后台安装详情中的调用记录应显示一次成功的 `cart:calculate`。
+4. 如需测试 iframe、静态脚本等前端资源，启动 `pnpm plugin-assets:dev`，并在 `.dev.vars` 中设置 `PLUGIN_ASSETS_ORIGIN` 指向它。
+
+## 7. 升级与回滚
+
+- 发布新版本并批准后，在安装上执行带同意的升级；回滚同样是一次完整版本切换。
+- 被 yank 或撤销的版本会被历史栅栏阻止。
+- 插件 `secret` 设置加密存储且只写不读；需要通过 `secret_headers` 注入出站请求头，不要让密钥进入插件代码。
+
+## 限制
+
+- 同步 hook 每次最多 3 个插件；异步 action 至少一次，必须按 `event_id` 幂等。
+- `httpFetch` 按 URL 字面量拒绝内网与元数据地址；manifest 的 `allowedHosts` 必须显式列出可信主机。
+- 当前不支持元字段读写、任意商家 JavaScript 与硬性月度调用配额。
+
+更多字段见[插件 Manifest 参考](/edgecart/reference/plugin-manifest/)与[已知限制](/edgecart/reference/known-limitations/)。

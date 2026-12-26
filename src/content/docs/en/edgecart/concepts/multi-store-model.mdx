@@ -1,0 +1,68 @@
+---
+title: Multi-store model
+description: How EdgeCart isolates data and credentials with store_id, member roles, x-store-id, and publishable keys.
+sidebar:
+  order: 2
+---
+
+EdgeCart's data model has been multi-store from day one: nearly all business tables carry `store_id`, and queries filter by store. However, the admin console is by default oriented toward **single-store deployments**, omitting a tenant selector.
+
+## Every business row carries store_id
+
+Products, orders, customers, plugin installations, theme installations, audit logs, outbox events, and more are partitioned by `store_id`. API middleware always resolves the current store and writes it into the context; domain functions also require a `storeId` argument and never query across stores.
+
+## Deployment store and the first user
+
+The admin console resolves the deployment store through `POST /api/stores/bootstrap`:
+
+1. Find the oldest non-deleted store (`findDeploymentStore`).
+2. If none exists, create "My Store" for the current verified user (USD, en-US, UTC, handle `my-store`) and create a `store_member` record with the `owner` role.
+3. If one exists and the current user is a member, return the store and role.
+4. If one exists but the current user is not a member, return `403 store_membership_required`, telling them to contact the store owner, rather than silently creating a second store.
+
+Concurrent first visits are handled by the unique handle constraint: the loser of a race re-reads the winning store.
+
+## Member roles
+
+`store_member` stores `(store_id, user_id, role)`. Roles from lowest to highest are `viewer`, `admin`, `owner`. Most reads require `viewer`, writes require `admin`, and deleting a store or managing members requires `owner`.
+
+Cross-store access returns 404 rather than 403, so non-members cannot learn whether a store exists; database queries also filter by `store_id`.
+
+## Admin API authorization
+
+Admin API requests must satisfy both:
+
+- The request carries a Better Auth session cookie (`requireSession`).
+- The store is specified by the `x-store-id` header (some routes use an `:id` parameter), and the current user is a member of that store (`requireStore`).
+
+Cookie-bearing write requests also pass a CSRF check: if a request has a cookie and an `Origin`, the `Origin` must be in `TRUSTED_ORIGINS` or same-origin with the request. API calls without cookies are not subject to this restriction.
+
+## Storefront API authorization
+
+The storefront does not use admin sessions; it uses a **publishable API key**:
+
+- Requests carry `x-publishable-api-key: pk_...`.
+- After validating the key, `requirePublishableKey` resolves the `storeId` and the list of allowed sales channel IDs; it never falls back to an admin session.
+- Products must belong to at least one allowed sales channel and have `published` status to be visible on the storefront; when the channel scope is empty, it fails closed and returns nothing.
+- Reading `GET /api/storefront-config` does not require a publishable key, because the browser needs to obtain the key first. It only returns the store's public profile, default region/currency, supported languages, and the public publishable key; if the store has an owner but no usable publishable key, it idempotently creates one bound to the `Default` sales channel.
+
+`GET /api/storefront-config` can also select a store with `?handle=`; otherwise it resolves the oldest active store in the deployment (or matches by store domain when a Host is present).
+
+## API key types
+
+| Type | Prefix | Purpose | Storage |
+| --- | --- | --- | --- |
+| `publishable` | `pk_` | Public storefront credential, bound to a sales channel as described above | Hash used for verification, plaintext public token stored so storefront bootstrap can issue it |
+| `secret` | `sk_` | Server-side calls | Only a hash and masked suffix are stored; plaintext is returned once at creation |
+
+## Default store selection
+
+For a single-store deployment, the storefront resolves the oldest active store by default. When multiple active stores are deployed, the target must be determined via `?handle=` or the domain; otherwise `storefront-config` returns `store_not_configured`.
+
+## Related limitations
+
+- The admin console currently has no store switcher; `/admin/stores` renders store settings.
+- Binding sales channels to products requires the `salesChannelIds` field on the Admin API; the Admin UI does not yet provide an entry point.
+- Platform-level operations such as the plugin registry use a separate `PLATFORM_ADMIN_EMAILS` allowlist rather than store roles; when unset, they fail closed.
+
+See [API groups overview](/en/edgecart/reference/api-overview/) and [Known limitations](/en/edgecart/reference/known-limitations/).

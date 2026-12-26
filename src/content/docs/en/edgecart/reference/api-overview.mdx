@@ -1,0 +1,116 @@
+---
+title: API Groups Overview
+description: An overview of EdgeCart's HTTP API by resource domain, authentication, error shapes, and common conventions.
+sidebar:
+  order: 2
+---
+
+This is an overview of API groups, not an exhaustive list of every route. Route registration is governed by [`apps/edgecart/src/server/app.ts`](https://github.com/luozhouyang/edgecart/blob/main/apps/edgecart/src/server/app.ts), and request/response types by `packages/contract` and `packages/api-schemas`.
+
+## Common conventions
+
+| Convention | Description |
+| --- | --- |
+| Base path | All APIs live under `/api` |
+| Admin authentication | Better Auth session (cookie) + `x-store-id` header; some store routes use `:id` |
+| Storefront authentication | `x-publishable-api-key` header; never falls back to admin sessions |
+| Money | Integer minor currency units |
+| Pagination/sorting | `limit`, `offset`, `order`; allowed sort fields per resource are restricted by an allowlist |
+| Field selection | The `fields` query parameter trims returned fields, per the field set allowed by the route definition |
+| Idempotency | Admin write requests support `Idempotency-Key`; checkout completion also requires/uses a stable idempotency key |
+| Localization | The `x-medusa-locale` header or `locale` query parameter overrides the read language |
+| Money/discount safety | Totals are calculated server-side; plugin discounts and rules are only proposals validated by the host |
+
+Error body:
+
+```json
+{ "type": "invalid_data", "message": "…", "code": "optional_code" }
+```
+
+Common `type` values and statuses: `invalid_data` 400, `unauthorized` 401, `not_found` 404, `conflict` 409, `duplicate_error` 422, `payment_authorization_error` 422, `upstream_error` 502, `unknown_error`/`database_error` 500. `not_allowed` defaults to 400, though some routes (such as missing platform admin permission or missing store membership) return 403.
+
+## Accounts and stores
+
+| Prefix | Auth | Purpose |
+| --- | --- | --- |
+| `/api/auth/*` | Better Auth flow | Sign up, sign in, email verification, password reset, session (Better Auth handler) |
+| `/api/stores` | Session | List stores visible to the user; create a store |
+| `/api/stores/bootstrap` | Session | Single-store deployment initialization: resolves or lazily creates the deployment store and returns the store and role |
+| `/api/stores/:id` | Session + member role | Read, update (admin), delete (owner) |
+| `/api/dashboard` | Session + `x-store-id` | Admin home metrics |
+| `/api/health` | None | Health check (including D1 connectivity) |
+
+## Catalog and inventory (Admin)
+
+| Prefix | Purpose |
+| --- | --- |
+| `/api/products`, `/api/products/:id`, `/api/products/:id/restore`, `/api/products/:id/variants/*` | Products, variants, restore, variant prices and inventory links |
+| `/api/categories`, `/api/collections` | Category tree and collections |
+| `/api/price-lists`, `/api/prices` | Price lists and pricing |
+| `/api/stock-locations`, `/api/inventory-items`, `/api/reservations` | Stock locations, items, location levels, and reservations |
+| `/api/translations` | Translation management (rebuilds localized search documents) |
+| `/api/metafield-definitions`, `/api/metafields` | Metafield definitions and values |
+| `/api/uploads`, `/api/uploads/:storeId/:file` | Image upload (5 MiB limit, validates file signature) and retrieval |
+| `/api/admin/search/rebuild` | Rebuild the search index (optional `{"locale":"fr"}`) |
+
+## Sales, customers, and promotions
+
+| Prefix | Purpose |
+| --- | --- |
+| `/api/regions`, `/api/currencies` | Regions/countries and currencies |
+| `/api/sales-channels`, `/api/api-keys`, `/api/store-locales` | Sales channels, publishable/key management, store locales |
+| `/api/customers`, `/api/customer-groups`, `/api/customer-segments`, `/api/customer-stats/rebuild` | Customers, groups, dynamic segments, and stats rebuild |
+| `/api/tax-regions`, `/api/tax-rates`, `/api/tax-rate-rules` | Tax rate configuration |
+| `/api/campaigns`, `/api/promotions`, `/api/promotion-rules` | Campaigns and promotions |
+| `/api/merchant-rules`, `/api/merchant-rules/simulate` | Merchant rule versions, activation, and cart simulation |
+
+## Carts, orders, and after-sales
+
+| Prefix | Purpose |
+| --- | --- |
+| `/api/store/carts`, `/api/store/carts/:id/*` | Storefront carts: line items, shipping, promotions, customers, completion |
+| `/api/store/orders/:id`, `/api/store/orders/:id/claim` | Guest/customer order retrieval and claiming |
+| `/api/orders`, `/api/orders/:id/*` | Admin order retrieval, cancel, archive, manual payment, fulfillment, and returns/claims/exchanges entry points |
+| `/api/orders/drafts*` | Draft orders and conversion |
+| `/api/orders/:id/edits`, `/api/order-edits/*` | Order editing |
+| `/api/fulfillment-sets`, `/api/service-zones`, `/api/shipping-profiles`, `/api/shipping-option-types`, `/api/shipping-options` | Shipping rates and fulfillment configuration |
+| `/api/fulfillments`, `/api/returns`, `/api/claims`, `/api/exchanges`, `/api/order-changes` | Fulfillment and after-sales changes |
+
+## Payments and gift cards
+
+| Prefix | Purpose |
+| --- | --- |
+| `/api/payment-collections`, `/api/payments`, `/api/payments/:id/capture`, `/api/payments/:id/refund` | Admin payment collections, payment records, capture/refund |
+| `/api/store/payment-collections`, `/api/store/payment-sessions/:id/authorize` | Storefront payment collections/sessions and authorization |
+| `/api/store/payment-providers` | Available storefront payment providers |
+| `/api/payments/webhooks/:provider` | Provider webhooks (Stripe signature verification; others use `x-webhook-secret`) |
+| `/api/gift-cards` | Gift card management, show/disable/regenerate, etc. |
+
+## Storefront reads and themes
+
+| Prefix | Auth | Purpose |
+| --- | --- | --- |
+| `/api/storefront-config` | Public | Store profile, default region/currency, locales, publishable key |
+| `/api/storefront/theme` | Public | Currently active theme (supports preview tokens, no-store) |
+| `/api/storefront/themes/:releaseId/assets/*` | Public | Versioned theme assets |
+| `/api/store/products`, `/api/store/products/:id` | Publishable key | Published, channel-visible products including calculated prices |
+| `/api/store/categories`, `/api/store/collections`, `/api/store/regions` | Publishable key | Storefront catalog and regions |
+| `/api/store/storefront`, `/api/store/customer*` | Publishable key (customer session optional) | Storefront snapshot and customer accounts |
+| `/api/store/carts/*`, `/api/store/orders/:id` | Publishable key | Carts and orders |
+| `/api/themes*` | Session + `x-store-id` (admin) | Theme upload, install, consent, activate, settings/templates, preview, uninstall |
+
+## Plugins, Marketplace, and observability
+
+| Prefix | Auth | Purpose |
+| --- | --- | --- |
+| `/api/plugins`, `/api/plugins/installs/*` | Session + store admin | List/install/enable/settings/uninstall, invocation logs, plugin console |
+| `/api/plugin-registry/*` | Session + `PLATFORM_ADMIN_EMAILS` | Publishers/keys, release review, upgrades/rollbacks, usage |
+| `/api/marketplace/*` | Session + store admin | Connections, catalog, preflight, install, update checks |
+| `/api/audit-logs`, `/api/outbox-events`, `/api/outbox-events/drain` | Session + `x-store-id` | Audit and outbox inspection/drain |
+| `/api/webhook-endpoints`, `/api/webhook-deliveries` | Session + `x-store-id` | External webhook subscriptions and delivery records |
+
+## Client entry points
+
+- Admin client: `@edgecart/admin-api` (`createAdminApi`, per-resource methods, the `createAdminRequest` escape hatch).
+- Storefront client: `@edgecart/storefront-api` (`fetchStorefrontConfig`, `createStorefrontApi`, `createStorefrontRequest`).
+- Both clients throw typed errors carrying `status`/`type`/`code` when requests fail.

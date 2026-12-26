@@ -1,0 +1,115 @@
+---
+title: Installation
+description: Install dependencies, create local D1, configure environment variables, and start the EdgeCart dev server.
+sidebar:
+  order: 0
+---
+
+EdgeCart is a pnpm workspace. The main app, outbox Worker, plugin kernel, plugin assets Worker, and all domain packages live in the same repository and reference each other through the workspace protocol.
+
+## 1. Prepare the toolchain
+
+Confirm that Node.js is 22.12 or later, and use the pnpm version locked by the repository:
+
+```bash
+node --version
+corepack enable
+pnpm --version
+```
+
+## 2. Install dependencies and initialize local D1
+
+```bash
+pnpm bootstrap
+```
+
+`pnpm bootstrap` runs `scripts/setup-local.sh`, which performs the following in order:
+
+1. Runs `pnpm install` to install workspace dependencies.
+2. If the D1 `id` in `apps/edgecart/cloudflare.config.ts` is still the all-zeros placeholder, calls `cf d1 create --name edgecart` to create a remote database and write the id back; otherwise skips this step.
+3. Runs `pnpm --filter edgecart db:migrate:local` to apply `apps/edgecart/drizzle/migrations` to local D1.
+4. Cleans up temporary directories.
+
+If you are not logged in to Cloudflare, or only want to use local D1, you can skip remote creation:
+
+```bash
+SKIP_D1_CREATE=1 pnpm bootstrap
+```
+
+When the repository already contains a usable D1 id, bootstrap does not call the remote API; local migrations still run normally.
+
+<Aside type="note" title="Running it again">
+  Bootstrap can be run repeatedly. An existing D1 id is not overwritten, and local migrations are idempotent.
+</Aside>
+
+## 3. Configure local environment variables
+
+```bash
+cp apps/edgecart/.dev.vars.example apps/edgecart/.dev.vars
+```
+
+Fill in at least:
+
+```dotenv
+BETTER_AUTH_SECRET=<output of openssl rand -base64 32>
+BETTER_AUTH_URL=http://localhost:3000
+TRUSTED_ORIGINS=http://localhost:3000
+```
+
+Fill in the remaining variables as needed:
+
+- `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`: enable storefront Stripe checkout and webhooks.
+- `PAYMENT_WEBHOOK_SECRET`: webhook verification for the `manual` payment provider.
+- `TOKEN_SECRET`: enable local plugin invocation (`openssl rand -hex 32`).
+- `PLATFORM_ADMIN_EMAILS`: list of email addresses allowed to access the platform-level plugin registry API.
+- `PLUGIN_ASSETS_ORIGIN`: origin pointing to the local plugin assets Worker.
+- For the remaining plugin encryption, gift card encryption, theme preview, and marketplace variables, see [Environment variables](/en/edgecart/reference/environment-variables/).
+
+`.dev.vars` is ignored by `.gitignore`; do not commit it.
+
+## 4. Start the dev server
+
+```bash
+pnpm dev
+```
+
+This command is equivalent to `pnpm --filter edgecart dev`, which runs `cf dev --port 3000`. Visit:
+
+- Storefront: `http://localhost:3000/`
+- Admin console: `http://localhost:3000/admin`
+- API health check: `http://localhost:3000/api/health`
+
+`pnpm dev` starts the `edgecart-plugins` kernel as an auxiliary Worker in the same local runtime and shares local D1/R2 state; plugin invocation requires `TOKEN_SECRET` to be set.
+
+## 5. Optional auxiliary Workers
+
+Start these in separate terminals as needed:
+
+```bash
+# Static asset Worker for plugin iframes
+pnpm plugin-assets:dev
+
+# Transactional outbox and queue consumer (cron every minute)
+pnpm --filter edgecart outbox:dev
+
+# Debug the plugin kernel separately (reads apps/edgecart-plugins/.dev.vars)
+pnpm plugin:dev
+```
+
+Before running `pnpm plugin:dev`, run:
+
+```bash
+cp apps/edgecart-plugins/.dev.vars.example apps/edgecart-plugins/.dev.vars
+```
+
+and set `TOKEN_SECRET` in it.
+
+## Troubleshooting
+
+**`cf d1 create` fails or reports that you are not logged in.** Use `SKIP_D1_CREATE=1 pnpm bootstrap`; if you need a remote database, first run `pnpm --filter edgecart exec cf auth login`.
+
+**Port 3000 is in use.** Change `server.port` in `apps/edgecart/vite.config.ts`, and update `BETTER_AUTH_URL` and `TRUSTED_ORIGINS` at the same time.
+
+**Pages load but writes fail.** Confirm that local migrations have been applied: `pnpm --filter edgecart db:migrate:local`.
+
+**No verification email arrives after signup.** Local development does not send real email; the dev terminal prints a `[local email] Verify email: ...` link. See [Create your first store](/en/edgecart/getting-started/first-store/) for the full flow.

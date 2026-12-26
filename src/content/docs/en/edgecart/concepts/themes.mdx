@@ -1,0 +1,75 @@
+---
+title: Theme system
+description: Manifest, templates, sections, settings, validation, installation, preview, and activation for declarative themes.
+sidebar:
+  order: 7
+---
+
+EdgeCart storefront rendering is theme-driven. The current schema v1 only supports **declarative themes**: a zip package containing `theme.json`, `templates/*.json`, and `assets/*.css`, with no executable JavaScript.
+
+## Runtime structure
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| Theme SDK | `packages/theme-sdk` | Manifest and template parsing, settings schema, trust hash, error types |
+| Theme package | `packages/theme-package` | Zip reading, path safety, package limits, CSS scanning, content hashing, and validation reports |
+| Theme renderer | `packages/theme-renderer` | React template/section rendering, settings-to-CSS-variable conversion, error boundaries |
+| Theme runtime | `packages/theme-runtime` | Release, installation, consent, upgrade/rollback, activation, draft/published settings, preview tokens, asset reads |
+| Theme CLI | `packages/theme-cli` | `validate` and `pack` |
+| Built-in theme | `apps/edgecart/src/lib/theme/baseline-*` | `edgecart.baseline`, used as the default and fallback theme |
+| Admin UI | `apps/edgecart/src/routes/admin/themes*.tsx` | Upload, install, preview, customize settings/templates, activate |
+
+## Theme package
+
+```text
+theme.json              Manifest
+templates/layout.json   Shared header/footer sections for every page
+templates/index.json    Home page sections: hero, product-catalog, plugin-slot, etc.
+templates/<page>.json   Other declared page templates
+assets/theme.css        Theme styles (relative assets only)
+```
+
+- Template keys: `layout`, `index`, `product`, `collection`, `category`, `cart`, `search`, `404`, `account`, `order`.
+- Sections inside `layout` can declare `zone: "header" | "main" | "footer"`.
+- Each section has `id`, `type`, optional `zone`, `settings`, and `blocks`.
+- Host built-in section types: `announcement-bar`, `site-header`, `site-footer`, `plugin-slot`, `hero`, `product-catalog`, `product-detail`, `collection-products`, `cart-page`, `not-found`.
+- Theme settings support hierarchical `name`, `type` (such as color, select, checkbox), defaults, `cssVar` mappings, and options. Settings declared as `cssVar` are written as CSS custom properties at render time.
+- Themes can declare the storefront plugin slots they use via `slots`; a `plugin-slot` section's `settings.slot` must be a known slot.
+
+## Validation and limits
+
+`validateThemePackage` checks:
+
+- Path safety, duplicate paths, and forbids `.js` files.
+- Package size limits: 10 MiB compressed, 50 MiB uncompressed, 250 files, 2 MiB per file, 256 KiB for `theme.json`.
+- Manifest fields, `schemaVersion: 1`, `kind: "theme"`, SemVer, `engines.edgecart` range, template list, CSS paths.
+- `extends` is currently not supported (inheritance raises an error).
+- CSS scanning checks for dangerous content and asset references.
+- When `knownSectionTypes` / `knownSlots` are passed, unknown section types or slots raise errors (the host registry is used when uploading to the app).
+
+## Lifecycle
+
+1. **Upload**: `POST /api/themes/upload` receives a zip, and after validation stores the bundle and per-file assets in `THEMES` R2 and writes a release (unique per `themeId@version`).
+2. **Install**: `POST /api/themes/:releaseId/install` creates a `pending_consent` installation; each store can have only one version of a given theme at a time.
+3. **Consent**: `POST /api/themes/:installationId/consent` records capability consent.
+4. **Activate**: `POST /api/themes/:installationId/activate` makes that installation the store's current theme; `deactivate` returns to the built-in baseline.
+5. **Upgrade/rollback**: `POST /api/themes/:installationId/upgrade` (with a new releaseId) or `rollback`; also subject to consent constraints.
+6. **Settings and templates**: `PATCH .../settings` and `PUT .../templates` support `mode: "draft"` or `"publish"`; drafts do not take effect externally and can be discarded with `DELETE .../draft`.
+7. **Preview**: `POST .../preview?mode=draft|published` returns a short-lived (15 minute) token; the storefront renders the specified installation with `?themePreview=<token>` or a cookie. An invalid token clears the cookie.
+8. **Uninstall**: `DELETE /api/themes/:installationId`; the currently active theme is handled accordingly.
+
+## Storefront rendering
+
+`_storefront.tsx` fetches the theme bootstrap on the server:
+
+- When there is no active theme, the built-in `edgecart.baseline` is used.
+- When the active theme lacks a template, the corresponding baseline template fills in.
+- On theme package errors or load failures, it falls back to the baseline and shows a banner.
+- Theme assets are served through `/api/storefront/themes/:releaseId/assets/*`, with versioned paths and a one-year immutable cache.
+- The server switch `THEME_ENGINE=off` reverts to the legacy `StorefrontShell` SSR rendering, with no client-side theme fallback.
+
+## Further reading
+
+- [Build a theme](/en/edgecart/guides/build-a-theme/)
+- [Theme package reference](/en/edgecart/reference/theme-package/)
+- [Known limitations](/en/edgecart/reference/known-limitations/)

@@ -1,0 +1,38 @@
+---
+title: 操作指南
+description: 配置外部服务、扩展插件与主题、部署和运维的可执行步骤。
+sidebar:
+  order: 3
+  group:
+    label: 操作指南
+---
+
+这些页面按目标组织：每一步都说明需要改哪些文件或环境变量、执行什么命令、如何确认结果。
+
+<CardGrid>
+  <Card title="配置 Stripe" icon="ph:credit-card" href="/edgecart/guides/configure-stripe/">
+    设置测试密钥、Webhook 转发，并在本地完成测试支付。
+  </Card>
+  <Card title="配置邮件" icon="ph:envelope" href="/edgecart/guides/configure-email/">
+    SMTP 与 Cloudflare Email Sending 的优先级、发件域名与 outbox Worker 配置。
+  </Card>
+  <Card title="构建插件" icon="ph:puzzle-piece" href="/edgecart/guides/build-a-plugin/">
+    从示例 Loyalty 插件走到签名、发布、审批、安装与验证。
+  </Card>
+  <Card title="构建主题" icon="ph:palette" href="/edgecart/guides/build-a-theme/">
+    修改声明式主题，校验打包，上传、预览并激活。
+  </Card>
+  <Card title="部署到 Cloudflare" icon="ph:cloud-arrow-up" href="/edgecart/guides/deploy-to-cloudflare/">
+    资源创建、密钥、远端迁移与各 Worker 的部署顺序。
+  </Card>
+  <Card title="运维任务" icon="ph:wrench" href="/edgecart/guides/operations/">
+    数据库迁移、搜索重建、上传清理、插件升级回滚与故障排查。
+  </Card>
+</CardGrid>
+
+## 通用原则
+
+- 本地配置写入 `apps/edgecart/.dev.vars`（outbox、插件 kernel、插件资源 Worker 各有自己的 `.dev.vars`）。
+- 远端密钥通过 Cloudflare 密钥管理设置；不要提交到仓库。
+- 涉及支付、插件、主题和部署的命令都在仓库根目录执行，除非页面明确说明在子目录执行。
+- 任何改动后至少运行 `pnpm typecheck`；涉及运行时的改动运行对应的测试（见[测试](/edgecart/development/testing/)）。
